@@ -2857,9 +2857,13 @@ void Controller::TickInstalls() {
         break;
       }
       case InstallRequestKind::Update: {
-        // The record's branch and language select. The measured update's changed files are reserved on the game's
-        // drive (nothing while unmeasured); the update still checks the room they need before it downloads them.
-        if (const auto refused = installs_->Update(request.game_id, {}, request.install_bytes); !refused.empty())
+        // The record's branch and language select, unless the player chose a branch (Change version): the
+        // chosen one replaces the record's. The measured update's changed files are reserved on the game's
+        // drive (nothing while unmeasured, and none for a branch switch: its estimate counts whole depots);
+        // the update still checks the room they need before it downloads them.
+        steam::InstallOptions options;
+        options.branch = request.branch;
+        if (const auto refused = installs_->Update(request.game_id, options, request.install_bytes); !refused.empty())
           model_.NotifyUpdateRefused(request.game_id, refused);
         break;
       }
