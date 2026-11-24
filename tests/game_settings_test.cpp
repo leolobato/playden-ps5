@@ -4206,6 +4206,12 @@ int main(int argc, char** argv) {
     CHECK(gog_generated.id == "gog-1207658924-auto" && gog_generated.id == playden::GeneratedRecipeId(gog) &&
           IsGeneratedRecipeId(gog_generated.id) && RecipeGame(gog_generated) == gog &&
           gog_generated.app_id == 0xF0000001u);
+    const auto epic = playden::GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+    GameRecipe epic_generated;
+    CHECK(GenerateGameRecipe(epic, 0xF0000002u, "Example", launches, game_root.string(), &epic_generated, &reason));
+    CHECK(epic_generated.id == "epic-0f8fad5bd9cb469fa16570867728950e-auto" &&
+          epic_generated.id == playden::GeneratedRecipeId(epic) && IsGeneratedRecipeId(epic_generated.id) &&
+          RecipeGame(epic_generated) == epic && epic_generated.app_id == 0xF0000002u);
     CHECK(generated.app_id == 4242 && generated.version == 2 && generated.architecture == "pe64");
     // No graphics library named: DXVK (game_probe.cpp, DefaultsFor).
     CHECK(generated.graphics == "dxvk" && generated.dll_overrides.empty() && generated.locked.empty());

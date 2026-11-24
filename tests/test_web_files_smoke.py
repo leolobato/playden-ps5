@@ -60,7 +60,14 @@ def run(port, server):
 
     # The games.
     games = ok(call("GET", "/api/files/games"))["games"]
-    assert {game["id"] for game in games} == {"steam-12210", "local-3fa9c1", "steam-1091500", "steam-274520", "gog-1351891846"}
+    assert {game["id"] for game in games} == {
+        "steam-12210",
+        "local-3fa9c1",
+        "steam-1091500",
+        "steam-274520",
+        "gog-1351891846",
+        "epic-0f8fad5bd9cb469fa16570867728950e",
+    }
     assert next(game for game in games if game["id"] == "steam-1091500")["running"] is True
 
     # A GOG game: its own store kind, no Steam app ID, and its files reached by its gog-<id> key.
@@ -72,6 +79,25 @@ def run(port, server):
     assert [entry["name"] for entry in listing["entries"]] == ["slot1.lst"]
     assert ok(call("GET", "/api/files/download", game="gog-1351891846", root="game", path="save/slot1.lst")) == b"slot"
     assert ok(call("GET", "/api/files/download", game="gog-1351891846", root="user", path="Documents/Jazz2/config.ini")) == b"[video]\nfullscreen=1\n"
+
+    # An Epic game: its own store kind, no Steam app ID, and its files reached by its epic-<32 hex> key.
+    epic_id = "epic-0f8fad5bd9cb469fa16570867728950e"
+    delores = next(game for game in games if game["id"] == epic_id)
+    assert (delores["kind"], delores["app"]) == ("epic", 0)
+    delores_game = ok(call("GET", "/api/files/game", game=epic_id, redist=1))
+    assert {root["id"] for root in delores_game["roots"]} >= {"game", "user"}
+    assert (
+        ok(
+            call(
+                "GET",
+                "/api/files/download",
+                game=epic_id,
+                root="user",
+                path="AppData/Roaming/Terrible Toybox/Delores/Savegame1",
+            )
+        )
+        == b"epic-save"
+    )
 
     # A game playing in place from USB: its redistributable folders, by Play's rules, and what it needs.
     wolverine = ok(call("GET", "/api/files/game", game="local-3fa9c1", redist=1))

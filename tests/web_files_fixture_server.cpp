@@ -48,6 +48,10 @@ int main(int argc, char** argv) {
   const auto jazz_folder = base / "playden-games/gog-1351891846";
   Put(jazz_folder / "Jazz2.exe", "exe");
   Put(jazz_folder / "save/slot1.lst", "slot");
+  const auto delores = bottle("epic-0f8fad5bd9cb469fa16570867728950e");
+  Put(delores / "drive_c/users/prospero/AppData/Roaming/Terrible Toybox/Delores/Savegame1", "epic-save");
+  const auto delores_folder = base / "playden-games/epic-0f8fad5bd9cb469fa16570867728950e";
+  Put(delores_folder / "Delores.exe", "exe");
   const auto darkwood = bottle("steam-274520");
   Put(darkwood / "drive_c/users/prospero/AppData/LocalLow/Acid Wizard Studio/Darkwood/save.dat", "kept");
 
@@ -97,6 +101,16 @@ int main(int argc, char** argv) {
     game.game_folder_shown = "/data/playden-games/gog-1351891846";
     game.drive = "console";
     game.last_played = 1793600000;
+    catalog.games.push_back(game);
+    game = {};
+    game.id = "epic-0f8fad5bd9cb469fa16570867728950e";
+    game.name = "Delores: A Thimbleweed Park Mini-Adventure";
+    game.kind = FileGameKind(playden::Store::kEpic);
+    game.bottle = delores.string();
+    game.game_folder = delores_folder.string();
+    game.game_folder_shown = "/data/playden-games/epic-0f8fad5bd9cb469fa16570867728950e";
+    game.drive = "console";
+    game.last_played = 1793550000;
     catalog.games.push_back(game);
     game = {};
     game.id = "steam-274520";

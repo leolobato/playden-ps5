@@ -58,6 +58,7 @@ int main() {
   PlayHistory saved;
   saved[GameId::Steam(440)] = {1700000000, 3600};
   saved[*ParseKey("gog-1207658924")] = {1700000100, 0};
+  saved[*ParseKey("epic-0f8fad5bd9cb469fa16570867728950e")] = {1700000150, 120};
   saved[*ParseKey("local-0f8fad5b-d9cb-469f-a165-70867728950e")] = {1700000200, 42};
   Check(store.Save(saved).ok(), "save");
   auto loaded = store.Load();
@@ -67,6 +68,7 @@ int main() {
   Write(storage,
         "version=1\n"
         "440 1700000000 3600\n"
+        "itch-0f8fad5bd9cb469fa16570867728950e 1700000000 10\n"
         "epic-0f8f 1700000000 10\n"
         "garbage\n"
         "0440 1 1\n"

@@ -5412,10 +5412,28 @@ void LocalGameKeepsItsBottle() {
   Write(mismatch / "playden-kept.json",
         "{\"schema\":1,\"install_id\":\"local-7c9e6679-7425-40de-944b-e07fc1f90ae7\",\"app_id\":4026531841,"
         "\"store\":\"local\",\"game\":\"0f8fad5b-d9cb-469f-a165-70867728950e\",\"name\":\"X\",\"kept_at\":1,\"bytes\":1}\n", 0600);
+  const auto epic_kept = games / "epic-0f8fad5bd9cb469fa16570867728950e.kept";
+  Write(epic_kept / "playden-kept.json",
+        "{\"schema\":1,\"install_id\":\"epic-0f8fad5bd9cb469fa16570867728950e\",\"app_id\":4026531842,"
+        "\"store\":\"epic\",\"game\":\"0f8fad5bd9cb469fa16570867728950e\",\"name\":\"Delores (Epic)\","
+        "\"kept_at\":1700000005,\"bytes\":2048}\n",
+        0600);
+  const auto bad_epic_kept = games / "epic-1.kept";
+  Write(bad_epic_kept / "playden-kept.json",
+        "{\"schema\":1,\"install_id\":\"epic-1\",\"app_id\":4026531843,\"store\":\"epic\",\"game\":\"1\","
+        "\"name\":\"Bad\",\"kept_at\":1,\"bytes\":1}\n",
+        0600);
   {
     RuntimeHost host(config);
     CHECK(host.Start());
-    CHECK(WaitFor(host, Started).kept_bottles.size() == 1);
+    const auto started = WaitFor(host, Started);
+    CHECK(started.kept_bottles.size() == 2);
+    const auto epic_id = playden::GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+    const auto found_epic = std::find_if(started.kept_bottles.begin(), started.kept_bottles.end(),
+                                         [&](const KeptBottleView& view) { return view.game == epic_id; });
+    CHECK(found_epic != started.kept_bottles.end() && found_epic->runtime_number == 4026531842u &&
+          found_epic->name == "Delores");
+    CHECK(host.RuntimeNumberFor(epic_id) == 4026531842u);
     host.Shutdown();
   }
 }
@@ -9815,7 +9833,7 @@ void LeftoverRemovalRecoversRetireWriteGap(int scenario) {
   restarted.Shutdown();
 }
 
-// A game a later build prepared, from a store this build can't read ("epic" stands for one): the runtime stays
+// A game a later build prepared, from a store this build can't read ("itch" stands for one): the runtime stays
 // available, the game is not listed, and its title is neither a leftover nor dropped from the allow-list. Its
 // pending request and its bottle stay for that build, and so do the community recipes it was published with.
 void ForeignRecordKeepsItsTitleAtStartup() {
@@ -9830,24 +9848,24 @@ void ForeignRecordKeepsItsTitleAtStartup() {
     lists.push_back(contents);
     return true;
   };
-  const std::string id = "epic-0f8fad5bd9cb469fa16570867728950e";
+  const std::string id = "itch-0f8fad5bd9cb469fa16570867728950e";
   fs::create_directories(config.state_root);
   CHECK(chmod(config.state_root.c_str(), 0700) == 0);
   Write(config.state_root / "installs.json",
         R"({"schema_version":1,"reservations":[{"install_id":")" + id + R"(","title_id":"FAKE78007"}],"installs":[)"
-        R"({"schema_version":1,"install_id":")" + id + R"(","title_id":"FAKE78007","app_id":4026531845,"store":"epic",)"
+        R"({"schema_version":1,"install_id":")" + id + R"(","title_id":"FAKE78007","app_id":4026531845,"store":"itch",)"
         R"("game":"0f8fad5bd9cb469fa16570867728950e","build_id":"123","data_root":"/data/playden/games/)" + id +
-        R"(","state":"ready","recipe_id":"community-epic-0f8fad5bd9cb469fa16570867728950e-fast",)"
+        R"(","state":"ready","recipe_id":"community-itch-0f8fad5bd9cb469fa16570867728950e-fast",)"
         R"("recipe_version":")" + std::string(32, 'a') +
-        R"(","journal":{"operation_id":"op-epic","operation":"settings-request","step":"capture"}}]})",
+        R"(","journal":{"operation_id":"op-itch","operation":"settings-request","step":"capture"}}]})",
         0600);
   // The registry values its community recipe left in its bottle.
   const auto registry_revision = std::string(64, 'b');
   Write(config.state_root / ("recipe-registry-" + id + ".json"),
-        R"({"recipe_id":"community-epic-0f8fad5bd9cb469fa16570867728950e-fast","revision":")" + registry_revision +
+        R"({"recipe_id":"community-itch-0f8fad5bd9cb469fa16570867728950e-fast","revision":")" + registry_revision +
         R"(","values":[]})", 0600);
   const auto requests = config.state_root / "requests";
-  Write(requests / "settings-request-op-epic.v1", "later-build", 0600);
+  Write(requests / "settings-request-op-itch.v1", "later-build", 0600);
   Write(requests / "settings-request-op-gone.v1", "nobody's", 0600);
   CHECK(chmod(requests.c_str(), 0700) == 0);
   // Its title folder, as a leftover would look, and its bottle.
@@ -9872,7 +9890,7 @@ void ForeignRecordKeepsItsTitleAtStartup() {
   CHECK((started.community_references == std::vector<std::string>{std::string(32, 'a'), registry_revision}));
   CHECK(!lists.empty() && lists.back() == "FAKE78007\n");
   CHECK(fs::exists(title / "eboot.bin") && Read(bottle / "save.dat") == "saved-game");
-  CHECK(fs::exists(requests / "settings-request-op-epic.v1") && !fs::exists(requests / "settings-request-op-gone.v1"));
+  CHECK(fs::exists(requests / "settings-request-op-itch.v1") && !fs::exists(requests / "settings-request-op-gone.v1"));
   CHECK(!host.DeleteLeftoverTitle("FAKE78007"));
   host.Shutdown();
   CHECK(Read(config.state_root / "installs.json") == installs_before);

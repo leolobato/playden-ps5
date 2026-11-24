@@ -743,9 +743,13 @@ playden::Bytes EncodeV2(const RawV2& file) {
 const std::string kLocalKey = "local-0b8f6c1e-4d2a-4f3b-9a1c-2e5d7f8a9b0c";
 const std::string kEpicKey = "epic-0f8fad5bd9cb469fa16570867728950e";
 const std::string kItchKey = "itch-abc";
+const std::string kOtherUnknownKey = "ea-0f8fad5bd9cb469fa16570867728950e";
 const playden::GameId kGogFavorite = playden::GameId::Gog(1207658924);
 const playden::GameId kGogHidden = playden::GameId::Gog(1453375253);
 const playden::GameId kGogOther = playden::GameId::Gog(1207664663);
+const playden::GameId kEpicFavorite = playden::GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+const playden::GameId kEpicHidden = playden::GameId::Epic("7c9e6679742540de944be07fc1f90ae7");
+const playden::GameId kEpicOther = playden::GameId::Epic("a1b2c3d4e5f60718293a4b5c6d7e8f90");
 
 // Example() in the hand encoder, keys in the writer's order. Used to check the encoder against the writer.
 RawV2 ExampleRaw() {
@@ -816,16 +820,43 @@ void V2KeepsGogKeysAndTheGogScope() {
   Check(after.ok() && after.value() == stored.value(), "loading does not rewrite the file");
 }
 
+void V2KeepsEpicKeys() {
+  TemporaryDirectory directory;
+  playden::Storage storage(directory.path());
+  playden::OrganizationStore store(storage);
+  auto expected = Example();
+  expected.favorites.insert(kEpicFavorite);
+  expected.favorites.insert(kGogFavorite);
+  expected.favorites.insert(kLocalGame);
+  expected.hidden.insert(kEpicHidden);
+  expected.collections[1].members.insert(kEpicOther);
+  expected.ratings[kEpicFavorite] = playden::CompatibilityRating::kWorks;
+  expected.ratings[kEpicHidden] = playden::CompatibilityRating::kBroken;
+  expected.notes[kEpicOther] = "Epic note";
+  expected.selected_game_id = kEpicFavorite;
+  expected.filters.insert("hide-demos");
+  expected.scope = "all";
+  Check(store.Save(kDevice, expected).ok(), "Epic keys save");
+  const auto stored = storage.Read(kV2Path);
+  Check(stored.ok(), "Epic fixture reads");
+  if (!stored.ok()) return;
+  const auto loaded = store.Load(kDevice);
+  Check(loaded.ok() && loaded.value() && *loaded.value() == expected,
+        "Epic keys are kept in favorites, hidden, collections, ratings, notes and selection");
+  const auto after = storage.Read(kV2Path);
+  Check(after.ok() && after.value() == stored.value(), "loading Epic keys does not rewrite the file");
+}
+
 void V2SkipsUnknownStoreKeys() {
   TemporaryDirectory directory;
   playden::Storage storage(directory.path());
   auto file = ExampleRaw();
-  file.selected = kEpicKey;
-  file.favorites = {"10", kItchKey, "20", kEpicKey, kItchKey, kLocalKey};
-  file.hidden = {kEpicKey, "30"};
-  file.collections[0].members = {"10", kEpicKey, "30", kItchKey};
-  file.collections.push_back({"collection-3", "Only newer stores", true, {kEpicKey, kEpicKey}});
-  file.ratings = {{"10", 1}, {kEpicKey, 3}, {"20", 2}, {kItchKey, 0}, {kItchKey, 2}, {"30", 3}};
+  file.selected = kOtherUnknownKey;
+  file.favorites = {"10", kItchKey, "20", kOtherUnknownKey, kItchKey, kLocalKey};
+  file.hidden = {kOtherUnknownKey, "30"};
+  file.collections[0].members = {"10", kOtherUnknownKey, "30", kItchKey};
+  file.collections.push_back({"collection-3", "Only newer stores", true, {kOtherUnknownKey, kOtherUnknownKey}});
+  file.ratings = {{"10", 1}, {kOtherUnknownKey, 3}, {"20", 2}, {kItchKey, 0}, {kItchKey, 2}, {"30", 3}};
   file.notes = {{kItchKey, "itch note"}, {"10", "再訪したい"}, {kItchKey, "again"}, {"20", "Français — bientôt"}};
   const auto bytes = EncodeV2(file);
 
@@ -851,7 +882,9 @@ void V2StillRefusesDamage() {
   TemporaryDirectory directory;
   playden::Storage storage(directory.path());
   for (const std::string key : {"gog-0", "gog-01", "0440", "local-0F8FAD5B-D9CB-469F-A165-70867728950E", "",
-                                "steam-440", "Epic-abc", "epic-", "-abc", "epic-ABC"}) {
+                                "steam-440", "Epic-abc", "epic-", "epic-1",
+                                "epic-0F8FAD5BD9CB469FA16570867728950E",
+                                "epic-0f8fad5bd9cb469fa16570867728950g", "-abc", "epic-ABC"}) {
     auto file = ExampleRaw();
     file.favorites.push_back(key);
     Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), ("a malformed key is damage: " + key).c_str());
@@ -859,18 +892,20 @@ void V2StillRefusesDamage() {
   auto file = ExampleRaw();
   file.selected = "gog-0";
   Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), "a malformed selected key is damage");
+  file.selected = "epic-1";
+  Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), "a malformed selected Epic key is damage");
   file = ExampleRaw();
-  file.ratings.push_back({kEpicKey, 4});
+  file.ratings.push_back({kItchKey, 4});
   Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), "an unknown rating on an unknown-store key is damage");
   file = ExampleRaw();
-  file.notes.push_back({kEpicKey, std::string("bad-") + static_cast<char>(0xc0)});
+  file.notes.push_back({kItchKey, std::string("bad-") + static_cast<char>(0xc0)});
   Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), "an invalid UTF-8 note on an unknown-store key is damage");
   file = ExampleRaw();
   file.collections[1].members.push_back("0440");
   Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), "a malformed collection member is damage");
 
   file = ExampleRaw();
-  file.favorites.push_back(kEpicKey);
+  file.favorites.push_back(kItchKey);
   auto corrupt = EncodeV2(file);
   corrupt[corrupt.size() - 1] ^= 0x5a;
   const auto torn = LoadFile(storage, corrupt);
@@ -1007,6 +1042,7 @@ int main() {
   MergePastTheLimitsKeepsTheNewestFile();
   RawEncoderMatchesTheWriter();
   V2KeepsGogKeysAndTheGogScope();
+  V2KeepsEpicKeys();
   V2SkipsUnknownStoreKeys();
   V2StillRefusesDamage();
   V2UnknownScopeReadsAsAll();

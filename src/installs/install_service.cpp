@@ -93,10 +93,10 @@ std::vector<InstallRequest> ParseInstallRequests(const std::string& text) {
       id = token();
     }
     if (malformed || id.empty() || !token().empty() || malformed) continue;
-    if (id.rfind("gog-", 0) == 0) {
-      // A GOG game by its key: install, uninstall or cancel, as a Steam game.
+    if (id.rfind("gog-", 0) == 0 || id.rfind("epic-", 0) == 0) {
+      // A GOG or Epic game by its key: install, uninstall or cancel, as a Steam game.
       const auto game = ParseKey(id);
-      if (!game || game->store != Store::kGog) continue;
+      if (!game || (game->store != Store::kGog && game->store != Store::kEpic)) continue;
       request.game = *game;
       requests.push_back(std::move(request));
       continue;
@@ -535,11 +535,12 @@ void InstallService::Scan() {
   FILE* registry = std::fopen((primary + "/" + kRegistry).c_str(), "r");
   const int open_error = registry ? 0 : errno;
   if (registry) {
-    // A job's excluded DLC makes for long lines: kMaxRegisteredDlc entries fit, GOG keys too ("gog-" and up to 20 digits,
-    // with a comma: 25 bytes each). Not on the stack: it is small on the console. Builds before GOG DLC read 16 KiB and
-    // parse "nodlc=" as Steam app IDs: they skip a "gog-<id>" entry (that update then keeps the record's DLC), and drop
-    // a GOG game's line with more than about 640 excluded DLC.
-    std::vector<char> buffer(32 * 1024);
+    // A job's excluded DLC makes for long lines: kMaxRegisteredDlc entries fit, GOG and Epic keys too ("gog-" and up
+    // to 20 digits, or "epic-" and 32 hex digits, with a comma: up to 38 bytes each). Not on the stack: it is small on
+    // the console. Builds before GOG DLC read 16 KiB and parse "nodlc=" as Steam app IDs: they skip a "gog-<id>" or
+    // "epic-<id>" entry (that update then keeps the record's DLC), and builds before Epic read 32 KiB, dropping an Epic
+    // game's line with more than about 850 excluded DLC.
+    std::vector<char> buffer(64 * 1024);
     char* const line = buffer.data();
     while (std::fgets(line, static_cast<int>(buffer.size()), registry) && entries.size() < kMaxJobs * 4) {
       const auto length = std::strcspn(line, "\r\n");

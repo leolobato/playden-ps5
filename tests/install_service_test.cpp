@@ -1949,6 +1949,38 @@ void DlcChangeKeepsItsChoice(const std::filesystem::path& root) {
     AwaitAt(__LINE__, again, [&](const InstallSnapshot&) { return gog_asked(gog); });
     CHECK(gog_options(gog).excluded_dlc == most);
   }
+  // 1,000 excluded Epic DLC keys (37 bytes each + comma: >38 KiB) fit the 64 KiB registry reader across a restart.
+  std::filesystem::remove_all(root);
+  const auto epic_game = GameId::Epic("00000000000000000000000000000001");
+  std::filesystem::create_directories(root / ToKey(epic_game));
+  std::ofstream(root / ToKey(epic_game) / ".playden-install.json") << "{\"install_bytes\":5555}\n";
+  std::ofstream(root / ".playden-games") << ToKey(epic_game) << "\tinternal\t5555\n";
+  std::vector<GameId> epic_most;
+  for (std::uint64_t dlc = 2; dlc < 1002; ++dlc) {
+    char hex[33]{};
+    std::snprintf(hex, sizeof(hex), "%032llx", static_cast<unsigned long long>(dlc));
+    epic_most.push_back(GameId::Epic(hex));
+  }
+  std::sort(epic_most.begin(), epic_most.end());
+  {
+    GogRunner epic_runner;
+    epic_runner.block = true;
+    InstallService service({{Store::kEpic, &epic_runner}}, volumes);
+    InstallOptions choice;
+    choice.excluded_dlc = epic_most;
+    choice.dlc_choice = true;
+    CHECK(service.Update(epic_game, choice).empty());
+    AwaitAt(__LINE__, service, [&](const InstallSnapshot&) { return gog_asked(epic_runner); });
+    CHECK(RegistryLine(root, ToKey(epic_game)).size() > 37 * 1024);
+  }
+  {
+    GogRunner epic_runner;
+    epic_runner.block = true;
+    InstallService again({{Store::kEpic, &epic_runner}}, volumes);
+    CHECK(Installed(again.Snapshot(), epic_game));
+    AwaitAt(__LINE__, again, [&](const InstallSnapshot&) { return gog_asked(epic_runner); });
+    CHECK(gog_options(epic_runner).excluded_dlc == epic_most);
+  }
   std::filesystem::remove_all(root);
 }
 
@@ -2289,6 +2321,23 @@ int main() {
     CHECK(gog[1].action == InstallRequest::Action::kUninstall && gog[1].game == playden::GameId::Gog(1207658924));
     CHECK(gog[2].action == InstallRequest::Action::kCancel && gog[2].game == playden::GameId::Gog(1207658924));
     CHECK(ParseInstallRequests("gog-\ngog-0\ngog-012\ngog-12x\ngog--1\ngog-99999999999999999999\ngog-12 extra\n").empty());
+  }
+  {
+    // Epic games by their key: install, uninstall, cancel and move; catalog item IDs are 32 lowercase hex digits.
+    const std::string item = "0f8fad5bd9cb469fa16570867728950e";
+    const auto epic = ParseInstallRequests("epic-" + item + "\nuninstall epic-" + item + "\ncancel epic-" + item +
+                                           "\nmove epic-" + item + " usb0\n");
+    CHECK(epic.size() == 4);
+    CHECK(epic[0].action == InstallRequest::Action::kInstall && epic[0].game == playden::GameId::Epic(item) &&
+          epic[0].app == 0);
+    CHECK(epic[1].action == InstallRequest::Action::kUninstall && epic[1].game == playden::GameId::Epic(item));
+    CHECK(epic[2].action == InstallRequest::Action::kCancel && epic[2].game == playden::GameId::Epic(item));
+    CHECK(epic[3].action == InstallRequest::Action::kMove && epic[3].game == playden::GameId::Epic(item) &&
+          epic[3].volume == "usb0");
+    CHECK(ParseInstallRequests("epic-\nepic-1\nepic-0F8FAD5BD9CB469FA16570867728950E\n"
+                               "epic-0f8fad5bd9cb469fa16570867728950\nepic-0f8fad5bd9cb469fa16570867728950ee\n"
+                               "epic-0f8fad5bd9cb469fa16570867728950g\nepic-" + item + " extra\nmove epic-" + item + "\n"
+                               "copy epic-" + item + "\nitch-" + item + "\n").empty());
   }
   std::string many_requests;
   for (int app = 1; app <= 70; ++app) many_requests += std::to_string(app) + "\n";

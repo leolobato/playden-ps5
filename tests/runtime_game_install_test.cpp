@@ -883,12 +883,62 @@ void GogRecordsLoadAndKeepTheirBytes() {
   }
 }
 
-// A record of a store this build can't read ("epic" stands for one), as a later build writes it: an unknown field
+constexpr const char* kEpicRegistry =
+    R"({"schema_version":1,"reservations":[{"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78000"}],"installs":[{"schema_version":1,"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78000","app_id":4026531841,"store":"epic","game":"0f8fad5bd9cb469fa16570867728950e","data_root":"/data/playden/games/epic-0f8fad5bd9cb469fa16570867728950e","default_profile_id":"game","runtime_bundle_id":"prospero-win-e16ec8f","recipe_id":"epic-0f8fad5bd9cb469fa16570867728950e-auto","recipe_version":"1","settings_revision":7,"exit_policy":"exit-title","launch_entry_id":"0","launch_path":"Game.exe","launch_arguments":"","launch_working_directory":"","install_path":"/data/playden-games/epic-0f8fad5bd9cb469fa16570867728950e","volume_id":"internal","state":"ready","artifacts":[],"last_failure":null,"journal":null}],"next_runtime_number":4026531842})";
+
+void EpicRecordsLoadAndKeepTheirBytes() {
+  TemporaryDirectory directory;
+  playden::Storage storage(directory.path);
+  CHECK(storage.EnsureRootDirectory().ok());
+  const auto path = directory.path + "/installs.json";
+  const auto epic = playden::GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+  WriteText(path, kEpicRegistry);
+  {
+    RuntimeInstallRepository repository(storage, "installs.json", Free);
+    CHECK(repository.Load().ok());
+    const auto found = repository.Find("epic-0f8fad5bd9cb469fa16570867728950e");
+    CHECK(found && found->game == epic && found->runtime_number == 0xF0000001u &&
+          found->state == PreparationState::kReady &&
+          found->recipe_id == "epic-0f8fad5bd9cb469fa16570867728950e-auto");
+    CHECK(repository.RuntimeNumberFor(epic).value() == 0xF0000001u);
+    CHECK(repository.Save().ok());
+    CHECK(ReadText(path) == kEpicRegistry);
+    CHECK((repository.ReservedTitles() == std::vector<std::string>{"FAKE78000"}));
+  }
+  {
+    TemporaryDirectory fresh;
+    playden::Storage fresh_storage(fresh.path);
+    CHECK(fresh_storage.EnsureRootDirectory().ok());
+    RuntimeInstallRepository repository(fresh_storage, "installs.json", Free);
+    CHECK(repository.Load().ok());
+    const auto number = repository.RuntimeNumberFor(epic);
+    CHECK(number.ok() && number.value() == 0xF0000000u);
+    CHECK(repository.Reserve(LocalRequest(epic, number.value())).ok());
+    const auto text = ReadText(fresh.path + "/installs.json");
+    CHECK(text.find("\"install_id\":\"epic-0f8fad5bd9cb469fa16570867728950e\"") != std::string::npos &&
+          text.find("\"app_id\":4026531840,\"store\":\"epic\",\"game\":\"0f8fad5bd9cb469fa16570867728950e\",") !=
+              std::string::npos);
+    RuntimeInstallRepository restarted(fresh_storage, "installs.json", Free);
+    CHECK(restarted.Load().ok() && restarted.Find("epic-0f8fad5bd9cb469fa16570867728950e")->game == epic);
+  }
+  for (const char* edit_pair : {"\"app_id\":4000,", "\"game\":\"not-32-hex\","}) {
+    std::string edited = kEpicRegistry;
+    const std::string from = std::string(edit_pair).rfind("\"app_id\"", 0) == 0
+                                 ? "\"app_id\":4026531841,"
+                                 : "\"game\":\"0f8fad5bd9cb469fa16570867728950e\",";
+    edited.replace(edited.find(from), from.size(), edit_pair);
+    WriteText(path, edited);
+    RuntimeInstallRepository repository(storage, "installs.json", Free);
+    CHECK(!repository.Load().ok());
+  }
+}
+
+// A record of a store this build can't read ("itch" stands for one), as a later build writes it: an unknown field
 // ("build_id") and values of any JSON type. Beside it a Steam game and a Local game.
-constexpr const char* kForeignId = "epic-0f8fad5bd9cb469fa16570867728950e";
+constexpr const char* kForeignId = "itch-0f8fad5bd9cb469fa16570867728950e";
 constexpr std::uint32_t kForeignNumber = 0xF0000005u;
 constexpr const char* kForeignRecord =
-    R"({"schema_version":1,"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007","app_id":4026531845,"store":"epic","game":"0f8fad5bd9cb469fa16570867728950e","build_id":"123","data_root":"/data/playden/games/epic-0f8fad5bd9cb469fa16570867728950e","default_profile_id":"game","runtime_bundle_id":"prospero-win-e16ec8f","recipe_id":"epic-0f8fad5bd9cb469fa16570867728950e-auto","recipe_version":"1","settings_revision":3,"exit_policy":"exit-title","launch_entry_id":"0","launch_path":"Game.exe","launch_arguments":"","launch_working_directory":"","install_path":"/data/playden-games/epic-0f8fad5bd9cb469fa16570867728950e","volume_id":"internal","state":"ready","artifacts":[{"artifact_id":"wine","identity":"wine-1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"last_failure":null,"journal":{"operation_id":"op-epic","operation":"settings-request","step":"capture"},"later":{"values":[1,2.5,-3e2,0,true,false,null],"empty":{},"none":[]}})";
+    R"({"schema_version":1,"install_id":"itch-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007","app_id":4026531845,"store":"itch","game":"0f8fad5bd9cb469fa16570867728950e","build_id":"123","data_root":"/data/playden/games/itch-0f8fad5bd9cb469fa16570867728950e","default_profile_id":"game","runtime_bundle_id":"prospero-win-e16ec8f","recipe_id":"itch-0f8fad5bd9cb469fa16570867728950e-auto","recipe_version":"1","settings_revision":3,"exit_policy":"exit-title","launch_entry_id":"0","launch_path":"Game.exe","launch_arguments":"","launch_working_directory":"","install_path":"/data/playden-games/itch-0f8fad5bd9cb469fa16570867728950e","volume_id":"internal","state":"ready","artifacts":[{"artifact_id":"wine","identity":"wine-1","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}],"last_failure":null,"journal":{"operation_id":"op-itch","operation":"settings-request","step":"capture"},"later":{"values":[1,2.5,-3e2,0,true,false,null],"empty":{},"none":[]}})";
 constexpr const char* kForeignSteamRecord =
     R"({"schema_version":1,"install_id":"steam-220","title_id":"FAKE78000","app_id":220,"data_root":"/data/playden/games/steam-220","default_profile_id":"game","runtime_bundle_id":"prospero-win-e16ec8f","recipe_id":"steam-220-hl2-v1","recipe_version":"1","settings_revision":7,"exit_policy":"exit-title","launch_entry_id":"0","launch_path":"hl2.exe","launch_arguments":"-game hl2","launch_working_directory":"","install_path":"/mnt/ext1/playden/games/220","volume_id":"m2","state":"ready","artifacts":[],"last_failure":null,"journal":null})";
 constexpr const char* kForeignLocalRecord =
@@ -897,7 +947,7 @@ constexpr const char* kForeignLocalRecord =
 std::string ForeignRegistry(const std::string& foreign = kForeignRecord, const std::string& next = "") {
   return std::string(R"({"schema_version":1,"reservations":[{"install_id":"steam-220","title_id":"FAKE78000"},)") +
          R"({"install_id":"local-0f8fad5b-d9cb-469f-a165-70867728950e","title_id":"FAKE78001"},)" +
-         R"({"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007"}],"installs":[)" + foreign +
+         R"({"install_id":"itch-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007"}],"installs":[)" + foreign +
          "," + kForeignLocalRecord + "," + kForeignSteamRecord + "]" + next + "}";
 }
 
@@ -914,7 +964,7 @@ void ForeignRecordsLoadAndStayReserved() {
   CHECK(!repository.Find(kForeignId));
   const auto foreign = repository.ForeignInstalls();
   CHECK(foreign.size() == 1 && foreign[0].install_id == kForeignId && foreign[0].title_id == "FAKE78007" &&
-        foreign[0].runtime_number == kForeignNumber && foreign[0].journal_operation_id == "op-epic");
+        foreign[0].runtime_number == kForeignNumber && foreign[0].journal_operation_id == "op-itch");
   CHECK((repository.ReservedTitles() == std::vector<std::string>{"FAKE78000", "FAKE78001", "FAKE78007"}));
 
   // Its install ID, number and title are nobody else's.
@@ -966,7 +1016,7 @@ void ForeignRecordsAreWrittenBackUnchanged() {
     CHECK(repository.Reserve(request).ok());
     const auto text = ReadText(path);
     CHECK(text.find(std::string("[") + kForeignRecord + ",") != std::string::npos);
-    CHECK(text.find(R"({"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007"})") !=
+    CHECK(text.find(R"({"install_id":"itch-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007"})") !=
           std::string::npos);
   }
   {
@@ -990,8 +1040,8 @@ void ForeignRecordsStillNeedAnIdentity() {
   CHECK(storage.EnsureRootDirectory().ok());
   const auto path = directory.path + "/installs.json";
   const auto valid = ForeignRegistry();
-  const std::string reservation = R"(,{"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007"})";
-  const std::string foreign_id = R"("install_id":"epic-0f8fad5bd9cb469fa16570867728950e")";
+  const std::string reservation = R"(,{"install_id":"itch-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78007"})";
+  const std::string foreign_id = R"("install_id":"itch-0f8fad5bd9cb469fa16570867728950e")";
   const auto replace_all = [](std::string text, const std::string& from, const std::string& to) {
     for (auto at = text.find(from); at != std::string::npos; at = text.find(from, at + to.size()))
       text.replace(at, from.size(), to);
@@ -1007,11 +1057,13 @@ void ForeignRecordsStillNeedAnIdentity() {
       edit(reservation, ""),                                                    // no reservation
       edit(R"("app_id":4026531845)", R"("app_id":4026531840)"),                 // the Local game's number
       replace_all(valid, foreign_id, R"("install_id":"local-0f8fad5b-d9cb-469f-a165-70867728950e")"),  // one ID twice
-      edit(R"("store":"epic")", R"("store":"Epic!")"),
-      edit(R"("store":"epic")", R"("store":"steam")"),
-      edit(R"("store":"epic")", R"("store":"epicgamesstore123")"),            // 17 characters: not a store key
-      edit(R"("store":"epic","game":"0f8fad5bd9cb469fa16570867728950e")",
+      edit(R"("store":"itch")", R"("store":"Itch!")"),
+      edit(R"("store":"itch")", R"("store":"steam")"),
+      edit(R"("store":"itch")", R"("store":"itchgamesstore123")"),            // 17 characters: not a store key
+      edit(R"("store":"itch","game":"0f8fad5bd9cb469fa16570867728950e")",
            R"("store":"gog","game":"0f8fad5b-d9cb-469f-a165-70867728950e")"),   // an invalid GOG game
+      edit(R"("store":"itch","game":"0f8fad5bd9cb469fa16570867728950e")",
+           R"("store":"epic","game":"0f8fad5b-d9cb-469f-a165-70867728950e")"),  // an invalid Epic game
       edit(R"("app_id":4026531845)", R"("app_id":4000)"),
       edit(R"("app_id":4026531845)", R"("app_id":4294967295)"),
       edit(R"("app_id":4026531845)", R"("app_id":"4026531845")"),
@@ -1020,7 +1072,7 @@ void ForeignRecordsStillNeedAnIdentity() {
       edit(R"("game":"0f8fad5bd9cb469fa16570867728950e")", R"("game":7)"),
       edit(R"("game":"0f8fad5bd9cb469fa16570867728950e",)", ""),
       edit(R"("game":"0f8fad5bd9cb469fa16570867728950e")", "\"game\":\"" + std::string(65, 'a') + "\""),
-      edit(R"({"schema_version":1,"install_id":"epic-)", R"({"install_id":"epic-)"),
+      edit(R"({"schema_version":1,"install_id":"itch-)", R"({"install_id":"itch-)"),
   };
   for (const auto& text : refused) {
     WriteText(path, text);
@@ -1030,7 +1082,7 @@ void ForeignRecordsStillNeedAnIdentity() {
     CHECK(!repository.Loaded());
   }
   // A foreign record at another schema is a later format: refused as unsupported, like any record's.
-  WriteText(path, edit(R"({"schema_version":1,"install_id":"epic-)", R"({"schema_version":2,"install_id":"epic-)"));
+  WriteText(path, edit(R"({"schema_version":1,"install_id":"itch-)", R"({"schema_version":2,"install_id":"itch-)"));
   {
     RuntimeInstallRepository repository(storage, "installs.json", Free);
     CHECK(repository.Load().error() == RepositoryError::kUnsupportedSchema);
@@ -1040,7 +1092,7 @@ void ForeignRecordsStillNeedAnIdentity() {
   second = replace_all(second, "FAKE78007", "FAKE78008");
   auto twice = ForeignRegistry(std::string(kForeignRecord) + "," + second);
   twice.replace(twice.find(reservation) + reservation.size(), 0,
-                R"(,{"install_id":"epic-7c9e6679742540de944be07fc1f90ae7","title_id":"FAKE78008"})");
+                R"(,{"install_id":"itch-7c9e6679742540de944be07fc1f90ae7","title_id":"FAKE78008"})");
   WriteText(path, twice);
   {
     RuntimeInstallRepository repository(storage, "installs.json", Free);
@@ -1056,6 +1108,7 @@ void ForeignRecordsStillNeedAnIdentity() {
 int main() {
   SteamRegistryBytesAreUnchanged();
   GogRecordsLoadAndKeepTheirBytes();
+  EpicRecordsLoadAndKeepTheirBytes();
   ForeignRecordsLoadAndStayReserved();
   ForeignRecordsAreWrittenBackUnchanged();
   ForeignRecordsStillNeedAnIdentity();

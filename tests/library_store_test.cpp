@@ -26,7 +26,21 @@ int main() {
   Check(GameId::Local(kUuid).valid(), "a lower-case UUID is a valid Local value");
   Check(!GameId::Local("1B4E28BA-2FA1-11D2-883F-0016D3CCA427").valid(), "an upper-case UUID is not a valid Local value");
   Check(!(GameId{Store::kSteam, "0440"}).valid(), "a Steam value with a leading zero is invalid");
-  Check(!(GameId{Store::kEpic, "1"}).valid(), "Epic is not implemented yet");
+
+  constexpr const char* kEpicCatalog = "0f8fad5bd9cb469fa16570867728950e";
+  const auto epic = GameId::Epic(kEpicCatalog);
+  Check(epic.valid() && epic.store == Store::kEpic && epic.value == kEpicCatalog, "Epic value is 32 lower-case hex");
+  Check(!epic.steam_app() && !epic.gog_product(), "an Epic game has no Steam app or GOG product");
+  Check(IsEpicValue(kEpicCatalog) && !IsEpicValue("") && !IsEpicValue("1") &&
+            !IsEpicValue("0f8fad5bd9cb469fa16570867728950") && !IsEpicValue("0f8fad5bd9cb469fa16570867728950ee") &&
+            !IsEpicValue("0F8FAD5BD9CB469FA16570867728950E") && !IsEpicValue("0f8fad5bd9cb469fa16570867728950g") &&
+            !IsEpicValue("0f8fad5b-d9cb-469f-a165-70867728950e"),
+        "IsEpicValue takes 32 lower-case hex digits only");
+  Check(GameId::Epic("") == GameId{} && GameId::Epic("1") == GameId{} &&
+            GameId::Epic("0F8FAD5BD9CB469FA16570867728950E") == GameId{},
+        "non-canonical Epic catalog ID gives the default GameId");
+  Check(!(GameId{Store::kEpic, "1"}).valid() && !(GameId{Store::kEpic, "0F8FAD5BD9CB469FA16570867728950E"}).valid(),
+        "a non-canonical Epic value in GameId is invalid");
 
   constexpr std::uint64_t kGogProduct = 1207658924;
   const auto gog = GameId::Gog(kGogProduct);
@@ -51,6 +65,9 @@ int main() {
   Check(ToKey(GameId::Local(kUuid)) == std::string("local-") + kUuid, "Local key has the local- prefix");
   Check(ParseKey(std::string("local-") + kUuid) == GameId::Local(kUuid), "Local key round trips");
   Check(ToKey(gog) == "gog-1207658924" && ParseKey("gog-1207658924") == gog, "GOG key has the gog- prefix");
+  Check(ToKey(epic) == std::string("epic-") + kEpicCatalog &&
+            ParseKey(std::string("epic-") + kEpicCatalog) == epic,
+        "Epic key has the epic- prefix and round trips");
   const auto gog_max = GameId::Gog(std::numeric_limits<std::uint64_t>::max());
   Check(ToKey(gog_max) == "gog-18446744073709551615" && ParseKey("gog-18446744073709551615") == gog_max &&
             ToInstallId(gog_max) == "gog-18446744073709551615" && ParseInstallId("gog-18446744073709551615") == gog_max,
@@ -63,7 +80,11 @@ int main() {
                                "local-1b4e28ba2fa111d2883f0016d3cca427", "local-1b4e28ba-2fa1-11d2-883f-0016d3cca42",
                                "local-1b4e28ba-2fa1-11d2-883f-0016d3cca427-", "steam-440", "LOCAL-x", "gog-", "gog-0", "gog-01",
                                "GOG-1", "gog-+1", "gog--1", "gog-1 ", "gog-18446744073709551616",
-                               "gog-99999999999999999999", "epic-1"}) {
+                               "gog-99999999999999999999", "epic-", "epic-1",
+                               "epic-0F8FAD5BD9CB469FA16570867728950E", "epic-0f8fad5bd9cb469fa16570867728950",
+                               "epic-0f8fad5bd9cb469fa16570867728950ee", "epic-0f8fad5bd9cb469fa16570867728950g",
+                               "epic-0f8fad5b-d9cb-469f-a165-70867728950e", "EPIC-0f8fad5bd9cb469fa16570867728950e",
+                               "itch-0f8fad5bd9cb469fa16570867728950e"}) {
     if (ParseKey(rejected)) {
       std::fprintf(stderr, "FAIL: ParseKey accepted \"%s\"\n", rejected);
       return 1;
@@ -74,9 +95,12 @@ int main() {
   Check(!(GameId::Steam(10) < GameId::Steam(9)), "Steam numeric order is strict");
   Check(GameId::Steam(4294967295u) < GameId::Local(kUuid), "Steam sorts before Local");
   Check(GameId::Gog(9) < GameId::Gog(10) && !(GameId::Gog(10) < GameId::Gog(9)), "GOG orders numerically");
-  Check(GameId::Steam(4294967295u) < GameId::Gog(1) && GameId::Gog(1) < GameId::Local(kUuid) &&
-            GameId::Gog(std::numeric_limits<std::uint64_t>::max()) < GameId::Local(kUuid),
-        "GOG sorts between Steam and Local");
+  const auto epic_low = GameId::Epic("00000000000000000000000000000001");
+  const auto epic_high = GameId::Epic("ffffffffffffffffffffffffffffffff");
+  Check(epic_low < epic_high && !(epic_high < epic_low), "Epic orders lexicographically");
+  Check(GameId::Steam(4294967295u) < GameId::Gog(1) &&
+            GameId::Gog(std::numeric_limits<std::uint64_t>::max()) < epic_low && epic_high < GameId::Local(kUuid),
+        "store order is Steam, GOG, Epic, Local");
   const std::set<GameId> ordered{GameId::Steam(100), GameId::Steam(9), GameId::Steam(20)};
   Check(*ordered.begin() == GameId::Steam(9) && *ordered.rbegin() == GameId::Steam(100), "set order is numeric");
   Check(GameId::Steam(440) != GameId::Steam(441) && !(GameId::Steam(440) != GameId::Steam(440)), "inequality");
@@ -86,9 +110,13 @@ int main() {
   Check(hash(GameId::Steam(440)) == hash(*ParseKey("440")), "equal Steam ids hash equally");
   Check(hash(GameId::Local(kUuid)) == hash(*ParseKey(std::string("local-") + kUuid)), "equal Local ids hash equally");
   Check(hash(gog) == hash(*ParseKey("gog-1207658924")), "equal GOG ids hash equally");
+  Check(hash(epic) == hash(*ParseKey(std::string("epic-") + kEpicCatalog)), "equal Epic ids hash equally");
 
-  // A GOG product and a Steam app with the same number are different games.
-  Check(GameId::Gog(440) != GameId::Steam(440), "GOG 440 is not Steam 440");
+  // A GOG product, an all-digit Epic item and a Steam app with the same digits are different games.
+  const auto epic_digits = GameId::Epic("12345678901234567890123456789012");
+  Check(GameId::Gog(440) != GameId::Steam(440) && epic != gog && epic != GameId::Steam(440) &&
+            epic_digits != GameId::Gog(12345678901234567890ull),
+        "GOG, Epic and Steam IDs stay distinct");
   Check(ToKey(GameId::Gog(440)) != ToKey(GameId::Steam(440)) &&
             ToInstallId(GameId::Gog(440)) != ToInstallId(GameId::Steam(440)) &&
             GeneratedRecipeId(GameId::Gog(440)) != GeneratedRecipeId(GameId::Steam(440)) &&
@@ -106,6 +134,8 @@ int main() {
   Check(GeneratedRecipeId(steam) == "steam-440-auto", "Steam generated recipe ID");
   Check(ProfileId(steam) == "playden-steam-440", "Steam profile ID");
   Check(!ParseInstallId("steam-0440") && !ParseInstallId("steam-") && !ParseInstallId("440") && !ParseInstallId("epic-1") &&
+            !ParseInstallId("epic-") && !ParseInstallId("epic-0F8FAD5BD9CB469FA16570867728950E") &&
+            !ParseInstallId("itch-0f8fad5bd9cb469fa16570867728950e") &&
             !ParseInstallId("gog-0") && !ParseInstallId("gog-") && !ParseInstallId("gog-01"),
         "malformed install IDs are rejected");
 
@@ -114,13 +144,18 @@ int main() {
   Check(GeneratedRecipeId(gog) == "gog-1207658924-auto", "GOG generated recipe ID");
   Check(ProfileId(gog) == "playden-gog-1207658924", "GOG profile ID");
 
+  Check(ToInstallId(epic) == std::string("epic-") + kEpicCatalog, "Epic install ID");
+  Check(ParseInstallId(ToInstallId(epic)) == epic, "Epic install ID parses");
+  Check(GeneratedRecipeId(epic) == std::string("epic-") + kEpicCatalog + "-auto", "Epic generated recipe ID");
+  Check(ProfileId(epic) == std::string("playden-epic-") + kEpicCatalog, "Epic profile ID");
+
   const auto local = GameId::Local(kUuid);
   Check(ToInstallId(local) == std::string("local-") + kUuid, "Local install ID");
   Check(ParseInstallId(ToInstallId(local)) == local, "Local install ID parses");
   Check(GeneratedRecipeId(local) == std::string("local-") + kUuid + "-auto", "Local generated recipe ID");
   Check(ProfileId(local) == std::string("playden-local-") + kUuid, "Local profile ID");
 
-  for (const auto& id : {max, local, gog_max}) {
+  for (const auto& id : {max, local, gog_max, epic_high}) {
     for (const auto& derived : {ToKey(id), ToInstallId(id), GeneratedRecipeId(id), ProfileId(id)}) {
       bool allowed = derived.size() <= 64;
       for (const char character : derived)
@@ -150,22 +185,26 @@ int main() {
             static_cast<int>(Store::kEpic) == 3 && static_cast<int>(Store::kLocal) == 4,
         "persisted store values");
 
-  Check(ParseStoreKey("local") == Store::kLocal && ParseStoreKey("gog") == Store::kGog, "stored stores parse");
-  for (const char* refused : {"steam", "epic", "GOG", "Local", "", "gog "})
+  Check(ParseStoreKey("local") == Store::kLocal && ParseStoreKey("gog") == Store::kGog &&
+            ParseStoreKey("epic") == Store::kEpic,
+        "stored stores parse");
+  for (const char* refused : {"steam", "itch", "GOG", "EPIC", "Local", "", "gog ", "epic "})
     Check(!ParseStoreKey(refused), "Steam, unknown and malformed store keys are refused");
 
   // Keys a newer Playden writes for a store this build doesn't read; keys of known stores are never among them.
-  for (const char* unknown : {"epic-0f8fad5bd9cb469fa16570867728950e", "itch-abc", "x-1", "store2-a.b_c-d",
+  for (const char* unknown : {"itch-0f8fad5bd9cb469fa16570867728950e", "itch-abc", "x-1", "store2-a.b_c-d",
                               "abcdefghijklmnop-1"})
     Check(IsUnknownStoreKey(unknown), "an unknown store's key is recognised");
-  const std::string longest = "epic-" + std::string(59, 'a');
+  const std::string longest = "itch-" + std::string(59, 'a');
   Check(longest.size() == 64 && IsUnknownStoreKey(longest), "a 64-byte unknown store key is recognised");
   for (const std::string known :
-       {std::string("gog-1"), std::string("gog-0"), std::string("gog-01"), std::string("local-x"),
+       {std::string("gog-1"), std::string("gog-0"), std::string("gog-01"),
+        std::string("epic-0f8fad5bd9cb469fa16570867728950e"), std::string("epic-1"), std::string("epic-"),
+        std::string("Epic-1"), std::string("epic"), std::string("local-x"),
         std::string("local-UPPER"), std::string("steam-440"), std::string("440"), std::string("0440"),
-        std::string("-x"), std::string("epic-"), std::string("Epic-1"), std::string("epic"), std::string(""),
-        std::string("1epic-1"), std::string("abcdefghijklmnopq-1"), std::string("epic-A"), std::string("epic-a/b"),
-        std::string("ep_ic-1"), longest + "a"})
+        std::string("-x"), std::string("itch-"), std::string("Itch-1"), std::string("itch"), std::string(""),
+        std::string("1itch-1"), std::string("abcdefghijklmnopq-1"), std::string("itch-A"), std::string("itch-a/b"),
+        std::string("it_ch-1"), longest + "a"})
     Check(!IsUnknownStoreKey(known), "a known store's key or a malformed key is not an unknown store's");
 
   std::puts("library_store: ok");

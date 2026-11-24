@@ -141,7 +141,21 @@ void Refs() {
   CHECK(!MatchingGameRef(GameId{playden::Store::kGog, "01"}, 220));
   // An invalid GOG key shares nothing: no Steam ref, and no imported name key either.
   CHECK(!SharingGameRef(GameId{playden::Store::kGog, "01"}, 220, "Name") && !SharingGameRef(GameId{playden::Store::kGog, "01"}, 0, "Name"));
-  CHECK(RecipeStoreOf(Store::kLocal) == "imported" && RecipeStoreOf(Store::kSteam) == "steam");
+  // Steam and Epic editions of one game get their own refs; an Epic title with a hand-assigned Steam app ID keeps its
+  // Epic ref; an unsupported Epic catalog ID matches and shares nothing.
+  const auto steam_edition = GameId::Steam(274520);
+  const auto epic_edition = GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+  const GameRef epic_ref{"epic", "0f8fad5bd9cb469fa16570867728950e"};
+  CHECK(epic_ref.valid() && ParseGameRefText("epic/0f8fad5bd9cb469fa16570867728950e") == epic_ref);
+  CHECK(MatchingGameRef(steam_edition, 0) != MatchingGameRef(epic_edition, 0));
+  CHECK(MatchingGameRef(epic_edition, 0) == epic_ref && MatchingGameRef(epic_edition, 274520) == epic_ref);
+  CHECK(SharingGameRef(epic_edition, 0, "Darkwood") == epic_ref &&
+        SharingGameRef(epic_edition, 274520, "Darkwood") == epic_ref);
+  const GameId bad_epic{playden::Store::kEpic, "unsupported-catalog-id"};
+  CHECK(!bad_epic.valid() && !MatchingGameRef(bad_epic, 0) && !MatchingGameRef(bad_epic, 274520));
+  CHECK(!SharingGameRef(bad_epic, 0, "Darkwood") && !SharingGameRef(bad_epic, 274520, "Darkwood"));
+  CHECK(RecipeStoreOf(Store::kLocal) == "imported" && RecipeStoreOf(Store::kSteam) == "steam" &&
+        RecipeStoreOf(Store::kGog) == "gog" && RecipeStoreOf(Store::kEpic) == "epic");
 }
 
 // The chooser's search by game name: the NameKey way of normalising, words of any script, every query word the start

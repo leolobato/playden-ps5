@@ -93,26 +93,31 @@ void LibraryCacheKeepsSteamBytes() {
   CHECK(cache.Save(account, loaded.value()).ok());
   CHECK(Read(directory.path / name) == original);
 
-  // Schema 4 holds Steam app IDs only; schema 5 holds any store's games.
+  // Schema 4 holds Steam app IDs only; schema 5 holds any store's games (Local, GOG, Epic).
+  const auto epic = GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
   auto mixed = loaded.value();
   mixed.games.push_back({kLocalA, "Imported", "", "", ""});
   mixed.games.back().added_at_unix_seconds = 1760000001;
+  mixed.games.push_back({epic, "Delores", "", "", ""});
   CHECK(!cache.Save(account, mixed).ok());
   CHECK(Read(directory.path / name) == original);
   mixed.schema_version = 5;
   CHECK(cache.Save(account, mixed).ok());
   auto restored = cache.Load(account);
-  CHECK(restored.ok() && restored.value().schema_version == 5 && restored.value().games.size() == 4);
+  CHECK(restored.ok() && restored.value().schema_version == 5 && restored.value().games.size() == 5);
   CHECK(restored.value().games[3].id == kLocalA && restored.value().games[3].title == "Imported");
   CHECK(restored.value().games[3].added_at_unix_seconds == 1760000001u);
+  CHECK(restored.value().games[4].id == epic && restored.value().games[4].title == "Delores");
   CHECK(restored.value().games[2].id == GameId::Steam(4294967295u));
   const auto schema5 = Read(directory.path / name);
   CHECK(cache.Save(account, restored.value()).ok() && Read(directory.path / name) == schema5);
-  // Not a game: a Steam value with a leading zero, or an unknown store.
+  // Not a game: a Steam value with a leading zero, a malformed Epic value, or an unknown store byte.
   auto bad = mixed;
   bad.games.back().id = GameId{playden::Store::kSteam, "0440"};
   CHECK(!cache.Save(account, bad).ok());
-  bad.games.back().id = GameId{playden::Store::kEpic, "0f8fad5bd9cb469fa16570867728950e"};
+  bad.games.back().id = GameId{playden::Store::kEpic, "1"};
+  CHECK(!cache.Save(account, bad).ok());
+  bad.games.back().id = GameId{static_cast<playden::Store>(99), "0f8fad5bd9cb469fa16570867728950e"};
   CHECK(!cache.Save(account, bad).ok());
 }
 
@@ -353,7 +358,21 @@ void RecipesNameTheirGame() {
   CHECK(SerializeGameRecipe(gog_recipe) == gog_text);
   CHECK(IsGeneratedRecipeId("gog-1207658924-auto") && IsGeneratedRecipeId(playden::GeneratedRecipeId(gog_game)));
   CHECK(!IsGeneratedRecipeId("gog--auto") && !IsGeneratedRecipeId("gog-0-auto") && !IsGeneratedRecipeId("gog-01-auto") &&
-        !IsGeneratedRecipeId("gog-18446744073709551616-auto") && !IsGeneratedRecipeId("epic-1-auto"));
+        !IsGeneratedRecipeId("gog-18446744073709551616-auto") && !IsGeneratedRecipeId("epic-1-auto") &&
+        !IsGeneratedRecipeId("itch-0f8fad5bd9cb469fa16570867728950e-auto"));
+  const auto epic_game = GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+  auto epic_text = text;
+  epic_text.replace(epic_text.find("\"store\":\"local\""), 15, "\"store\":\"epic\"");
+  epic_text.replace(epic_text.find("\"game\":\"0f8fad5b-d9cb-469f-a165-70867728950e\""), 45,
+                    "\"game\":\"0f8fad5bd9cb469fa16570867728950e\"");
+  epic_text.replace(epic_text.find(local_id), local_id.size(),
+                    "\"recipe_id\":\"epic-0f8fad5bd9cb469fa16570867728950e-auto\"");
+  GameRecipe epic_recipe;
+  CHECK(ParseGameRecipe(epic_text, &epic_recipe, &reason) && RecipeGame(epic_recipe) == epic_game &&
+        epic_recipe.app_id == 0xF0000000u && epic_recipe.id == "epic-0f8fad5bd9cb469fa16570867728950e-auto");
+  CHECK(SerializeGameRecipe(epic_recipe) == epic_text);
+  CHECK(IsGeneratedRecipeId("epic-0f8fad5bd9cb469fa16570867728950e-auto") &&
+        IsGeneratedRecipeId(playden::GeneratedRecipeId(epic_game)));
   // Generated for a Local game: its id, game and runtime number.
   const auto root = fs::temp_directory_path() / ("playden-identity-recipe-" + std::to_string(::getpid()));
   fs::create_directories(root);

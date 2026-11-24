@@ -14,6 +14,7 @@ constexpr StoreTraits kLocalTraits{Store::kLocal, "local", "Imported", false, fa
 
 constexpr std::string_view kLocalPrefix = "local-";
 constexpr std::string_view kGogPrefix = "gog-";
+constexpr std::string_view kEpicPrefix = "epic-";
 
 std::optional<std::uint32_t> ParseSteamValue(std::string_view text) {
   if (text.empty() || text.front() == '0') return std::nullopt;
@@ -59,9 +60,17 @@ std::optional<std::uint64_t> ParseGogValue(std::string_view text) {
   return value;
 }
 
+bool IsEpicValue(std::string_view text) {
+  if (text.size() != 32) return false;
+  for (const char character : text)
+    if (!IsLowerHex(character)) return false;
+  return true;
+}
+
 std::optional<Store> ParseStoreKey(std::string_view key) {
   if (key == kLocalTraits.key) return Store::kLocal;
   if (key == kGogTraits.key) return Store::kGog;
+  if (key == kEpicTraits.key) return Store::kEpic;
   return std::nullopt;
 }
 
@@ -73,7 +82,9 @@ bool IsUnknownStoreKey(std::string_view key) {
   if (prefix.front() < 'a' || prefix.front() > 'z') return false;
   for (const char character : prefix)
     if (!((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9'))) return false;
-  if (prefix == kLocalTraits.key || prefix == kGogTraits.key || prefix == kSteamTraits.key) return false;
+  if (prefix == kLocalTraits.key || prefix == kGogTraits.key || prefix == kEpicTraits.key ||
+      prefix == kSteamTraits.key)
+    return false;
   for (const char character : key.substr(dash + 1))
     if (!((character >= 'a' && character <= 'z') || (character >= '0' && character <= '9') || character == '.' ||
           character == '_' || character == '-'))
@@ -85,8 +96,8 @@ bool GameId::valid() const {
   switch (store) {
     case Store::kSteam: return ParseSteamValue(value).has_value();
     case Store::kGog: return ParseGogValue(value).has_value();
+    case Store::kEpic: return IsEpicValue(value);
     case Store::kLocal: return IsLocalValue(value);
-    case Store::kEpic: return false;  // not implemented yet
   }
   return false;
 }
@@ -111,6 +122,11 @@ GameId GameId::Gog(std::uint64_t product) {
   return {Store::kGog, std::to_string(product)};
 }
 
+GameId GameId::Epic(std::string catalog_item_id) {
+  if (!IsEpicValue(catalog_item_id)) return {};
+  return {Store::kEpic, std::move(catalog_item_id)};
+}
+
 GameId GameId::Local(std::string uuid) { return {Store::kLocal, std::move(uuid)}; }
 
 bool operator==(const GameId& left, const GameId& right) {
@@ -130,6 +146,7 @@ bool operator<(const GameId& left, const GameId& right) {
 std::string ToKey(const GameId& id) {
   if (id.store == Store::kLocal) return std::string(kLocalPrefix) + id.value;
   if (id.store == Store::kGog) return std::string(kGogPrefix) + id.value;
+  if (id.store == Store::kEpic) return std::string(kEpicPrefix) + id.value;
   return id.value;
 }
 
@@ -143,6 +160,11 @@ std::optional<GameId> ParseKey(std::string_view key) {
     const auto product = ParseGogValue(key.substr(kGogPrefix.size()));
     if (!product) return std::nullopt;
     return GameId::Gog(*product);
+  }
+  if (key.substr(0, kEpicPrefix.size()) == kEpicPrefix) {
+    const auto value = key.substr(kEpicPrefix.size());
+    if (!IsEpicValue(value)) return std::nullopt;
+    return GameId::Epic(std::string(value));
   }
   if (const auto app = ParseSteamValue(key)) return GameId::Steam(*app);
   return std::nullopt;
@@ -161,7 +183,8 @@ std::optional<GameId> ParseInstallId(std::string_view install_id) {
     return GameId::Steam(*app);
   }
   if (install_id.substr(0, kLocalPrefix.size()) == kLocalPrefix ||
-      install_id.substr(0, kGogPrefix.size()) == kGogPrefix)
+      install_id.substr(0, kGogPrefix.size()) == kGogPrefix ||
+      install_id.substr(0, kEpicPrefix.size()) == kEpicPrefix)
     return ParseKey(install_id);
   return std::nullopt;
 }
