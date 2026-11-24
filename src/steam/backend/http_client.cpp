@@ -209,8 +209,9 @@ bool ValidRequest(const HttpRequest& request) {
   if (!ValidUrl(request.url, request.allow_plain_http) || request.body.size() > kMaxHttpResponseBytes ||
       request.headers.size() > kMaxHttpResponseHeaderCount)
     return false;
-  if ((request.method != HttpMethod::kGet && request.method != HttpMethod::kPost && request.method != HttpMethod::kPut) ||
-      (request.method == HttpMethod::kGet && !request.body.empty()))
+  if ((request.method != HttpMethod::kGet && request.method != HttpMethod::kPost && request.method != HttpMethod::kPut &&
+       request.method != HttpMethod::kDelete) ||
+      ((request.method == HttpMethod::kGet || request.method == HttpMethod::kDelete) && !request.body.empty()))
     return false;
   std::size_t total_header_bytes = 0;
   for (const auto& header : request.headers) {
@@ -377,6 +378,7 @@ class HttpClient::Impl {
                      static_cast<curl_off_t>(request.body.size()));
     } else {
       PLAYDEN_SETOPT(CURLOPT_HTTPGET, 1L);
+      if (request.method == HttpMethod::kDelete) PLAYDEN_SETOPT(CURLOPT_CUSTOMREQUEST, "DELETE");
     }
 #undef PLAYDEN_SETOPT
 

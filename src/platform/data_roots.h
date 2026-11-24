@@ -49,6 +49,7 @@ inline constexpr const char* kGameSettingsPrivate = "game-settings-private";
 inline constexpr const char* kCommunityRecipes = "community-recipes";
 inline constexpr const char* kWebAccess = "web-access";
 inline constexpr const char* kGog = "gog";
+inline constexpr const char* kEpic = "epic";
 // The uninstall's journal, under kPlaydenRoot: while it exists, startup finishes the removal and
 // recreates nothing.
 inline constexpr const char* kUninstallJournal = "uninstall.json";
@@ -77,7 +78,8 @@ inline const std::vector<std::string>& SecretFileNames() {
       "browsers.v1",      // paired browsers (user/web-access/)
       "sharing-id",       // community recipes install secret (user/community-recipes/)
       "account-token",    // community recipes account (user/community-recipes/)
-      "session",          // GOG sign-in (user/gog/)
+      "session",          // GOG and Epic sign-ins (user/gog/, user/epic/)
+      "client-config",    // Epic client override cache (user/epic/)
       // Publisher sign-ins (user/state/), runtime::PublisherAccountFileName
       "publisher-account-rockstar.v1",
       // Parked publishers: no build signs in to them now, but a file from a test build stays owner-only.

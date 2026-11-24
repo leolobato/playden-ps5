@@ -14,7 +14,8 @@ namespace playden::steam {
 enum class HttpMethod {
   kGet,
   kPost,
-  kPut,  // body sent as-is; no default Content-Type is added
+  kPut,     // body sent as-is; no default Content-Type is added
+  kDelete,  // no request body
 };
 
 enum class HttpError {
