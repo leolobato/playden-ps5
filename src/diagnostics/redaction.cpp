@@ -105,4 +105,5 @@ std::string RedactSecrets(std::string_view text, std::string_view known_secret) 
   }
   return RedactCredentialPatterns(result);
 }
+std::string TitleLogCopy(std::string_view report) { return RedactSecrets(report); }
 }

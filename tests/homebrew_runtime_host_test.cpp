@@ -2768,6 +2768,30 @@ void PreparesGameWithoutShippedRecipe() {
   CHECK(title_log_of("FAKE78001").find("bytes left out") != std::string::npos);
   CHECK(title_log_of("FAKE78001").find("\nlast line\n") != std::string::npos);
   long_log.Shutdown();
+  // A session log whose last 128 KiB start just after a launch code's key: the cut line goes, so the code never appears
+  // without the key the copied log's redaction looks for.
+  {
+    const std::string code = "0123456789abcdef0123456789abcdef";
+    std::string after = code + "\n";
+    while (after.size() + 100 <= 128 * 1024) after += std::string(99, 'y') + "\n";
+    after += std::string(128 * 1024 - after.size() - 1, 'z') + "\n";
+    std::string before = "PW_REPORT/1 stopped\n";
+    for (int i = 0; i < 2000; ++i) before += std::string(99, 'x') + "\n";
+    Write(data / "library/logs/session-0.log", before + "exec epic-launch.exe -AUTH_PASSWORD=" + after, 0600);
+    {
+      std::lock_guard<std::mutex> lock(title_logs_mutex);
+      title_logs.clear();
+    }
+    RuntimeHost cut_log(config);
+    CHECK(cut_log.Start());
+    WaitFor(cut_log, [](const RuntimeSnapshot& s) { return Started(s) && !s.generated_recipes.empty(); });
+    const auto cut = title_log_of("FAKE78001");
+    CHECK(cut.find(code) == std::string::npos);
+    CHECK(cut.find("== session-0.log\nPW_REPORT/1 stopped\n") != std::string::npos);
+    CHECK(cut.find("bytes left out ...\nyyy") != std::string::npos);
+    cut_log.Shutdown();
+    Write(data / "library/logs/session-0.log", "PW_REPORT/1 stopped\n", 0600);
+  }
 
   // The game closed, the player started it again and opened Playden a few seconds later: the run that closed is the
   // one before the newest, and its end is shown as well as its start. An SCS game's own log and its crash file from

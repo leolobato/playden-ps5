@@ -94,7 +94,14 @@ inline std::string RedactCredentialPatterns(std::string_view text) {
         const auto value = i + key.size() + 1;
         if (!cp::KeyAt(text, i, key) || value > text.size() || text[value - 1] != '=') continue;
         auto end = value;
-        while (end < text.size() && !cp::TokenValueEnd(text[end])) ++end;
+        if (end < text.size() && text[end] == '"') {
+          // A quoted value ("...") goes whole, to its closing quote or the end of its line.
+          ++end;
+          while (end < text.size() && text[end] != '"' && text[end] != '\r' && text[end] != '\n') ++end;
+          if (end < text.size() && text[end] == '"') ++end;
+        } else {
+          while (end < text.size() && !cp::TokenValueEnd(text[end])) ++end;
+        }
         if (end == value) break;
         out.append(text.substr(i, value - i));
         out += cp::kRedacted;
@@ -105,14 +112,41 @@ inline std::string RedactCredentialPatterns(std::string_view text) {
       // -epicusername=value / -epicusername="Probe Player" / -epicusername=\"Probe Player\"
       if (!done && cp::KeyAt(text, i, "epicusername=")) {
         const auto value = i + 13;
+        // "-epicusername=Probe Player" or Wine's \"-epicusername=Probe Player\": the quote opens before the key, so
+        // the name runs to the closing quote.
+        const bool arg_quoted = i >= 2 && text[i - 1] == '-' && text[i - 2] == '"';
+        const bool arg_escaped = arg_quoted && i >= 3 && text[i - 3] == '\\';
         if (text.substr(value, cp::kRedacted.size()) == cp::kRedacted) {
           out.append(text.substr(i, 13 + cp::kRedacted.size()));
           i = value + cp::kRedacted.size();
           done = true;
+        } else if (arg_quoted && value < text.size() && text[value] != '"' &&
+                   !(text[value] == '\\' && value + 1 < text.size() && text[value + 1] == '"')) {
+          auto end = value;
+          while (end < text.size() && text[end] != '\r' && text[end] != '\n') {
+            // A quote inside the name is \" in the argument, and \\\" once Wine escapes the argument's own quotes.
+            if (!arg_escaped && text.substr(end, 2) == "\\\"") {
+              end += 2;
+              continue;
+            }
+            if (arg_escaped && text.substr(end, 4) == "\\\\\\\"") {
+              end += 4;
+              continue;
+            }
+            // Escaped, a bare quote ends it too (a cut-off line), as it does after =\".
+            if (text[end] == '"' || (arg_escaped && text[end] == '\\' && end + 1 < text.size() && text[end + 1] == '"'))
+              break;
+            ++end;
+          }
+          out.append(text.substr(i, 13));
+          out += cp::kRedacted;
+          i = end;
+          done = true;
         } else if (value < text.size() && text[value] == '"') {
           auto end = value + 1;
           while (end < text.size() && text[end] != '"' && text[end] != '\r' && text[end] != '\n') {
-            if (text[end] == '\\' && end + 1 < text.size()) end += 2;
+            // An escape never reaches past the line: a cut-off value ends with its line.
+            if (text[end] == '\\' && end + 1 < text.size() && text[end + 1] != '\r' && text[end + 1] != '\n') end += 2;
             else ++end;
           }
           if (end < text.size() && text[end] == '"') ++end;
@@ -135,8 +169,19 @@ inline std::string RedactCredentialPatterns(std::string_view text) {
           i = end;
           done = true;
         } else {
+          // Unquoted: the launcher quotes a name only for a space, a tab or a quote, so anything else (' , ; # & ...)
+          // is part of it. Wine's trace writes a non-ASCII name as \XXXX escapes, so a backslash stays part of the
+          // value unless it starts Wine's escaped quote.
           auto end = value;
-          while (end < text.size() && !cp::TokenValueEnd(text[end])) ++end;
+          while (end < text.size()) {
+            const char c = text[end];
+            if (c == '\\') {
+              if (end + 1 < text.size() && text[end + 1] == '"') break;
+            } else if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v' || c == '"') {
+              break;
+            }
+            ++end;
+          }
           if (end > value) {
             out.append(text.substr(i, 13));
             out += cp::kRedacted;

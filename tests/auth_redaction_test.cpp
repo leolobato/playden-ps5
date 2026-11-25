@@ -1,6 +1,7 @@
 #include "diagnostics/redaction.h"
 #include "platform/secret.h"
 #include "steam/secret.h"
+#include <algorithm>
 #include <cassert>
 #include <cstddef>
 #include <string>
@@ -97,6 +98,29 @@ int main() {
          "grant_type=exchange_code&exchange_code=<redacted>&token_type=eg1"},
         {"header eg1~eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIwZjhmYWQ1YiJ9.sig end",
          "header eg1~<redacted> end"},
+        {"trace:process:CreateProcessInternalW cmdline L\"\\\"Z:\\\\game.exe\\\" -epicusername=\\7530\\4e2d -epicuserid=0f8fad5bd9cb469fa16570867728950e\\\"\"",
+         "trace:process:CreateProcessInternalW cmdline L\"\\\"Z:\\\\game.exe\\\" -epicusername=<redacted> -epicuserid=<redacted>\\\"\""},
+        {"-epicusername=J\\00f6rg -epiclocale=de",
+         "-epicusername=<redacted> -epiclocale=de"},
+        {"L\"\\\"Z:\\\\g.exe\\\" -epicusername=Leo\\\" next",
+         "L\"\\\"Z:\\\\g.exe\\\" -epicusername=<redacted>\\\" next"},
+        {"-epicusername=\\\"Leo Pl\"... next",
+         "-epicusername=<redacted>\"... next"},
+        {"-epicusername=\"Leo\\\nnext line \"x\" end",
+         "-epicusername=<redacted>\nnext line \"x\" end"},
+        // A name without a space or quote goes unquoted, whatever else it holds.
+        {"-epicusername=O'Brien,Jr;#1 -epiclocale=en",
+         "-epicusername=<redacted> -epiclocale=en"},
+        // A quote inside a quoted argument is \" (and \\\" in Wine's escaped form): the name goes on past it.
+        {"x \"-epicusername=Sam \\\"Q\\\" Smith\" -x",
+         "x \"-epicusername=<redacted>\" -x"},
+        {"L\"\\\"-epicusername=Sam \\\\\\\"Q\\\\\\\" Smith\\\" -x\"",
+         "L\"\\\"-epicusername=<redacted>\\\" -x\""},
+        {"-epicusername=\"Sam \\\"Q\\\" Smith\" -x",
+         "-epicusername=<redacted> -x"},
+        // A quoted code or ID goes whole.
+        {"-AUTH_PASSWORD=\"SyntheticCode 1\" -epicuserid=\"0f8fad5b\" -x",
+         "-AUTH_PASSWORD=<redacted> -epicuserid=<redacted> -x"},
     };
     const char* const kCredentialKept[] = {
         "exit code=1",
@@ -125,5 +149,31 @@ int main() {
            "Authorization: Bearer <redacted> code=<redacted>");
     assert(RedactSecrets("id=known-secret-1 refresh_token=r", "known-secret-1") == "id=<redacted> refresh_token=<redacted>");
     assert(RedactSecrets("Bearer") == "Bearer" && RedactSecrets("forbearer x") == "forbearer x");
+  }
+  {
+    // A title's session report as Playden copies it into the LAN-readable logs folder: the shapes an Epic start writes
+    // (the title shell's chain and argument lines, Wine's process trace), with synthetic values.
+    const std::string report =
+        "REC seq=12 t=1.0 PW_WINE64 chain=1 exe=Z:\\g\\Game.exe args=-x -AUTH_LOGIN=unused "
+        "-AUTH_PASSWORD=0a1b2c3d4e5f60718293a4b5c6d7e8f9 -AUTH_TYPE=exchangecode -epicapp=App -epicenv=Prod -EpicPortal "
+        "\"-epicusername=Probe Player\" -epicuserid=0f8fad5bd9cb469fa16570867728950e -epiclocale=en\n"
+        "REC seq=24 t=1.1 PW_WINE64 arguments words=9 line=-AUTH_PASSWORD=0a1b2c3d4e5f60718293a4b5c6d7e8f9 "
+        "-epicusername=J\\00f6rg -epicuserid=0f8fad5bd9cb469fa16570867728950e\n"
+        "REC seq=168 t=1.2 WINE 0024:trace:process:CreateProcessInternalW app (null) cmdline L\"\\\"Z:\\\\g.exe\\\" "
+        "-AUTH_PASSWORD=0a1b2c3d4e5f60718293a4b5c6d7e8f9 -epicusername=\\\"Probe Player\\\" -epicuserid=0f8fad5b\"\n"
+        "REC seq=170 t=1.3 PW_WINE64 alive tick=60 frames_put=0\n";
+    const auto copy = playden::diagnostics::TitleLogCopy(report);
+    for (const char* secret : {"0a1b2c3d4e5f60718293a4b5c6d7e8f9", "0f8fad5b", "Probe", "Player", "00f6rg"})
+      assert(copy.find(secret) == std::string::npos);
+    // A quote around the whole argument ends the name, not the first space.
+    assert(copy.find("\"-epicusername=<redacted>\" -epicuserid=<redacted>") != std::string::npos);
+    assert(playden::diagnostics::TitleLogCopy("x \\\"-epicusername=Probe Player\\\" y") ==
+           "x \\\"-epicusername=<redacted>\\\" y");
+    assert(playden::diagnostics::TitleLogCopy("\"-epicusername=\\00d6 Leo\" -x") == "\"-epicusername=<redacted>\" -x");
+    assert(playden::diagnostics::TitleLogCopy("\\\"-epicusername=Leo Pl\"... next") == "\\\"-epicusername=<redacted>\"... next");
+    assert(copy.find("-AUTH_PASSWORD=<redacted>") != std::string::npos);
+    assert(copy.find("PW_WINE64 alive tick=60 frames_put=0\n") != std::string::npos);
+    assert(std::count(copy.begin(), copy.end(), '\n') == 4);
+    assert(playden::diagnostics::TitleLogCopy(copy) == copy);
   }
 }

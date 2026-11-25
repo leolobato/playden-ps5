@@ -294,10 +294,23 @@ std::string FileTail(const std::filesystem::path& path, off_t tail, off_t head =
     return part;
   };
   if (fstat(fd, &info) == 0 && S_ISREG(info.st_mode)) {
-    if (info.st_size > head + tail && head > 0)
-      bytes = read_range(0, head) + "\n== ... " + std::to_string(info.st_size - head - tail) + " bytes left out ...\n";
-    const off_t start = info.st_size > tail + head ? info.st_size - tail : (head > 0 ? 0 : std::max<off_t>(0, info.st_size - tail));
-    bytes += read_range(start, info.st_size - start);
+    if (info.st_size <= head + tail) {
+      bytes = read_range(0, info.st_size);
+    } else {
+      // Whole lines only: a line cut at an edge could keep a value without the key that names it, and a copied log is
+      // redacted by its keys (diagnostics::TitleLogCopy).
+      std::string first = head > 0 ? read_range(0, head) : std::string();
+      const auto first_end = first.rfind('\n');
+      first.resize(first_end == std::string::npos ? 0 : first_end + 1);
+      std::string last = read_range(info.st_size - tail, tail);
+      const auto last_start = last.find('\n');
+      last.erase(0, last_start == std::string::npos ? last.size() : last_start + 1);
+      if (head > 0) {
+        const auto left_out = static_cast<std::uint64_t>(info.st_size) - first.size() - last.size();
+        bytes = first + "== ... " + std::to_string(left_out) + " bytes left out ...\n";
+      }
+      bytes += last;
+    }
   }
   close(fd);
   return bytes;

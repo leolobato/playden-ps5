@@ -65,8 +65,10 @@ QUAD = re.compile(r"(?<![\w.])([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1
 SIGNED_VALUE_CHARS = r"[A-Za-z0-9._~%+/=-]"
 CREDENTIAL = re.compile(
     r'("(?i:access_token|refresh_token|exchange_code)"[ \t\r\n]*:[ \t\r\n]*")[^"]+(?=")'
-    r"|(?<![A-Za-z0-9_])((?i:access_token|refresh_token|exchange_code|auth_password|epicuserid)=)[^ \t\r\n\f\v&\"',;#<>\\]+"
-    r'|(?<![A-Za-z0-9_])((?i:epicusername)=)(?!<redacted>)(?:"(?:\\.|[^"\r\n])*"?|\\"(?:[^\\\r\n]|\\(?![\r\n"]))*(?:\\")?|[^ \t\r\n\f\v&"\',;#<>\\]+)'
+    r"|(?<![A-Za-z0-9_])((?i:access_token|refresh_token|exchange_code|auth_password|epicuserid)=)(?:\"[^\"\r\n]*\"?|[^ \t\r\n\f\v&\"',;#<>\\]+)"
+    r'|(?<=\\"-)((?i:epicusername)=)(?!<redacted>)(?!"|\\")(?:\\\\\\"|[^\\"\r\n]|\\(?!"))+'
+    r'|(?<="-)((?i:epicusername)=)(?!<redacted>)(?!"|\\")(?:\\"|\\(?!")|[^"\\\r\n])+'
+    r'|(?<![A-Za-z0-9_])((?i:epicusername)=)(?!<redacted>)(?:"(?:\\[^\r\n]|[^"\r\n])*"?|\\"(?:[^\\"\r\n]|\\(?!"))*(?:\\")?|(?:[^ \t\r\n\f\v"\\]|\\(?!"))+)'
     r"|(?<![A-Za-z0-9_])((?i:eg1~))(?!<redacted>)" + SIGNED_VALUE_CHARS + r"{8,}"
     r"|(?<![A-Za-z0-9_])((?i:code|token|wssecret)=)(?![a-z_-]*(?!" + SIGNED_VALUE_CHARS + r"))" + SIGNED_VALUE_CHARS + r"{16,}",
     re.ASCII)
