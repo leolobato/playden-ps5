@@ -1492,6 +1492,7 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   out.helper_process_needs_update = kit.helper_process_needs_update;
   out.helper_launcher_identity = kit.helper_launcher_identity;
   out.helper_launcher_identity_needs_update = kit.helper_launcher_identity_needs_update;
+  out.launcher_chain_hops = kit.launcher_chain_hops ? recipe.launcher_chain_hops : 0;
 
   // A controller preset (runtime/input/<name>.input) brings its own mode, pointer stick and speed. Rows set less
   // deliberately than the preset show the preset's values, so the sheet tells the truth and Pointer speed can be tuned.
@@ -2133,6 +2134,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
         settings.values.at("launcher_controller_preset").available ? value("launcher_controller_preset") : std::string("mouse");
     const auto& rows = ControllerPresetInputs().at(launcher_preset);
     text += "\n[launcher]\nlabel = " + label("launcher_controller_preset", launcher_preset) + "\n";
+    if (settings.launcher_chain_hops > 0) text += "chain_hops = " + std::to_string(settings.launcher_chain_hops) + "\n";
     text += "game_label = " + game_controls_label() + "\n";
     text += "mode = " + rows.at("controller") + "\nmouse = " + rows.at("pointer_stick") + "\n";
     if (rows.count("pointer_speed")) text += "mouse_speed = " + rows.at("pointer_speed") + "\n";
@@ -2383,6 +2385,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   features.long_arguments = settings.long_profile || arguments.size() > kProsperoMaxArgumentBytes;
   features.launcher_section = launcher_section || touchpad_section;
   features.launcher_chain_off = touchpad_section && !epic_launcher_section;
+  features.launcher_chain_hops = launcher_section && settings.launcher_chain_hops > 0;
   features.helper_section = helper_section || launcher_helper;
   features.steam_section = steam_section;
   if (!CheckProsperoProfile(text, &why, features)) return fail("generated profile is invalid: " + why);
@@ -2738,6 +2741,14 @@ bool ParseRecipeFile(std::string_view text, GameRecipe* recipe, std::string* rea
       return fail("recipe has a field of the wrong type");
     out.defaults_revision = static_cast<int>(parsed_revision);
   }
+  if (const auto* hops = root->get("launcher_chain_hops")) {
+    // Only Playden's own recipes: a profile line an older runtime refuses, which the player can't see or change.
+    if (IsCommunityRecipeId(out.id)) return fail("a community recipe can't carry launcher_chain_hops");
+    std::uint64_t parsed_hops = 0;
+    if (!ExactUnsigned(hops, 4, &parsed_hops, false) || parsed_hops < 1)
+      return fail("launcher_chain_hops must be 1 to 4");
+    out.launcher_chain_hops = static_cast<int>(parsed_hops);
+  }
   if (settings_only) {
     for (const char* field : {"launch_entries", "architecture", "runtime", "prefix", "detected", "dll_overrides",
                               "arguments", "resolution_arguments"})
@@ -3082,6 +3093,9 @@ std::string SerializeGameRecipe(const GameRecipe& recipe) {
           (recipe.detected.empty() ? std::string() : ",\"detected\":" + quoted(recipe.detected)) +
           (recipe.defaults_revision == 0 ? std::string()
                                          : ",\"defaults_revision\":" + std::to_string(recipe.defaults_revision)) +
+          (recipe.launcher_chain_hops == 0
+               ? std::string()
+               : ",\"launcher_chain_hops\":" + std::to_string(recipe.launcher_chain_hops)) +
           ",\"defaults\":{";
   bool first = true;
   for (const auto& [id, value] : recipe.defaults) {
@@ -5275,6 +5289,7 @@ KitCapabilities KitCapabilitiesFromManifest(const std::vector<std::string>& capa
   kit.display_fps_counter = has(kKitDisplayFpsCounter);
   kit.display_hud = has(kKitDisplayHud);
   kit.launcher_mode = has(kKitLauncherMode);
+  kit.launcher_chain_hops = kit.launcher_mode && has(kKitLauncherChainHops);
   kit.touchpad_switch = has(kKitTouchpadSwitch);
   kit.input_playstation = has(kKitInputPlaystation);
   kit.input_map = has(kKitInputMap);
@@ -5311,6 +5326,8 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
   // dependencies.lock.json's history has the capability (kit 0.22 kept 0.21's label but added nsiproxy-switch; the
   // first 0.18 builds lacked fps_counter and mode = playstation). Without the title's version everything waits.
   const auto lacks = [&](KitVersion since) { return !title_runtime_current && !(title_kit && *title_kit >= since); };
+  // No released kit has it yet: only a title on the kit's own runtime reads chain_hops, the rest keep the full chain.
+  if (!title_runtime_current) kit.launcher_chain_hops = false;
   // An older title refuses the search form outright, and nothing the player chose waits on it.
   if (lacks({0, 19})) kit.game_root_usb_search = false;
   // Nor does an older title read [steam]: the game keeps its Z: paths until its runtime is updated.
@@ -5758,6 +5775,7 @@ bool ParseCommunityRecipe(std::string_view text, CommunityRecipe* community, std
   if (!out.recipe.steam_api_copies.empty()) return fail("a community recipe can't carry steam_api_copies");
   if (!out.recipe.game_files.empty()) return fail("a community recipe can't carry game_files");
   if (!out.recipe.retired_game_files.empty()) return fail("a community recipe can't carry retired_game_files");
+  if (out.recipe.launcher_chain_hops != 0) return fail("a community recipe can't carry launcher_chain_hops");
   // ParseGameRecipe read the game object's shape; app_id and steam_appid are refused there.
   const auto* game = root->get("game");
   if (!game || !game->object()) return fail("community recipe needs \"game\": {\"store\", \"key\", \"name\"}");

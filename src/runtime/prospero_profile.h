@@ -88,6 +88,7 @@ struct ProsperoProfileFeatures {
   bool display_hud = false;          // [display] hud = off|fps|frametimes|full (kit capability display-hud)
   bool launcher_section = false;     // [launcher] (kit launcher-mode)
   bool launcher_chain_off = false;   // [launcher] chain = off (kit capability touchpad-switch)
+  bool launcher_chain_hops = false;  // [launcher] chain_hops = 1-4 (kit capability launcher-chain-hops)
   bool helper_section = false;       // [helper] program, ready, wait (kit capability helper-process)
   bool input_playstation = false;    // [input] mode = playstation (kit capability input-playstation)
   bool input_map = false;            // [input] map = 1 and a controller layout's lines (kit capability input-map)

@@ -414,6 +414,55 @@ int main(int argc, char** argv) {
     const std::string bad_label = std::string("[application]\n") + "\n[launcher]\nlabel = a\"b\n";
     CHECK(!CheckProsperoProfile(bad_label, &why, launcher_features));
   }
+  // chain_hops: a recipe can limit how many programs in a row the exec chain records. Written only into a launcher
+  // section, when the recipe asks and the title's runtime reads it; otherwise every profile renders as before.
+  {
+    const auto hops_kit = KitCapabilitiesFromManifest({kKitLauncherMode, kKitLauncherChainHops}, false);
+    CHECK(hops_kit.launcher_chain_hops);
+    CHECK(!KitCapabilitiesFromManifest({kKitLauncherMode}, false).launcher_chain_hops);
+    CHECK(!KitCapabilitiesFromManifest({kKitLauncherChainHops}, false).launcher_chain_hops);  // needs launcher mode
+    CHECK(!KitForTitleRuntime(hops_kit, false).launcher_chain_hops);  // a title on an older runtime
+    CHECK(KitForTitleRuntime(hops_kit, true).launcher_chain_hops);
+    auto limited = hl2;
+    limited.launcher_chain_hops = 1;
+    const auto render = [&](const GameRecipe& recipe, const KitCapabilities& kit,
+                            const std::map<std::string, std::string>& overrides) {
+      CHECK(BuildEffectiveSettings(recipe, nullptr, overrides, kit, &settings, &error));
+      CHECK(RenderProsperoProfile(recipe, settings, target, &profile, &reason));
+      return profile;
+    };
+    const std::map<std::string, std::string> through_launcher = {{"start_through_launcher", "on"}};
+    // Rendering checks the profile with the features it wrote, so the line passed the checker here.
+    auto rendered = render(limited, hops_kit, through_launcher);
+    CHECK(rendered.text.find("\n[launcher]\nlabel = Mouse\nchain_hops = 1\ngame_label = ") != std::string::npos);
+    std::string why;
+    // Not asked for, no capability, or no launcher section: the profile is the one rendered before.
+    const auto plain = render(hl2, hops_kit, through_launcher).text;
+    CHECK(plain.find("chain_hops") == std::string::npos);
+    CHECK(render(limited, KitCapabilitiesFromManifest({kKitLauncherMode}, false), through_launcher).text == plain);
+    CHECK(render(limited, hops_kit, {}).text.find("chain_hops") == std::string::npos);
+    // The checker takes the line only when the renderer wrote it, and only 1 to 4.
+    const auto base = render(hl2, hops_kit, {}).text;
+    CHECK(CheckProsperoProfile(base, &why));
+    ProsperoProfileFeatures section_only;
+    section_only.launcher_section = true;
+    auto with_hops = section_only;
+    with_hops.launcher_chain_hops = true;
+    const std::string section = "\n[launcher]\nlabel = Launcher\n";
+    CHECK(CheckProsperoProfile(base + section + "chain_hops = 1\n", &why, with_hops));
+    CHECK(CheckProsperoProfile(base + section + "chain_hops = 4\n", &why, with_hops));
+    CHECK(!CheckProsperoProfile(base + section + "chain_hops = 1\n", &why, section_only));
+    CHECK(!CheckProsperoProfile(base + section + "chain_hops = 5\n", &why, with_hops));
+    CHECK(!CheckProsperoProfile(base + section + "chain_hops = 0\n", &why, with_hops));
+
+    // The recipe file: 1 to 4, kept through a round trip, and only in Playden's own recipes.
+    GameRecipe parsed;
+    CHECK(ParseGameRecipe(SerializeGameRecipe(limited), &parsed, &reason) && parsed.launcher_chain_hops == 1);
+    CHECK(SerializeGameRecipe(hl2).find("launcher_chain_hops") == std::string::npos);
+    auto bad = SerializeGameRecipe(limited);
+    bad.replace(bad.find("\"launcher_chain_hops\":1"), 23, "\"launcher_chain_hops\":5");
+    CHECK(!ParseGameRecipe(bad, &parsed, &reason) && reason == "launcher_chain_hops must be 1 to 4");
+  }
   // Touchpad hold: the menu preset a touchpad hold swaps to, without a launcher ([launcher] chain = off). Only with the
   // kit and a title on its runtime; Start through a launcher has its own switch and wins.
   {

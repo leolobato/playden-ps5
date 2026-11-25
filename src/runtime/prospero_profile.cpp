@@ -418,9 +418,12 @@ bool CheckProsperoProfile(std::string_view text, std::string* reason, ProsperoPr
         launcher_map_lines += (launcher_map_lines.empty() ? "" : ";") + std::string(key_view) + " = " + std::string(value);
         continue;
       }
-      if (key != "chain" && key != "label" && key != "game_label" && key != "mode") old_launcher_line = true;
+      if (key != "chain" && key != "chain_hops" && key != "label" && key != "game_label" && key != "mode")
+        old_launcher_line = true;
       if (key == "chain" && features.launcher_chain_off) {
         if (value != "off") return bad("not off");
+      } else if (key == "chain_hops" && features.launcher_chain_hops) {
+        if (value.size() != 1 || value[0] < '1' || value[0] > '4') return bad("not 1 to 4");
       } else if (key == "label" || key == "game_label") {
         if (value.empty() || value.size() >= 32 ||
             value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -") != std::string_view::npos)

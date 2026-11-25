@@ -130,6 +130,9 @@ struct KitCapabilities {
   bool environment_file_budgets_needs_update = false;
   bool launcher_mode = false;  // [launcher]: the game starts through a launcher (kKitLauncherMode)
   bool launcher_mode_needs_update = false;  // the kit has it, but the game's title still runs an older runtime
+  // [launcher] chain_hops (kKitLauncherChainHops). Only for a title that runs this kit's runtime: an older one refuses
+  // a profile that names it.
+  bool launcher_chain_hops = false;
   // [launcher] chain = off: holding the touchpad swaps to a second preset, without a launcher (kKitTouchpadSwitch).
   // Counts only for a title that runs this kit's runtime, like launcher_mode.
   bool touchpad_switch = false;
@@ -314,6 +317,10 @@ struct GameRecipe {
   // was shipped: removed from the game folder when its files are prepared, if the file there still has those bytes
   // (runtime/recipe_files.h). Shipped recipes only.
   std::vector<std::pair<std::string, std::string>> retired_game_files;
+  // How many programs in a row a launcher-mode game's exec chain records ([launcher] chain_hops, 1-4); 0: the
+  // runtime's own limit. For a game whose own program starts a helper (a crash reporter) that must not restart the
+  // title when the game ends. Written only when the kit has kKitLauncherChainHops. Shipped recipes only.
+  int launcher_chain_hops = 0;
   // What the kit's template bottle must provide ("audio": "ps5"); see UnmetRecipeRequirements.
   std::map<std::string, std::string> requirements;
   // A community recipe's identity besides its id: the SHA-256 (64 lowercase hex) of its file as
@@ -479,6 +486,9 @@ struct EffectiveSettings {
   bool helper_launcher_identity_needs_update = false;
   // The title's runtime reads the profile's [environment] section (KitCapabilities::environment).
   bool environment_section = false;
+  // [launcher] chain_hops for a game started through a launcher: the recipe's, when the title's runtime reads it
+  // (KitCapabilities::launcher_chain_hops); 0 writes nothing.
+  int launcher_chain_hops = 0;
   // The player's names for layouts (their layout templates), by ControllerLayoutNameKey: the switch notice names the
   // game's own controls by them. Built-in templates are named without it.
   std::map<std::string, std::string> layout_names;
@@ -1142,6 +1152,8 @@ inline constexpr const char* kKitDisplayHud = "display-hud";
 // The title reads [launcher]: the exec chain only for a game that asks for it, a second input for the first
 // program, and the touchpad hold that swaps them. Runtimes without it refuse a profile with the section.
 inline constexpr const char* kKitLauncherMode = "launcher-mode";
+// [launcher] chain_hops = N: the runtime records only the first N programs in a row through the exec chain.
+inline constexpr const char* kKitLauncherChainHops = "launcher-chain-hops";
 // The title reads [launcher] chain = off: no exec chain, the game starts on [input], and holding the touchpad swaps to
 // the [launcher] lines and back (Touchpad hold). Runtimes without it refuse a profile with the key.
 inline constexpr const char* kKitTouchpadSwitch = "touchpad-switch";

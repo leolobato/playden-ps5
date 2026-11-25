@@ -146,6 +146,7 @@ Recipe fields:
 | `ini` | Values the game's own INI files get when the game's files are prepared, written only when the key is missing or empty: `{"BmGame/Config/UserEngine.ini": {"Engine.Engine": {"Language": "int"}}}`. See [INI values](#ini-values). |
 | `steam_api_copies` | Shipped recipes only. Paths in the game folder that get a copy of the game's own Steam library while the emulator answers the game: `["Sandfall/Binaries/Win64/steam_api64.dll"]`. See [Steam library copies](#steam-library-copies). |
 | `game_files` | Shipped recipes only. Paths in the game folder that get a file Playden ships: `["zombie/DebugFileWatcher.class"]`. See [Game files](#game-files). |
+| `launcher_chain_hops` | Shipped recipes only. For a game that starts through a launcher: how many programs in a row the PS5 title restarts to run (1-4), for a game whose own program starts another one, such as a crash reporter, that must not run after the game ends: `1`. Written only when the runtime kit can read it (`launcher-chain-hops`). |
 | `retired_game_files` | Shipped recipes only. Files an earlier version of the recipe placed with `game_files`, each with the SHA-256 of the file Playden shipped: `{"zombie/DebugFileWatcher.class": "598b…5d44"}`. Playden removes its copy. See [Game files](#game-files). |
 
 Community fields:
