@@ -1000,7 +1000,7 @@ std::string action_label(const std::string& key) {
         {"compat-filter-partial", "Partial"}, {"compat-filter-broken", "Broken"}, {"compat-filter-refused", "Refused"},
         {"compat-filter-unlisted", "Untested"}, {"compat-picker", "Compatibility"}, {"store-picker", "Store"}, {"compat-notes", "Compatibility notes"}, {"compat-notes-close", "Close"},
         {"drm-notices", "DRM and anti-cheat…"}, {"drm-notices-close", "Close"},
-        {"store-filter-any", "Any"}, {"store-filter-steam", "Steam"}, {"store-filter-gog", "GOG"}, {"store-filter-imported", "Imported"},
+        {"store-filter-any", "Any"}, {"store-filter-steam", "Steam"}, {"store-filter-gog", "GOG"}, {"store-filter-epic", "Epic"}, {"store-filter-imported", "Imported"},
         {"divider", ""},
         {"sort-name", "Name"}, {"sort-recent-played", "Recently played"}, {"sort-recent-added", "Recently added"},
         {"sort-playtime", "Playtime"}, {"sort-install-size", "Install size"}, {"filter-installed", "Installed"},
@@ -1019,7 +1019,10 @@ std::string action_label(const std::string& key) {
         {"account-recover", "Reconnect account"}, {"account-switch", "Switch account…"},
         {"account-reauth", "Sign in again"}, {"gog-sign-in", "Sign in…"}, {"gog-refresh", "Refresh library"},
         {"gog-signout-confirm", "Sign out…"}, {"gog-web-on", "Turn on web access"}, {"gog-stay", "Stay signed in"},
-        {"gog-back", "Back"}, {"gog-retry", "Try again"}, {"job-resume-all", "Resume all"}, {"job-clear-completed", "Clear completed"},
+        {"gog-back", "Back"}, {"gog-retry", "Try again"},
+        {"epic-sign-in", "Sign in…"}, {"epic-refresh", "Refresh library"}, {"epic-signout-confirm", "Sign out…"},
+        {"epic-stay", "Stay signed in"}, {"epic-back", "Back"}, {"epic-retry", "Try again"}, {"epic-new-code", "New code"},
+        {"job-resume-all", "Resume all"}, {"job-clear-completed", "Clear completed"},
         {"prep-clear-completed", "Clear completed"}, {"prep-cancel-all", "Cancel all"}, {"prep-pause-all", "Pause all"}, {"prep-resume-all", "Resume all"}, {"storage-close", "Close"}, {"collection-new", "New collection…"}, {"collection-manage", "Manage collections"},
         {"about-version", "Version"}, {"self-update-install", "Download and install"}, {"self-update-skip", "Skip this version"},
         {"self-update-restart", "Restart Playden"}, {"self-update-cancel", "Cancel update"},
@@ -4572,8 +4575,9 @@ void Simulation::resync_browse_focus() {
 
 bool Simulation::startup_undecided() const {
     if (state_.startup_loading || state_.account().authentication == AuthState::Restoring) return true;
-    // With GOG, its saved sign-in restores before Startup offers to sign in.
+    // With GOG or Epic, saved sign-ins restore before Startup offers to sign in.
     if (gog_store_enabled_ && state_.account(Store::kGog).authentication == AuthState::Restoring) return true;
+    if (epic_store_enabled_ && state_.account(Store::kEpic).authentication == AuthState::Restoring) return true;
     // Only a store's first answer counts: a later refresh (an import from the welcome) leaves the welcome up.
     return std::any_of(loading_sources_.begin(), loading_sources_.end(), [this](Store store) {
         return store != Store::kSteam && !answered_sources_.count(store);
@@ -4680,23 +4684,41 @@ void Simulation::UpdateAccount(AccountUpdate update) {
         account.id = std::move(update.id);
         account.display_name = std::move(update.display_name);
         account.challenge_url = std::move(update.challenge_url);
+        account.user_code = std::move(update.user_code);
+        account.verification_uri = std::move(update.verification_uri);
+        account.corrective_action = update.corrective_action;
+        account.code_expired = update.code_expired;
         account.error = std::move(update.error);
-        account.challenge_expiry = 0;
+        account.challenge_expiry = update.challenge_expiry;
         // An open account sheet offers what the account can do now.
         for (auto& modal : state_.navigation.modals) {
-            if (modal.id != "gog-account" || update.store != Store::kGog) continue;
-            auto actions = gog_account_actions(account);
-            if (actions == modal.action_keys) continue;
-            modal.action_keys = std::move(actions);
-            modal.focused_action = 0;
-            modal.title = account.display_name.empty() ? "GOG" : account.display_name;
-            if (&modal == &state_.navigation.modals.back()) state_.navigation.focus_key = modal.action_keys.front();
+            if (modal.id == "gog-account" && update.store == Store::kGog) {
+                auto actions = gog_account_actions(account);
+                if (actions == modal.action_keys) continue;
+                modal.action_keys = std::move(actions);
+                modal.focused_action = 0;
+                modal.title = account.display_name.empty() ? "GOG" : account.display_name;
+                if (&modal == &state_.navigation.modals.back()) state_.navigation.focus_key = modal.action_keys.front();
+            } else if (modal.id == "epic-account" && update.store == Store::kEpic) {
+                std::vector<std::string> actions;
+                if (account.authentication == AuthState::SignedIn || account.authentication == AuthState::Offline)
+                    actions = {"epic-refresh", "epic-signout-confirm"};
+                else if (account.authentication != AuthState::SigningOut && account.authentication != AuthState::Restoring)
+                    actions = {"epic-sign-in"};
+                actions.push_back("cancel");
+                if (actions == modal.action_keys) continue;
+                modal.action_keys = std::move(actions);
+                modal.focused_action = 0;
+                modal.title = account.display_name.empty() ? "Epic" : account.display_name;
+                if (&modal == &state_.navigation.modals.back()) state_.navigation.focus_key = modal.action_keys.front();
+            }
         }
         if (update.authentication == AuthState::SignedOut && before == AuthState::SigningOut) {
             // The player signed out: its saved library went with it. An expiry keeps everything.
             account.last_sync = 0;
             account.cache_available = false;
             if (update.store == Store::kGog) forget_gog_games();
+            else if (update.store == Store::kEpic) forget_epic_games();
         }
         if (update.authentication == AuthState::SignedIn || update.authentication == AuthState::Offline) {
             if (update.store == Store::kGog) {
@@ -4713,6 +4735,19 @@ void Simulation::UpdateAccount(AccountUpdate update) {
                 if (update.authentication == AuthState::SignedIn && update.from_sign_in)
                     push_notice({"gog-sign-in", "Signed in to GOG as " + account.display_name, "", false, kLiveNoticeSeconds, false,
                                  "Your GOG games are in the Library."});
+            } else if (update.store == Store::kEpic) {
+                const auto dialog = std::find_if(state_.navigation.modals.begin(), state_.navigation.modals.end(),
+                                                 [](const ModalEntry& modal) { return modal.id == "epic-sign-in"; });
+                if (dialog != state_.navigation.modals.end()) {
+                    const auto opener = dialog->opener_focus_key;
+                    state_.navigation.modals.erase(dialog, state_.navigation.modals.end());
+                    state_.navigation.focus_key = state_.navigation.modals.empty() ? opener
+                        : state_.navigation.modals.back().action_keys[static_cast<std::size_t>(state_.navigation.modals.back().focused_action)];
+                }
+                epic_sign_in_open_ = false;
+                if (update.authentication == AuthState::SignedIn && update.from_sign_in)
+                    push_notice({"epic-sign-in", "Signed in to Epic as " + account.display_name, "", false, kLiveNoticeSeconds, false,
+                                 "Your Epic games are in the Library."});
             }
             const auto route = state_.navigation.route;
             if (route == Route::Startup || route == Route::SignIn) {
@@ -8498,12 +8533,16 @@ std::vector<const Game*> Simulation::visible_games() const {
 
 void Simulation::rebuild_view() {
     if (!rebuilding_overlay_) {
-        // GOG's sign-in dialog shows what web access and the account say now; one that left the screen some other way
+        // GOG's and Epic's sign-in dialogs show what their accounts say now; one that left the screen some other way
         // (a sign-in that cleared every dialog) ends its sign-in as Back does.
         if (std::any_of(state_.navigation.modals.begin(), state_.navigation.modals.end(),
                         [](const ModalEntry& modal) { return modal.id == "gog-sign-in"; }))
             refresh_gog_sign_in();
         else end_gog_sign_in();
+        if (std::any_of(state_.navigation.modals.begin(), state_.navigation.modals.end(),
+                        [](const ModalEntry& modal) { return modal.id == "epic-sign-in"; }))
+            refresh_epic_sign_in();
+        else end_epic_sign_in();
     }
     // The Library left for another tab: the order "More" showed ends with that visit.
     if (state_.navigation.route != Route::Library && state_.navigation.route != Route::Details)
@@ -8568,6 +8607,7 @@ void Simulation::rebuild_view() {
         const auto& modal = state_.navigation.modals.back();
         view_.title = modal.title;
         if (modal.id == "gog-account") view_.subtitle = gog_row_subtitle();
+        if (modal.id == "epic-account") view_.subtitle = epic_row_subtitle();
         if (modal.id == "logs") {
             view_.subtitle = state_.log_context;
             if (state_.log_state == LogState::Loading) row("logs-loading", RowKind::Status, "Loading fixture logs…", "").enabled = false;
@@ -8975,12 +9015,12 @@ void Simulation::rebuild_view() {
             }
             // Game actions: the row that takes the game off the console is set apart in red, below its divider.
             if (modal.id == "context" && (action_key == "uninstall" || action_key == "import-remove")) item.dangerous = true;
-            if (action_key == "gog-stay") {
-                // The one "Stay signed in" for both stores: its words name neither.
+            if (action_key == "gog-stay" || action_key == "epic-stay") {
+                // The one "Stay signed in" for every store: its words name none of them.
                 item.kind = RowKind::Toggle;
                 item.selected = state_.stay_signed_in;
                 item.subtitle = "Keep your sign-ins on this PS5.";
-            } else if (action_key == "gog-signout-confirm") {
+            } else if (action_key == "gog-signout-confirm" || action_key == "epic-signout-confirm") {
                 item.dangerous = true;
             }
             if (modal.id == "join-lobby") {
@@ -10635,7 +10675,7 @@ void Simulation::rebuild_view() {
         else if (modal.id == "share-as") view_.legends = {"Cross Choose", "Circle Close"};
         else if (modal.id == "update-track") view_.legends = {"Cross Choose", "Circle Back"};
         else if (modal.id == "import-storage") view_.legends = {"Cross Import here", "Circle Back"};
-        else if (modal.id == "gog-sign-in") view_.legends = {"Cross Select", "Circle Back"};
+        else if (modal.id == "gog-sign-in" || modal.id == "epic-sign-in") view_.legends = {"Cross Select", "Circle Back"};
         else if (modal.id == "move-storage") view_.legends = {move_picker_game_.valid() ? "Cross Move here" : "Cross Choose", "Circle Back"};
         else if (!modal.setting_id.empty()) view_.legends = {"Cross Select", "Triangle Reset", "L1/R1 Jump", "Circle Back"};
         if (IsLayoutModal(modal.id)) build_layout_view(modal);
@@ -10675,6 +10715,7 @@ void Simulation::rebuild_view() {
         } else {
             row("startup-connect", RowKind::Action, "Connect Steam", "connect");
             if (gog_store_enabled_) row("startup-gog", RowKind::Action, "Sign in to GOG", "gog-sign-in");
+            if (epic_store_enabled_) row("startup-epic", RowKind::Action, "Sign in to Epic", "epic-sign-in");
             // Games from a drive or the drop folder need no store account.
             row("startup-import", RowKind::Action, "Import games", "import-manage");
             row("startup-skip", RowKind::Action, "Skip for now", "skip");
@@ -11653,20 +11694,26 @@ void Simulation::rebuild_view() {
             return added;
         };
         heading("Stores");
-        auto& account = add("settings-account", RowKind::Action, gog_store_enabled_ ? "Steam" : "Account", "account");
+        const bool other_stores = gog_store_enabled_ || epic_store_enabled_;
+        auto& account = add("settings-account", RowKind::Action, other_stores ? "Steam" : "Account", "account");
         account.value = state_.account().display_name;
         account.subtitle = state_.account().authentication == AuthState::Offline ? "Cached library · Offline"
             : state_.account().authentication == AuthState::SignedIn
                 ? (!live() || state_.account().last_sync > 0 ? "Steam connected · Synced" : "Steam connected")
                 : "Connect Steam";
-        // With GOG listed (gog-store), each store's Sign out is in its own row's sheet, as GOG's is: a separate
-        // row between the stores would not say which store it signs out of. Steam's sign-out stays last here.
-        if (!gog_store_enabled_ && state_.account().authentication != AuthState::SignedOut)
+        // With another store listed, each store's Sign out is in its own row's sheet: a separate row between the
+        // stores would not say which store it signs out of.
+        if (!other_stores && state_.account().authentication != AuthState::SignedOut)
             add("settings-signout", RowKind::Action, "Sign out…", "signout-confirm").dangerous = true;
         if (gog_store_enabled_) {
             auto& gog = add("settings-store-gog", RowKind::Action, "GOG", "gog-account");
             gog.value = state_.account(Store::kGog).display_name;
             gog.subtitle = gog_row_subtitle();
+        }
+        if (epic_store_enabled_) {
+            auto& epic = add("settings-store-epic", RowKind::Action, "Epic", "epic-account");
+            epic.value = state_.account(Store::kEpic).display_name;
+            epic.subtitle = epic_row_subtitle();
         }
         // Online play (online-steam): a notification as an Online game starts, naming the Steam account it signed in as.
         if (live() && rt::OnlineSteamEnabled()) {
@@ -12291,8 +12338,9 @@ void Simulation::close_modal() {
         folder_recipe_game_ = {};
         folder_recipe_revision_.clear();
     }
-    // Back from GOG's sign-in dialog ends its sign-in.
+    // Back from GOG's or Epic's sign-in dialog ends its sign-in.
     const bool gog_sign_in = state_.navigation.modals.back().id == "gog-sign-in";
+    const bool epic_sign_in = state_.navigation.modals.back().id == "epic-sign-in";
     state_.navigation.modals.pop_back();
     state_.navigation.focus_key = opener;
     // While it was open the selected index was its button: the screen under it gets its own back (the Library's grid
@@ -12307,6 +12355,7 @@ void Simulation::close_modal() {
             select_home_ring_cell();
     }
     if (gog_sign_in) end_gog_sign_in();
+    if (epic_sign_in) end_epic_sign_in();
 }
 
 // A game's page from a Queue row (after its dialog closed): it starts on its first action, as from the
@@ -12912,7 +12961,8 @@ void Simulation::move(int delta_x, int delta_y, bool repeat) {
         // Up from a side menu's top row goes round to its last row, and Down from its last row to its top row. A held
         // direction stops at the end first, and a new press goes round; a jump stops at the end. A dialog's buttons
         // stay where they are.
-        if ((delta_y == -1 || delta_y == 1) && !modal.destructive && modal.id != "confirmation" && modal.id != "gog-sign-in" &&
+        if ((delta_y == -1 || delta_y == 1) && !modal.destructive && modal.id != "confirmation" &&
+            modal.id != "gog-sign-in" && modal.id != "epic-sign-in" &&
             !modal.action_keys.empty()) {
             const auto passed_over = [&modal](int index) {
                 const auto& key = modal.action_keys[static_cast<std::size_t>(index)];
@@ -14803,6 +14853,15 @@ void Simulation::activate() {
                 forget_gog_games();
             }
         }
+        else if (pending_destructive_action_ == "epic-signout") {
+            if (live()) {
+                queue_service_action(ServiceAction::SignOut, Store::kEpic);
+                state_.account(Store::kEpic).authentication = AuthState::SigningOut;
+            } else {
+                state_.account(Store::kEpic) = {};
+                forget_epic_games();
+            }
+        }
         else if (pending_destructive_action_ == "account-switch") {
             if (live()) { queue_service_action(ServiceAction::SwitchAccount); state_.account().authentication = AuthState::SigningOut; }
             else {
@@ -15888,6 +15947,45 @@ void Simulation::activate() {
         gog_sign_in_open_ = true;
         if (live()) queue_service_action(ServiceAction::BeginQr, Store::kGog);
         else if (state_.web_access) account.challenge_url = "http://192.168.0.2:7031/gog#00000000000000000000000000000000";
+    }
+    else if (action_name == "epic-sign-in") open_epic_sign_in();
+    else if (action_name == "epic-account") open_epic_account();
+    else if (action_name == "epic-refresh") {
+        close_modal();
+        if (live()) queue_service_action(ServiceAction::RefreshLibrary, Store::kEpic);
+        else state_.account(Store::kEpic).last_sync = state_.clock_ticks;
+    }
+    else if (action_name == "epic-signout-confirm") {
+        pending_destructive_action_ = "epic-signout";
+        ModalEntry confirmation{"confirmation", "Sign out of Epic?", state_.navigation.focus_key, {"cancel", "confirm-destructive"}, 0, true};
+        confirmation.body = "Your Epic games leave the Library until you sign in again. Installed games that can run "
+                            "offline still start from their PS5 Home tiles.";
+        open_modal(std::move(confirmation));
+    }
+    else if (action_name == "epic-stay") {
+        state_.stay_signed_in = !state_.stay_signed_in;
+        save_profile();
+        if (live()) queue_service_action(ServiceAction::StaySignedIn);
+    }
+    else if (action_name == "epic-back") close_modal();
+    else if (action_name == "epic-retry" || action_name == "epic-new-code") {
+        auto& account = state_.account(Store::kEpic);
+        account.authentication = AuthState::Waiting;
+        account.error.clear();
+        account.challenge_url.clear();
+        account.user_code.clear();
+        account.verification_uri.clear();
+        account.corrective_action = false;
+        account.code_expired = false;
+        account.challenge_expiry = 0;
+        epic_sign_in_open_ = true;
+        if (live()) queue_service_action(ServiceAction::BeginQr, Store::kEpic);
+        else {
+            account.user_code = "ABCD1234";
+            account.verification_uri = "https://www.epicgames.com/activate";
+            account.challenge_url = "https://www.epicgames.com/activate?userCode=ABCD1234";
+            account.challenge_expiry = state_.clock_ticks + 600;
+        }
     }
     else if (action_name == "account") {
         std::vector<std::string> actions = {"account-auth", "account-last-sync"};
@@ -18276,6 +18374,12 @@ void Simulation::SetGogStoreEnabled(bool enabled) {
     rebuild_view();
 }
 
+void Simulation::SetEpicStoreEnabled(bool enabled) {
+    if (epic_store_enabled_ == enabled) return;
+    epic_store_enabled_ = enabled;
+    rebuild_view();
+}
+
 void Simulation::SetStoreInstalls(Store store, bool enabled) {
     store_installs_[store] = enabled;
     rebuild_view();
@@ -18283,8 +18387,8 @@ void Simulation::SetStoreInstalls(Store store, bool enabled) {
 
 bool Simulation::StoreInstalls(Store store) const {
     if (const auto found = store_installs_.find(store); found != store_installs_.end()) return found->second;
-    // GOG's installs come in a later build.
-    return store != Store::kGog;
+    // GOG and Epic installs come when their store services enable them.
+    return store != Store::kGog && store != Store::kEpic;
 }
 
 std::string Simulation::gog_row_subtitle() const {
@@ -18402,6 +18506,143 @@ void Simulation::forget_gog_games() {
     std::erase_if(state_.games, [&](const Game& game) { return game.id.store == Store::kGog && !kept(game.id); });
     if (state_.games.size() == before) return;
     // As a Steam sign-out does: a game that left is no longer selected, and its page closes.
+    if (std::none_of(state_.games.begin(), state_.games.end(),
+                     [this](const Game& game) { return game.id == state_.navigation.selected_game_id; }))
+        state_.navigation.selected_game_id = {};
+    state_.navigation.selected_index = 0;
+    state_.navigation.home_shelf = 0;
+    state_.navigation.home_shelf_focus.clear();
+    if (state_.navigation.detail_id && !find_game(state_, *state_.navigation.detail_id)) {
+        state_.navigation.detail_id.reset();
+        if (state_.navigation.route == Route::Details || state_.navigation.route == Route::Session) state_.navigation.route = Route::Home;
+        close_game_modals();
+    }
+    if (state_.navigation.route == Route::Home && state_.navigation.modals.empty())
+        state_.navigation.focus_key = state_.games.empty() ? "home-library" : game_key(state_.games.front().id);
+    else if (state_.navigation.route == Route::Library && state_.navigation.modals.empty()) reconcile_library_selection(state_);
+}
+
+std::string Simulation::epic_row_subtitle() const {
+    const auto& account = state_.account(Store::kEpic);
+    switch (account.authentication) {
+        case AuthState::SignedIn: return !live() || account.last_sync > 0 ? "Signed in · Synced" : "Signed in";
+        case AuthState::Offline: return "Offline · Cached library";
+        case AuthState::Restoring: return "Restoring your sign-in…";
+        case AuthState::SigningOut: return "Signing out…";
+        case AuthState::Expired:
+        case AuthState::Failed: return account.error.empty() ? std::string("Sign in") : account.error;
+        default: return "Sign in";
+    }
+}
+
+void Simulation::open_epic_account() {
+    const auto& account = state_.account(Store::kEpic);
+    std::vector<std::string> actions;
+    if (account.authentication == AuthState::SignedIn || account.authentication == AuthState::Offline)
+        actions = {"epic-refresh", "epic-signout-confirm"};
+    else if (account.authentication != AuthState::SigningOut && account.authentication != AuthState::Restoring)
+        actions = {"epic-sign-in"};
+    actions.push_back("cancel");
+    ModalEntry sheet{"epic-account", account.display_name.empty() ? "Epic" : account.display_name,
+                     state_.navigation.focus_key, std::move(actions), 0, false};
+    open_modal(std::move(sheet));
+}
+
+void Simulation::open_epic_sign_in() {
+    std::string opener = state_.navigation.focus_key;
+    if (!state_.navigation.modals.empty() && state_.navigation.modals.back().id == "epic-account") {
+        opener = state_.navigation.modals.back().opener_focus_key;
+        state_.navigation.modals.pop_back();
+    }
+    auto& account = state_.account(Store::kEpic);
+    account.authentication = AuthState::Waiting;
+    account.error.clear();
+    account.challenge_url.clear();
+    account.user_code.clear();
+    account.verification_uri.clear();
+    account.corrective_action = false;
+    account.code_expired = false;
+    account.challenge_expiry = 0;
+    if (live()) {
+        queue_service_action(ServiceAction::BeginQr, Store::kEpic);
+    } else {
+        account.user_code = "ABCD1234";
+        account.verification_uri = "https://www.epicgames.com/activate";
+        account.challenge_url = "https://www.epicgames.com/activate?userCode=ABCD1234";
+        account.challenge_expiry = state_.clock_ticks + 600;
+    }
+    epic_sign_in_open_ = true;
+    open_modal({"epic-sign-in", "Sign in to Epic", std::move(opener), {"epic-back"}, 0, false});
+    refresh_epic_sign_in();
+}
+
+void Simulation::refresh_epic_sign_in() {
+    const auto dialog = std::find_if(state_.navigation.modals.begin(), state_.navigation.modals.end(),
+                                     [](const ModalEntry& modal) { return modal.id == "epic-sign-in"; });
+    if (dialog == state_.navigation.modals.end()) return;
+    const auto& account = state_.account(Store::kEpic);
+    std::vector<std::string> actions;
+    dialog->link.clear();
+    dialog->link_caption.clear();
+    dialog->title = "Sign in to Epic";
+    if (account.authentication == AuthState::Waiting && account.corrective_action) {
+        dialog->title = "Accept Epic's terms";
+        dialog->body = "Epic needs you to accept updated terms on your phone first.\n"
+                       "Scan the QR code, accept them, then choose New code.";
+        dialog->link = account.challenge_url.empty() ? std::string("https://www.epicgames.com/id/login") : account.challenge_url;
+        dialog->link_caption = "Open Epic account terms";
+        actions = {"epic-new-code", "epic-stay", "epic-back"};
+    } else if (account.authentication == AuthState::Failed || account.authentication == AuthState::Expired) {
+        dialog->body = account.error.empty() ? std::string("Epic sign-in didn't work.") : account.error;
+        actions = {account.code_expired ? "epic-new-code" : "epic-retry", "epic-stay", "epic-back"};
+    } else if (account.authentication == AuthState::Waiting && !account.challenge_url.empty() && !account.user_code.empty()) {
+        dialog->body = "1. Scan the QR code with your phone or open epicgames.com/activate\n"
+                       "2. Confirm the code and sign in to Epic";
+        if (account.challenge_expiry > state_.clock_ticks) {
+            const std::int64_t left = account.challenge_expiry - state_.clock_ticks;
+            const std::int64_t mins = (left + 59) / 60;
+            dialog->body += "\nCode expires in " + std::to_string(mins) + (mins == 1 ? " minute." : " minutes.");
+        }
+        dialog->link = account.challenge_url;
+        dialog->link_caption = "Code: " + account.user_code;
+        actions = {"epic-stay", "epic-back"};
+    } else {
+        dialog->body = "Requesting a sign-in code from Epic…";
+        actions = {"epic-stay", "epic-back"};
+    }
+    dialog->body += "\n\nStay signed in keeps your sign-ins on this PS5.";
+    if (actions != dialog->action_keys) {
+        const bool on_top = &*dialog == &state_.navigation.modals.back();
+        const auto preferred = actions.front() == "epic-stay" ? std::find(actions.begin(), actions.end(), "epic-back") : actions.begin();
+        dialog->focused_action = static_cast<int>(preferred - actions.begin());
+        dialog->action_keys = std::move(actions);
+        if (on_top) state_.navigation.focus_key = dialog->action_keys[static_cast<std::size_t>(dialog->focused_action)];
+    }
+}
+
+void Simulation::end_epic_sign_in() {
+    if (!epic_sign_in_open_) return;
+    epic_sign_in_open_ = false;
+    auto& account = state_.account(Store::kEpic);
+    if (live()) queue_service_action(ServiceAction::CancelQr, Store::kEpic);
+    else if (account.authentication == AuthState::Waiting || account.authentication == AuthState::Failed) account = {};
+    if (live() && account.authentication == AuthState::Waiting) {
+        account.challenge_url.clear();
+        account.user_code.clear();
+        account.verification_uri.clear();
+        account.corrective_action = false;
+    }
+}
+
+void Simulation::forget_epic_games() {
+    const auto kept = [this](GameId id) {
+        return std::any_of(state_.installations.begin(), state_.installations.end(),
+                           [id](const Installation& item) { return item.game_id == id; }) ||
+               std::any_of(state_.jobs.begin(), state_.jobs.end(), [id](const Job& job) { return job.game_id == id; });
+    };
+    const auto before = state_.games.size();
+    std::erase_if(state_.games, [&](const Game& game) { return game.id.store == Store::kEpic && !kept(game.id); });
+    if (state_.games.size() == before) return;
     if (std::none_of(state_.games.begin(), state_.games.end(),
                      [this](const Game& game) { return game.id == state_.navigation.selected_game_id; }))
         state_.navigation.selected_game_id = {};

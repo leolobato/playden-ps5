@@ -731,6 +731,10 @@ struct Account {
     bool cache_available = false;
     std::string error;
     bool storage_full = false;  // Failed: the sign-in can't be saved until console storage has room
+    std::string user_code;
+    std::string verification_uri;
+    bool corrective_action = false;
+    bool code_expired = false;
 };
 
 struct AccountUpdate {
@@ -759,6 +763,11 @@ struct AccountUpdate {
     // Another store's SignedIn: it answered a sign-in the player started (not a restore), so a player without Steam
     // lands on the Library.
     bool from_sign_in = false;
+    std::string user_code;
+    std::string verification_uri;
+    std::int64_t challenge_expiry = 0;
+    bool corrective_action = false;
+    bool code_expired = false;
 };
 
 struct LibraryUpdate {
@@ -1817,6 +1826,8 @@ public:
     // offers Sign in to GOG, and the gog-sign-in dialog shows the phone relay's QR code.
     void SetGogStoreEnabled(bool enabled);
     [[nodiscard]] bool GogStoreEnabled() const noexcept { return gog_store_enabled_; }
+    void SetEpicStoreEnabled(bool enabled);
+    [[nodiscard]] bool EpicStoreEnabled() const noexcept { return epic_store_enabled_; }
     // Nightly updates (features.txt nightly-updates); off unless set. On: Settings › Playden updates shows the Updates
     // picker (Stable, Beta, Nightly) instead of the Beta updates switch. Off: a saved Nightly shows and acts as Beta.
     void SetNightlyUpdatesEnabled(bool enabled);
@@ -2257,11 +2268,13 @@ private:
     std::string my_template_menu_id_;
     bool my_template_renaming_ = false;
     bool gog_store_enabled_ = false;
+    bool epic_store_enabled_ = false;
     bool nightly_updates_enabled_ = false;
     bool update_track_fixture_ = false;  // the update-track scenario: the Updates picker without a live update service
     std::map<Store, bool> store_installs_;  // stores set with SetStoreInstalls; the rest use the default
     // The gog-sign-in dialog was opened and its sign-in not yet ended: closing the dialog (or losing it) ends it.
     bool gog_sign_in_open_ = false;
+    bool epic_sign_in_open_ = false;
     std::function<std::optional<std::string>()> my_preset_uuid_;
     std::function<std::int64_t()> my_preset_now_;
     std::string my_preset_menu_id_;  // the preset whose Triangle menu (or its Delete dialog) is open
@@ -2827,6 +2840,13 @@ private:
     void end_gog_sign_in();
     // GOG signed out by the player: its games that are neither installed nor in a job leave the library.
     void forget_gog_games();
+    // Epic: the Settings row's text, the account sheet and the device-code sign-in dialog.
+    [[nodiscard]] std::string epic_row_subtitle() const;
+    void open_epic_account();
+    void open_epic_sign_in();
+    void refresh_epic_sign_in();
+    void end_epic_sign_in();
+    void forget_epic_games();
     // A notification for Steam's saved sign-in that failed while another store's games show.
     void steam_restore_notice();
     void clear_account_specific_state();

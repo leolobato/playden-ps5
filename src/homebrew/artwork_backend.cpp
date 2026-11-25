@@ -1,8 +1,10 @@
 #include "homebrew/artwork_backend.hpp"
 
+#include "epic/art_url.h"
 #include "gog/art_url.h"
 #include "platform/managed_directory.h"
 #include "platform/ps5/title_allow_list.h"
+#include "runtime/artifact_hash.h"
 #include "steam/backend/http_client.h"
 
 #include <algorithm>
@@ -146,6 +148,7 @@ bool CanonicalKey(const ArtworkKey& key) {
   if (key.account_generation == 0 || !key.game_id.valid() ||
       key.source.size() > kMaxArtworkSourceBytes) return false;
   if (key.game_id.store == Store::kGog) return gog::IsArtUrl(key.source);
+  if (key.game_id.store == Store::kEpic) return epic::IsEpicArtUrl(key.source);
   if (key.game_id.store != Store::kSteam) return false;
   const std::string base = "https://cdn.cloudflare.steamstatic.com/steam/apps/" +
                            ToKey(key.game_id) + "/";
@@ -164,6 +167,13 @@ std::string CacheFileName(const ArtworkKey& key) {
     gog::ArtKind kind = gog::ArtKind::kCover;
     if (!gog::IsArtUrl(key.source, &hash, &kind)) return {};
     return "gog_" + std::string(hash) + (kind == gog::ArtKind::kHero ? "_hero.jpg" : ".jpg");
+  }
+  if (key.game_id.store == Store::kEpic) {
+    epic::EpicArtKind kind = epic::EpicArtKind::kCover;
+    if (!epic::IsEpicArtUrl(key.source, &kind)) return {};
+    const auto digest = runtime::HashArtifactBytes(key.source);
+    if (!digest || digest->size() < 32) return {};
+    return "epic_" + digest->substr(0, 32) + (kind == epic::EpicArtKind::kHero ? "_hero.jpg" : ".jpg");
   }
   if (key.game_id.store != Store::kSteam) return {};
   const std::string id = ToKey(key.game_id);
@@ -400,7 +410,10 @@ std::optional<ArtworkImage> HttpArtworkBackend::Load(
   if (!CanonicalKey(key) || cancel.load(std::memory_order_acquire))
     return std::nullopt;
 
-  const bool cover = key.source.find("library_600x900.jpg") != std::string::npos;
+  const bool steam_cover = key.game_id.store == Store::kSteam &&
+                           key.source.find("library_600x900.jpg") != std::string::npos;
+  const bool cover = steam_cover ||
+                     (key.game_id.store == Store::kEpic && epic::IsEpicArtUrl(key.source, epic::EpicArtKind::kCover));
   // A wide image in the cover slot is the header.jpg fallback: frame it as a portrait card.
   const auto framed = [cover](std::optional<ArtworkImage> image) {
     if (image && cover && image->width > image->height) image = FrameToPortrait(*image);
@@ -427,7 +440,7 @@ std::optional<ArtworkImage> HttpArtworkBackend::Load(
   auto response = perform_(request, cancel);
 
   // A game with no portrait cover (a real 404, not a timeout or a 5xx) uses its header.jpg banner.
-  if (cover && response.ok() && response.status_code == 404 && !cancel.load(std::memory_order_acquire)) {
+  if (steam_cover && response.ok() && response.status_code == 404 && !cancel.load(std::memory_order_acquire)) {
     request.url = "https://cdn.cloudflare.steamstatic.com/steam/apps/" + ToKey(key.game_id) + "/header.jpg";
     response = perform_(request, cancel);
   }

@@ -74,14 +74,24 @@ int main() {
     CHECK(ParseExperimentalFeatures("", DefaultExperimentalFeatures(true)).publisher_pack_download);
   }
 
-  // Nightly updates: on in nightlies and dev builds, off in releases until its line turns it on.
+  // Nightly updates and Epic Games Store: on in nightlies and dev builds, off in releases until their lines turn them on.
   CHECK(!DefaultExperimentalFeatures(false).nightly_updates && DefaultExperimentalFeatures(true).nightly_updates);
+  CHECK(!DefaultExperimentalFeatures(false).epic_store && DefaultExperimentalFeatures(true).epic_store);
   {
     std::vector<std::string> unknown;
     const auto nightly = ParseExperimentalFeatures("nightly-updates\nnightly\n", DefaultExperimentalFeatures(false), &unknown);
-    CHECK(nightly.nightly_updates && nightly.publisher_pack_download);
+    CHECK(nightly.nightly_updates && nightly.publisher_pack_download && !nightly.epic_store);
     CHECK((unknown == std::vector<std::string>{"nightly"}));
     CHECK(!ParseExperimentalFeatures("# nightly-updates\n").nightly_updates);
+  }
+  {
+    std::vector<std::string> epic_unknown;
+    const auto epic = ParseExperimentalFeatures(" epic-store \r\nepic\nEPIC-STORE\n#epic-store\n",
+                                                DefaultExperimentalFeatures(false), &epic_unknown);
+    CHECK(epic.epic_store && !epic.nightly_updates);
+    CHECK((epic_unknown == std::vector<std::string>{"epic", "EPIC-STORE"}));
+    CHECK(!ParseExperimentalFeatures("epic-store-x\n# epic-store").epic_store);
+    CHECK(ParseExperimentalFeatures("", DefaultExperimentalFeatures(true)).epic_store);
   }
 
   // A line only turns a feature on: a default that is on stays on with any file.

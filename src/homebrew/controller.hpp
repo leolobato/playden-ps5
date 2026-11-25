@@ -202,6 +202,8 @@ class Controller {
   std::shared_ptr<web::GogRelay> gog_relay_;
   void BeginGogSignIn(OtherAccount& other);
   void CancelGogSignIn(OtherAccount& other);
+  void BeginEpicSignIn(OtherAccount& other);
+  void CancelEpicSignIn(OtherAccount& other);
   void TickGogRelay();
   // web access's page address + "gog#" + token; empty while web access is off or has no address.
   std::string GogChallengeUrl(const std::string& token) const;

@@ -3559,9 +3559,11 @@ void Controller::OtherAccountAction(OtherAccount& other, ServiceAction action) {
       break;
     case ServiceAction::BeginQr:
       if (store == Store::kGog) BeginGogSignIn(other);
+      else if (store == Store::kEpic) BeginEpicSignIn(other);
       break;
     case ServiceAction::CancelQr:
       if (store == Store::kGog) CancelGogSignIn(other);
+      else if (store == Store::kEpic) CancelEpicSignIn(other);
       break;
     default:
       // The other sign-in actions are Steam's; another store's own sign-in calls live on its account.
@@ -3623,6 +3625,45 @@ void Controller::CancelGogSignIn(OtherAccount& other) {
   update.display_name = shown.display_name;
   UpdateOther(other, std::move(update));
 }
+void Controller::BeginEpicSignIn(OtherAccount& other) {
+  if (other.signing_out) return;
+  if (other.request) other.account->Cancel(other.request);
+  other.request = 0;
+  other.signing_in = false;
+  const auto& shown = model_.state().account(Store::kEpic);
+  AccountUpdate update;
+  update.id = shown.id;
+  update.display_name = shown.display_name;
+  const auto request = other.account->BeginSignIn();
+  if (!request) {
+    if (auth_log_) auth_log_("{\"store\":\"epic\",\"sign_in\":\"unavailable\"}");
+    update.authentication = AuthState::Failed;
+    update.error = "Epic sign-in is unavailable.";
+    UpdateOther(other, std::move(update));
+    return;
+  }
+  other.request = request;
+  other.signing_in = true;
+  if (auth_log_) auth_log_("{\"store\":\"epic\",\"sign_in\":\"begin\",\"request\":" + std::to_string(request) + "}");
+  update.authentication = AuthState::Waiting;
+  UpdateOther(other, std::move(update));
+}
+void Controller::CancelEpicSignIn(OtherAccount& other) {
+  if (other.signing_out || (!other.signing_in && other.state != AuthState::Waiting && other.state != AuthState::Failed))
+    return;
+  if (other.signing_in && other.request) {
+    if (auth_log_) auth_log_("{\"store\":\"epic\",\"sign_in\":\"cancel\",\"request\":" + std::to_string(other.request) + "}");
+    other.account->Cancel(other.request);
+    other.request = 0;
+  }
+  other.signing_in = false;
+  const auto& shown = model_.state().account(Store::kEpic);
+  AccountUpdate update;
+  update.authentication = other.established;
+  update.id = shown.id;
+  update.display_name = shown.display_name;
+  UpdateOther(other, std::move(update));
+}
 void Controller::TickGogRelay() {
   auto* other = FindOtherAccount(Store::kGog);
   if (!other || !other->signing_in || !gog_relay_) return;
@@ -3678,6 +3719,22 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
     return;
   }
   if (auth_log_) auth_log_(record);
+  if (event.kind == Kind::kChallenge) {
+    const auto& shown = model_.state().account(store);
+    AccountUpdate update;
+    update.authentication = AuthState::Waiting;
+    update.id = shown.id;
+    update.display_name = shown.display_name;
+    update.user_code = event.user_code;
+    update.verification_uri = event.verification_uri;
+    update.challenge_url = event.challenge_url;
+    update.corrective_action = event.corrective_action;
+    if (event.challenge_seconds > 0) {
+      update.challenge_expiry = model_.state().clock_ticks + event.challenge_seconds;
+    }
+    UpdateOther(other, std::move(update));
+    return;
+  }
   // The sign-in the player started is over, whatever the answer: its QR code is no longer good.
   const bool answered_sign_in = other.signing_in && event.request_id == other.request;
   if (other.signing_in && gog_relay_ && store == Store::kGog) gog_relay_->Close();
@@ -3686,6 +3743,7 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
   const bool was_signing_out = other.signing_out;
   other.signing_out = false;
   switch (event.kind) {
+    case Kind::kChallenge: break;
     case Kind::kSignedIn:
     case Kind::kOffline: {
       const bool offline = event.kind == Kind::kOffline;
@@ -3739,6 +3797,7 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
       update.id = shown.id;
       update.display_name = shown.display_name;
       update.error = event.error;
+      update.code_expired = event.code_expired;
       update.restoring = event.restoring;
       update.storage_full = event.storage_full;
       UpdateOther(other, std::move(update));

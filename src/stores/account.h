@@ -8,7 +8,7 @@
 
 namespace playden::stores {
 
-enum class AccountEventKind { kSignedIn, kOffline, kSignedOut, kExpired, kFailure };
+enum class AccountEventKind { kChallenge, kSignedIn, kOffline, kSignedOut, kExpired, kFailure };
 
 // What a store's account worker reports to the controller (Steam's are steam::SteamEvent instead).
 struct AccountEvent {
@@ -27,6 +27,13 @@ struct AccountEvent {
   std::string error;               // player-facing, no identifiers
   bool restoring = false;          // kFailure: the saved sign-in could not be restored
   bool storage_full = false;       // kFailure: console storage is full
+  // kChallenge: device-code or updated-terms prompt for the TV sign-in dialog (never holds a secret device_code).
+  std::string user_code;
+  std::string verification_uri;
+  std::string challenge_url;
+  std::int64_t challenge_seconds = 0;
+  bool corrective_action = false;
+  bool code_expired = false;       // kFailure: the device code expired, so the dialog offers a new code
 };
 
 // One store's account: it restores the saved sign-in at startup and forgets it on sign-out. How a

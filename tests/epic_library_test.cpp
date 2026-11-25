@@ -1,0 +1,237 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "epic/account_key.h"
+#include "epic/hash.h"
+#include "stores/epic_details.h"
+#include "stores/epic_library.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace playden;
+using namespace playden::stores;
+
+#define CHECK(condition)                                                                  \
+  do {                                                                                    \
+    if (!(condition)) {                                                                   \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+      std::exit(1);                                                                       \
+    }                                                                                     \
+  } while (false)
+
+namespace {
+
+constexpr char kAccountA[] = "0f8fad5bd9cb469fa16570867728950e";
+constexpr char kGame1[] = "11111111111111111111111111111111";
+constexpr char kGame2Ovt[] = "22222222222222222222222222222222";
+constexpr char kDlcHidden[] = "33333333333333333333333333333333";
+
+steam::HttpResponse Json(long status, std::string_view body) {
+  steam::HttpResponse r;
+  r.error = steam::HttpError::kNone;
+  r.status_code = status;
+  r.body.assign(reinterpret_cast<const std::uint8_t*>(body.data()),
+                reinterpret_cast<const std::uint8_t*>(body.data()) + body.size());
+  return r;
+}
+
+LibraryEvent WaitTerminal(EpicLibrarySource& src) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    for (auto& ev : src.Pump(16)) {
+      if (ev.kind == LibraryEventKind::kComplete || ev.kind == LibraryEventKind::kFailure ||
+          ev.kind == LibraryEventKind::kCleared) {
+        return ev;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(false && "timed out waiting for EpicLibrarySource event");
+  return {};
+}
+
+GameDetails WaitDetails(EpicDetailsSource& src) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    auto got = src.Pump(8);
+    if (!got.empty()) return std::move(got.front());
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(false && "timed out waiting for EpicDetailsSource event");
+  return {};
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  CHECK(argc == 2);
+  const std::filesystem::path root = std::filesystem::path(argv[1]);
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+
+  const std::filesystem::path user_root = root / "user";
+  const std::filesystem::path lib_root = root / "lib";
+  std::filesystem::create_directories(user_root);
+  std::filesystem::create_directories(lib_root);
+
+  epic::SessionStore session_store({user_root.string(), true, {}});
+  {
+    epic::StoredSession s;
+    s.account_id = kAccountA;
+    s.display_name = "PlayerA";
+    s.refresh_token = "ref_1";
+    s.refresh_expires_at = 1'900'000'000;
+    s.generation = 1;
+    s.kept = true;
+    CHECK(session_store.Save(s).ok);
+  }
+
+  std::mutex mu;
+  bool assets_first_401 = true;
+  bool outage = false;
+  int catalog_fetches = 0;
+
+  // Build a JSON BuildPatch manifest (UE 3-digit little-endian byte blobs) where TWO files share ONE 4096-byte chunk
+  // (compressed size 1024) -> download_bytes (1024) != install_bytes (8192)!
+  const std::string manifest_json = R"({
+    "ManifestFileVersion": "013000000000",
+    "bIsFileData": false,
+    "AppID": "001000000000",
+    "AppNameString": "Game1App",
+    "BuildVersionString": "1.2.3",
+    "LaunchExeString": "/Binaries/Win64/Game1.exe",
+    "LaunchCommand": "-windowed",
+    "FileManifestList": [
+      {
+        "Filename": "Binaries/Win64/Game1.exe",
+        "FileHash": "000000000000000000000000000000000000000000000000000000000000",
+        "FileChunkParts": [{"Guid": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "Offset": "000000000000", "Size": "000016000000"}]
+      },
+      {
+        "Filename": "Data/Copy.bin",
+        "FileHash": "000000000000000000000000000000000000000000000000000000000000",
+        "FileChunkParts": [{"Guid": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "Offset": "000000000000", "Size": "000016000000"}]
+      }
+    ],
+    "ChunkHashList": {"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA": "001000000000000000000000"},
+    "DataGroupList": {"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA": "001"},
+    "ChunkFilesizeList": {"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA": "000004000000000000000000"}
+  })";
+  const std::string manifest_sha1 = epic::Sha1HexOf(manifest_json.data(), manifest_json.size());
+
+  epic::Transport tx = [&](const steam::HttpRequest& req, const std::atomic<bool>&) {
+    std::lock_guard<std::mutex> lk(mu);
+    if (outage) {
+      steam::HttpResponse down;
+      down.error = steam::HttpError::kInitializationFailed;
+      return down;
+    }
+    const std::string_view body(reinterpret_cast<const char*>(req.body.data()), req.body.size());
+    if (body.find("grant_type=refresh_token") != std::string::npos) {
+      return Json(200,
+                  R"({"access_token":"tok_good","expires_in":7200,"refresh_token":"ref_2","refresh_expires":28800,"account_id":"0f8fad5bd9cb469fa16570867728950e","displayName":"PlayerA"})");
+    }
+    if (req.url.find("/launcher/api/public/assets/Windows") != std::string::npos) {
+      if (assets_first_401) {
+        assets_first_401 = false;
+        return Json(401, R"({"errorCode":"errors.com.epicgames.common.oauth.invalid_token"})");
+      }
+      return Json(200,
+                  R"([{"appName":"Game1App","labelName":"Live-Windows","buildVersion":"1.2.3","catalogItemId":"11111111111111111111111111111111","namespace":"ns1"},{"appName":"Game2Ovt","labelName":"Live-Windows","buildVersion":"2.0","catalogItemId":"22222222222222222222222222222222","namespace":"ns2"},{"appName":"DlcApp","labelName":"Live-Windows","buildVersion":"1.0","catalogItemId":"33333333333333333333333333333333","namespace":"ns1"}])");
+    }
+    if (req.url.find("/library/api/public/items") != std::string::npos) {
+      return Json(200, R"({"records":[],"responseMetadata":{}})");
+    }
+    if (req.url.find("/catalog/api/shared/namespace/ns1/bulk/items") != std::string::npos) {
+      ++catalog_fetches;
+      if (req.url.find(kGame1) != std::string::npos) {
+        return Json(200,
+                    R"({"11111111111111111111111111111111":{"id":"11111111111111111111111111111111","namespace":"ns1","title":"Delores","keyImages":[{"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/offer/ns1/tall.jpg"},{"type":"DieselGameBox","url":"https://cdn1.epicgames.com/offer/ns1/wide.jpg"}],"categories":[{"path":"games"}],"customAttributes":{"FolderName":{"value":"Delores"},"AdditionalCommandLine":{"value":"-epicextra"}}}})");
+      }
+      return Json(200,
+                  R"({"33333333333333333333333333333333":{"id":"33333333333333333333333333333333","namespace":"ns1","title":"Delores DLC","mainGameItem":{"id":"11111111111111111111111111111111"},"categories":[{"path":"addons"}]}})");
+    }
+    if (req.url.find("/catalog/api/shared/namespace/ns2/bulk/items") != std::string::npos) {
+      ++catalog_fetches;
+      return Json(200,
+                  R"({"22222222222222222222222222222222":{"id":"22222222222222222222222222222222","namespace":"ns2","title":"Maneater","categories":[{"path":"games"}],"customAttributes":{"OwnershipToken":{"value":"true"}}}})");
+    }
+    if (req.url.find("/launcher/api/public/assets/v2/platform/Windows/namespace/ns1/") != std::string::npos) {
+      return Json(200, std::string(R"({"elements":[{"appName":"Game1App","buildVersion":"1.2.3","hash":")") +
+                           manifest_sha1 +
+                           R"(","manifests":[{"uri":"https://epicgames-download1.akamaized.net/Builds/test.manifest","queryParams":[{"name":"f_token","value":"secret"}]}]}]})");
+    }
+    if (req.url.find("epicgames-download1.akamaized.net/Builds/test.manifest") != std::string::npos) {
+      return Json(200, manifest_json);
+    }
+    return Json(404, "{}");
+  };
+
+  epic::Session session(session_store, tx);
+  const std::atomic<bool> no_cancel{false};
+  const auto restored = session.Restore(no_cancel);
+  CHECK(restored.kind == epic::RestoreOutcome::Kind::kSignedIn);
+  const std::uint64_t key = epic::AccountKey(kAccountA);
+
+  Storage lib_storage(lib_root.string());
+  LibraryCache lib_cache(lib_storage, "library-epic-");
+  std::uint64_t now_unix = 1'700'000'000;
+  EpicLibrarySource lib(session, tx, lib_cache, user_root.string(), {}, [&] { return now_unix; });
+
+  // First refresh: retries once after 401 on assets, hides standalone DLC, returns 2 base games.
+  CHECK(lib.Refresh(key, 1) != 0);
+  const auto complete = WaitTerminal(lib);
+  CHECK(complete.kind == LibraryEventKind::kComplete && complete.games.size() == 2);
+  CHECK(complete.games[0].id == (GameId{Store::kEpic, kGame1}) && complete.games[0].title == "Delores");
+  CHECK(complete.games[1].id == (GameId{Store::kEpic, kGame2Ovt}) && complete.games[1].title == "Maneater");
+  CHECK(catalog_fetches == 3);
+
+  // Second refresh within TTL reuses CatalogCache (0 new catalog HTTP calls!).
+  now_unix += 60;
+  CHECK(lib.Refresh(key, 1) != 0);
+  const auto complete2 = WaitTerminal(lib);
+  CHECK(complete2.kind == LibraryEventKind::kComplete && complete2.games.size() == 2);
+  CHECK(catalog_fetches == 3);
+
+  // Outage preserves cached snapshot!
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    outage = true;
+  }
+  CHECK(lib.Refresh(key, 1) != 0);
+  const auto failed = WaitTerminal(lib);
+  CHECK(failed.kind == LibraryEventKind::kFailure && failed.cache_available);
+  const auto disk_snap = lib_cache.Load(key);
+  CHECK(disk_snap.ok() && disk_snap.value().games.size() == 2);
+
+  // Details: Game1 computes unique-chunk download (1024) vs file install (8192) and strips leading '/';
+  // Game2Ovt reports ownership-token "not supported yet"!
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    outage = false;
+  }
+  EpicDetailsSource details(session, [&] { return tx; }, user_root.string());
+  details.RequestFirst(GameId{Store::kEpic, kGame1}, 1);
+  const auto d1 = WaitDetails(details);
+  CHECK(d1.available && d1.windows_installable);
+  CHECK(d1.download_bytes == 1024u && d1.install_bytes == 8192u);
+  CHECK(d1.launches.size() == 1 && d1.launches[0].executable == "Binaries/Win64/Game1.exe");
+  CHECK(d1.launches[0].arguments == "-windowed -epicextra");
+
+  details.RequestFirst(GameId{Store::kEpic, kGame2Ovt}, 1);
+  const auto d2 = WaitDetails(details);
+  CHECK(d2.available && !d2.windows_installable);
+  CHECK(d2.reason.find("not supported") != std::string::npos || d2.reason.find("aren't supported") != std::string::npos);
+
+  details.Shutdown();
+  lib.Shutdown();
+  std::filesystem::remove_all(root);
+  std::puts("epic_library: ok");
+  return 0;
+}

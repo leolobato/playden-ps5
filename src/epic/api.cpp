@@ -40,11 +40,6 @@ std::string LowerAscii(std::string_view text) {
   return out;
 }
 
-bool EndsWithLower(std::string_view host, std::string_view suffix) {
-  if (host.size() < suffix.size()) return false;
-  return LowerAscii(host.substr(host.size() - suffix.size())) == suffix;
-}
-
 ApiStatus MapHttpError(const steam::HttpResponse& resp) {
   if (!resp.ok()) return ApiStatus::kNetwork;
   if (resp.status_code == 401 || resp.status_code == 403) return ApiStatus::kUnauthorized;
@@ -114,16 +109,6 @@ void ManifestLocation::WipeSecrets() {
   manifest_urls.clear();
   for (auto& [k, v] : secrets) platform::ZeroizeSecret(v);
   secrets.clear();
-}
-
-bool IsAllowedEpicImageUrl(std::string_view url) {
-  if (!ValidHttpsUrl(url)) return false;
-  const auto rest = url.substr(8);
-  const auto slash = rest.find_first_of("/?#");
-  const auto host = LowerAscii(slash == std::string_view::npos ? rest : rest.substr(0, slash));
-  if (host.find(':') != std::string::npos) return false;
-  return host == "cdn1.epicgames.com" || host == "cdn2.epicgames.com" || EndsWithLower(host, ".epicgames.com") ||
-         EndsWithLower(host, ".unrealengine.com") || EndsWithLower(host, ".epicgamescdn.com");
 }
 
 AssetsResult FetchWindowsAssets(Transport& transport, const ClientConfig& config, std::string_view access_token,

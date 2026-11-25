@@ -641,6 +641,10 @@ void store_filter_narrows_the_library(const std::filesystem::path& fixtures)
               library_filter_stores(state) == std::vector<std::string>{"steam", "gog", "imported"},
           "Imported without imported games: nothing, and Imported stays listed");
     state.library.filters = {"store-epic"};
+    check(filtered_games(state).empty() &&
+              library_filter_stores(state) == std::vector<std::string>{"steam", "gog", "epic"},
+          "Epic without Epic games: nothing, and Epic stays listed");
+    state.library.filters = {"store-itch"};
     check(filtered_games(state).size() == every && library_filter_stores(state) == std::vector<std::string>{"steam", "gog"},
           "a store this build doesn't know is Any");
 }

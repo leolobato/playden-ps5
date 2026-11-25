@@ -9,6 +9,7 @@
 #include "homebrew/simulation.hpp"
 #include "homebrew/controller.hpp"
 #include "homebrew/gog_wiring.hpp"
+#include "homebrew/epic_wiring.hpp"
 #include "runtime/private_directories.h"
 #include "steam/install_volumes.h"
 #include "installs/game_move.h"
@@ -479,6 +480,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<playden::OrganizationStore> organization;
     std::unique_ptr<playden::UpdateCheckStore> update_checks;
     std::unique_ptr<playden::UpdateCheckStore> gog_update_checks;
+    std::unique_ptr<playden::UpdateCheckStore> epic_update_checks;
     std::unique_ptr<playden::app::PersistenceService> persistence;
     std::unique_ptr<playden::steam::CmClient> details_cm;
     std::unique_ptr<playden::steam::CmClient> sizes_cm;
@@ -498,6 +500,7 @@ int main(int argc, char** argv) {
     // GOG (features.txt gog-store): declared before the install service, which runs its install runner, and before
     // the registry, which owns its account and library source.
     std::unique_ptr<playden::homebrew::GogServices> gog;
+    std::unique_ptr<playden::homebrew::EpicServices> epic;
     std::unique_ptr<playden::steam::InstallService> installs;
     // Declared after installs: the fallback callback must finish before installs is destroyed.
     std::unique_ptr<playden::steam::CmClient> servers_cm;
@@ -655,8 +658,10 @@ int main(int argc, char** argv) {
         update_checks=std::make_unique<playden::UpdateCheckStore>(*library_storage);
         // GOG's, named by its account key; read and written only once GOG signs in.
         gog_update_checks=std::make_unique<playden::UpdateCheckStore>(*library_storage,"updates-gog-");
+        epic_update_checks=std::make_unique<playden::UpdateCheckStore>(*library_storage,"updates-epic-");
         persistence=std::make_unique<playden::app::PersistenceService>(*preferences,*organization,update_checks.get());
         persistence->SetUpdateChecks(playden::Store::kGog,gog_update_checks.get());
+        persistence->SetUpdateChecks(playden::Store::kEpic,epic_update_checks.get());
         details_cm = std::make_unique<playden::steam::CmClient>(PLAYDEN_HOMEBREW_CA_BUNDLE, *library_storage);
         details_cm->SetOwner("details");
         details_cm->SetSharedSession(steam_cm);
@@ -770,6 +775,16 @@ int main(int argc, char** argv) {
             };
             gog = playden::homebrew::MakeGogServices(std::move(gog_config));
         }
+        {
+            playden::homebrew::EpicWiringConfig epic_config;
+            epic_config.enabled = features.epic_store;
+            epic_config.stay_signed_in = stay_signed_in;
+            epic_config.user_root = options->data_directory.string();
+            epic_config.ca_bundle = PLAYDEN_HOMEBREW_CA_BUNDLE;
+            epic_config.log_directory = log_directory;
+            epic_config.library_storage = library_storage.get();
+            epic = playden::homebrew::MakeEpicServices(std::move(epic_config));
+        }
         // Without the GOG store there are no GOG tags: a saved GOG tag view falls back at once instead of waiting.
         if (!gog) simulation.UpdateStoreCollections(playden::Store::kGog, {});
         playden::installs::InstallService::Runners install_runners{{playden::Store::kSteam, install_runner.get()},
@@ -848,6 +863,7 @@ int main(int argc, char** argv) {
         stores->Add(std::make_unique<playden::stores::SteamDetailsSource>(*app_details));
         // GOG's account and library join Steam's (gog-store line on).
         if (gog) gog->Register(*stores, simulation);
+        if (epic) epic->Register(*stores, simulation);
         // Imported games: <data>/playden-import is the drop folder, playden/import on each extra drive.
         // Recipe files from a paired browser, and the playden/recipe.json in a game's folder when it is added; where they are kept
         // is set with the community recipes below.
@@ -923,12 +939,14 @@ int main(int argc, char** argv) {
                 playden::steam::SetCmPersonaState(*steam_cm, invisible ? playden::steam::cm::kPersonaStateInvisible
                                                                        : playden::steam::cm::kPersonaStateOnline);
         });
-        // One setting for both stores.
-        services->SetStaySignedIn([repository = sessions.get(), log_directory, gog_services = gog.get()](bool stay) {
+        // One setting for all stores.
+        services->SetStaySignedIn([repository = sessions.get(), log_directory, gog_services = gog.get(),
+                                   epic_services = epic.get()](bool stay) {
             const auto moved = repository->SetPersist(stay);
             playden::app::AppendLogLine(log_directory, "auth.log", std::string("stay signed in ") + (stay ? "on" : "off") +
                                                                        " moved=" + (moved.ok() ? "1" : "0"));
             if (gog_services) gog_services->SetStaySignedIn(stay);
+            if (epic_services) epic_services->SetStaySignedIn(stay);
         });
         store_details = std::make_unique<playden::steam::StoreDetailsService>(playden::homebrew::StoreFetch(PLAYDEN_HOMEBREW_CA_BUNDLE));
         services->SetStoreDetails(store_details.get());

@@ -3,6 +3,7 @@
 
 // Epic Games Store library, catalog, manifest location and ownership-token endpoints.
 
+#include "epic/art_url.h"
 #include "epic/client_config.h"
 #include "epic/http.h"
 #include "platform/storage.h"

@@ -1828,8 +1828,12 @@ class Render::Impl
             return std::to_string(std::count_if(state.games.begin(), state.games.end(),
                                                 [store](const Game &game) { return game.id.store == store; }));
         };
-        const auto store_of = [](const std::string &name) { return name == "gog" ? Store::kGog : Store::kSteam; };
-        const auto store_title = [](const std::string &name) { return std::string(name == "gog" ? "GOG" : "Steam"); };
+        const auto store_of = [](const std::string &name) {
+            return name == "gog" ? Store::kGog : name == "epic" ? Store::kEpic : Store::kSteam;
+        };
+        const auto store_title = [](const std::string &name) {
+            return std::string(name == "gog" ? "GOG" : name == "epic" ? "Epic" : "Steam");
+        };
         // No store section: a store folder stands alone (2A), named for its collections.
         const bool lone_folder = library_store_scopes(state).empty();
         // One row per rail entry (library_rail_entries), so selected_index finds its row;
@@ -1873,6 +1877,8 @@ class Render::Impl
                 entry.title = "Steam", entry.value = store_count(Store::kSteam);
             else if (scope == "gog")
                 entry.title = "GOG", entry.value = store_count(Store::kGog);
+            else if (scope == "epic")
+                entry.title = "Epic", entry.value = store_count(Store::kEpic);
             else if (scope == "imported")
                 entry.title = "Imported", entry.value = store_count(Store::kLocal);
             else if (scope == "new-collection")
@@ -4188,6 +4194,7 @@ class Render::Impl
         // A game a Steam family member shares comes from Steam Families, not the account's own library.
         const std::string store = game->id.store == Store::kLocal ? std::string("Imported") :
                                   game->id.store == Store::kGog ? std::string("GOG") :
+                                  game->id.store == Store::kEpic ? std::string("Epic") :
                                   game->family_shared ? std::string("Steam Family") :
                                   game->source.empty() ? std::string("Steam") : game->source;
         detail_cell("Store", store, left, facts_top + 76.0F, 240.0F);
@@ -4405,8 +4412,8 @@ class Render::Impl
                  layout_sheet(state.navigation.modals[state.navigation.modals.size() - 2].id));
             if (over_layout)
                 overlay_.rounded_rect({0.0F, 0.0F, kWidth, kHeight}, 0.0F, kBackground);
-            // GOG's sign-in is a dialog too: its QR code needs the link strip.
-            if (modal.destructive || modal.id == "confirmation" || modal.id == "gog-sign-in")
+            // GOG's and Epic's sign-ins are dialogs too: their QR codes need the link strip.
+            if (modal.destructive || modal.id == "confirmation" || modal.id == "gog-sign-in" || modal.id == "epic-sign-in")
             {
                 draw_modal_overlay(modal, view, state);
                 if (over_layout)

@@ -405,7 +405,7 @@ void V2RoundTripsEveryStore() {
   Check(store.Save(kDevice, every_filter).ok(), "the Store filter saves with the three others");
   const auto with_store = store.Load(kDevice);
   Check(with_store.ok() && with_store.value() && *with_store.value() == every_filter, "and round trips");
-  for (const std::string filter : {"store-steam", "store-gog"}) {
+  for (const std::string filter : {"store-steam", "store-gog", "store-epic"}) {
     auto one = Example();
     one.filters = {filter};
     Check(store.Save(kDevice, one).ok(), ("the Store filter saves " + filter).c_str());
@@ -416,7 +416,7 @@ void V2RoundTripsEveryStore() {
   two_stores.filters = {"store-steam", "store-gog"};
   Check(!store.Save(kDevice, two_stores).ok(), "the Store filter picks one store");
   auto unknown_store = expected;
-  unknown_store.filters = {"store-epic"};
+  unknown_store.filters = {"store-itch"};
   Check(!store.Save(kDevice, unknown_store).ok(), "the writer refuses a store it doesn't know");
   auto v1_store = Example();
   v1_store.schema_version = 1;
@@ -926,12 +926,13 @@ void V2UnknownScopeReadsAsAll() {
   Check(loaded.ok() && loaded.value() && loaded.value()->scope == "collection-2",
         "a scope naming a collection is kept");
   for (const std::string scope :
-       {"collection-9", "gog", "steam", "epic", "favorites", "hidden", "installed", "imported", "new-collection",
+       {"collection-9", "gog", "steam", "epic", "itch", "favorites", "hidden", "installed", "imported", "new-collection",
         "steam-collection:uc-1", "gog-tag:42", "steam-collection:", "steam-collection:a b", "epic-collection:1"}) {
     file.scope = scope;
     loaded = LoadFile(storage, EncodeV2(file));
     const bool known = scope == "favorites" || scope == "hidden" || scope == "installed" || scope == "imported" ||
-                       scope == "gog" || scope == "steam" || scope == "steam-collection:uc-1" || scope == "gog-tag:42";
+                       scope == "gog" || scope == "steam" || scope == "epic" ||
+                       scope == "steam-collection:uc-1" || scope == "gog-tag:42";
     auto expected = Example();
     expected.scope = known ? scope : "all";
     Check(loaded.ok() && loaded.value() && *loaded.value() == expected,
@@ -945,7 +946,7 @@ void V2SkipsUnknownFilters() {
   TemporaryDirectory directory;
   playden::Storage storage(directory.path());
   auto file = ExampleRaw();
-  file.filters = {"newer-filter", "compat-playable", "store-epic", "hide-demos", "hide-family", "store-gog", "x", "compat-broken"};
+  file.filters = {"newer-filter", "compat-playable", "store-itch", "hide-demos", "hide-family", "store-gog", "x", "compat-broken"};
   auto expected = Example();
   expected.filters = {"compat-broken", "hide-demos", "hide-family", "store-gog"};
   const auto bytes = EncodeV2(file);
@@ -955,7 +956,7 @@ void V2SkipsUnknownFilters() {
   const auto after = storage.Read(kV2Path);
   Check(after.ok() && after.value() == bytes, "loading a file with unknown filters does not rewrite it");
 
-  file.filters = {"store-epic"};
+  file.filters = {"store-itch"};
   expected.filters = {};
   loaded = LoadFile(storage, EncodeV2(file));
   Check(loaded.ok() && loaded.value() && *loaded.value() == expected, "an unknown store reads as Any");
@@ -979,7 +980,7 @@ void V2SkipsUnknownFilters() {
   Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), "65 filters are damage");
 
   for (const std::vector<std::string>& filters :
-       std::vector<std::vector<std::string>>{{""}, {"store-epic", "store-epic"}, {"hide-demos", "hide-demos"},
+       std::vector<std::vector<std::string>>{{""}, {"store-itch", "store-itch"}, {"hide-demos", "hide-demos"},
                                               {std::string("bad-") + static_cast<char>(0xc0)}, {std::string(33, 'f')}}) {
     file.filters = filters;
     Check(FailsAsDamage(LoadFile(storage, EncodeV2(file))), "an empty, repeated, invalid or oversized filter is damage");

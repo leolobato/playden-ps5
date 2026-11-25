@@ -85,9 +85,9 @@ void append_shelf(std::vector<Shelf>& result, Shelf shelf)
         result.push_back(std::move(shelf));
 }
 
-// The rail's store scopes, in the rail's order: Steam, GOG, then imported games (Store::kLocal).
+// The rail's store scopes, in the rail's order: Steam, GOG, Epic, then imported games (Store::kLocal).
 constexpr std::pair<std::string_view, Store> kStoreScopes[] = {
-    {"steam", Store::kSteam}, {"gog", Store::kGog}, {"imported", Store::kLocal}};
+    {"steam", Store::kSteam}, {"gog", Store::kGog}, {"epic", Store::kEpic}, {"imported", Store::kLocal}};
 
 std::optional<Store> rail_store(std::string_view scope)
 {
@@ -360,6 +360,11 @@ bool has_imported_games(const State& state)
 bool has_gog_games(const State& state)
 {
     return has_store_games(state, Store::kGog);
+}
+
+bool has_epic_games(const State& state)
+{
+    return has_store_games(state, Store::kEpic);
 }
 
 std::vector<std::string> library_store_scopes(const State& state)

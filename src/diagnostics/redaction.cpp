@@ -42,6 +42,7 @@ std::string AuthRecord(const steam::SteamEvent& event) {
 std::string AccountRecord(const stores::AccountEvent& event) {
   const char* kind = "unknown";
   switch (event.kind) {
+    case stores::AccountEventKind::kChallenge: kind="challenge"; break;
     case stores::AccountEventKind::kSignedIn: kind="signed-in"; break;
     case stores::AccountEventKind::kOffline: kind="offline"; break;
     case stores::AccountEventKind::kSignedOut: kind="signed-out"; break;

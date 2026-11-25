@@ -115,6 +115,8 @@ bool reconcile_store_collection_scope(State& state);
 [[nodiscard]] bool has_imported_games(const State& state);
 // The library has GOG games.
 [[nodiscard]] bool has_gog_games(const State& state);
+// The library has Epic games.
+[[nodiscard]] bool has_epic_games(const State& state);
 
 // Moves only Home and Library browse focus. Returning true means the route
 // consumed the direction even when focus was already against an edge.
