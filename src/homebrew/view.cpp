@@ -7,6 +7,7 @@
 
 #include "homebrew/browse.hpp"
 #include "homebrew/focus_motion.hpp"
+#include "homebrew/hero_fit.hpp"
 #include "homebrew/layout_editor.hpp"
 #include "homebrew/qr.hpp"
 #include "homebrew/queue_layout.hpp"
@@ -844,7 +845,8 @@ class Render::Impl
         ui::paragraph(scene_, face, value, x, y, size, width, line_height, color, lines, align);
     }
 
-    std::uint32_t load_texture(const std::filesystem::path &path)
+    std::uint32_t load_texture(const std::filesystem::path &path, std::uint32_t *width_out = nullptr,
+                               std::uint32_t *height_out = nullptr)
     {
         if (path.empty())
             return 0;
@@ -856,6 +858,8 @@ class Render::Impl
             return 0;
         const std::uint32_t texture = renderer_.batch().create_texture(width, height, pixels);
         stbi_image_free(pixels);
+        if (width_out != nullptr) *width_out = static_cast<std::uint32_t>(width);
+        if (height_out != nullptr) *height_out = static_cast<std::uint32_t>(height);
         return texture;
     }
 
@@ -863,7 +867,7 @@ class Render::Impl
     {
         for (std::size_t index = 0; index < art_.size(); ++index)
             art_[index] = load_texture(asset("art/poster" + std::to_string(index + 1) + ".png"));
-        hero_ = load_texture(asset("art/hero.png"));
+        hero_ = load_texture(asset("art/hero.png"), &hero_width_, &hero_height_);
     }
 
     void configure_components()
@@ -3804,10 +3808,17 @@ class Render::Impl
         const Game *game = game_by_id(state, id);
         const gfx::Rect hero{0.0F, 0.0F, kWidth, 620.0F};
         const bool live_art = !state.simulation_mode && live_artwork_ && LiveStoreArt(state, id);
+        std::uint32_t hero_width = state.simulation_mode ? hero_width_ : 0;
+        std::uint32_t hero_height = state.simulation_mode ? hero_height_ : 0;
         const std::uint32_t hero_texture = state.simulation_mode ? hero_ :
-            live_art ? store_texture(id, game != nullptr ? HeroUrl(*game) : HeroUrl(id)) : 0;
+            live_art ? store_texture(id, game != nullptr ? HeroUrl(*game) : HeroUrl(id), &hero_width, &hero_height) : 0;
         if (hero_texture != 0)
-            scene_.image(hero_texture, hero, gfx::kFullUv, kText);
+        {
+            // Heroes come in other shapes than the band (Epic's is 16:9): fill it, cropping the middle, not stretching.
+            scene_.push_clip(hero);
+            scene_.image(hero_texture, HeroPicture(hero, hero_width, hero_height), gfx::kFullUv, kText);
+            scene_.pop_clip();
+        }
         else
             scene_.gradient_rect(hero, 0.0F, id_color(id), kBackground);
         scene_.gradient_rect({0.0F, 0.0F, kWidth, 186.0F}, 0.0F, kBackground.with_alpha(0.4F), kBackground.with_alpha(0.0F));
@@ -5893,6 +5904,8 @@ class Render::Impl
     int keyboard_layouts_ = 0;  // 0 the default layouts, 1 a password's (Show), 2 a revealed password's (Hide)
     std::array<std::uint32_t, 8> art_{};
     std::uint32_t hero_ = 0;
+    std::uint32_t hero_width_ = 0;
+    std::uint32_t hero_height_ = 0;
     std::string cached_qr_url_;
     QrMatrix cached_qr_;
     std::string cached_qr_error_;
