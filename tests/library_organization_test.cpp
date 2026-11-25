@@ -172,7 +172,9 @@ void RejectsInvalidValuesWithoutReplacingGoodData() {
     Check(store.Save(kDevice, expected).ok(), "restore the expected organization file after steam scope");
   }
   for (const char* scope : {"steam-collection:uc-1a2B3c4D5e6F", "gog-tag:1234567", "steam-collection:a.b_c-d",
-                            "steam-collection:uc-AbC*+dEf==", "steam-collection:srm-Xy/z"}) {
+                            "steam-collection:uc-AbC*+dEf==", "steam-collection:srm-Xy/z",
+                            "epic-collection:EGS_STATIC_FAV_COLLECTION",
+                            "epic-collection:0b1c2d3e-4f50-4617-8899-aabbccddeeff"}) {
     // A store's own collection (#536): saved and restored, though the store gives the collections only later.
     auto chosen = expected; chosen.scope = scope;
     Check(store.Save(kDevice, chosen).ok(), (std::string("store collection scope accepted: ") + scope).c_str());
@@ -185,7 +187,7 @@ void RejectsInvalidValuesWithoutReplacingGoodData() {
   invalid = expected; invalid.scope = "steam-collection:a b"; rejects(invalid, "a store collection ID with a space rejected");
   invalid = expected; invalid.scope = "gog-tag:a:b"; rejects(invalid, "a store collection ID with ':' rejected");
   invalid = expected; invalid.scope = "steam-collection:caf\xC3\xA9"; rejects(invalid, "a non-ASCII store collection ID rejected");
-  invalid = expected; invalid.scope = "epic-collection:1"; rejects(invalid, "another store's collection rejected");
+  invalid = expected; invalid.scope = "itch-collection:1"; rejects(invalid, "another store's collection rejected");
   invalid = expected; invalid.scope = "steam-collection:" + std::string(65, 'a');
   rejects(invalid, "a store collection ID over 64 bytes rejected");
   {
@@ -927,12 +929,13 @@ void V2UnknownScopeReadsAsAll() {
         "a scope naming a collection is kept");
   for (const std::string scope :
        {"collection-9", "gog", "steam", "epic", "itch", "favorites", "hidden", "installed", "imported", "new-collection",
-        "steam-collection:uc-1", "gog-tag:42", "steam-collection:", "steam-collection:a b", "epic-collection:1"}) {
+        "steam-collection:uc-1", "gog-tag:42", "steam-collection:", "steam-collection:a b", "epic-collection:1",
+        "epic-collection:", "itch-collection:1"}) {
     file.scope = scope;
     loaded = LoadFile(storage, EncodeV2(file));
     const bool known = scope == "favorites" || scope == "hidden" || scope == "installed" || scope == "imported" ||
                        scope == "gog" || scope == "steam" || scope == "epic" ||
-                       scope == "steam-collection:uc-1" || scope == "gog-tag:42";
+                       scope == "steam-collection:uc-1" || scope == "gog-tag:42" || scope == "epic-collection:1";
     auto expected = Example();
     expected.scope = known ? scope : "all";
     Check(loaded.ok() && loaded.value() && *loaded.value() == expected,

@@ -7,6 +7,7 @@
 #include "homebrew/epic_wiring.hpp"
 #include "homebrew/simulation.hpp"
 #include "homebrew/store_art.hpp"
+#include "steam/store_details_service.h"
 #include "stores/library_source.h"
 #include "stores/registry.h"
 #include "stores/steam.h"
@@ -200,6 +201,22 @@ int main(int argc, char** argv) {
             200,
             R"({"22222222222222222222222222222222":{"id":"22222222222222222222222222222222","namespace":"ns_b","title":"Loop Hero","categories":[{"path":"games"}]}})");
       }
+      if (req.url == "https://launcher.store.epicgames.com/graphql") {
+        const std::string body(req.body.begin(), req.body.end());
+        // The player's collections need the token (PlayerA has one; PlayerB's can't be read); the store content is
+        // public: no token goes there.
+        if (body.find("playdenCollections") != std::string::npos) {
+          if (current_is_b) return Json(503, "");
+          return Json(200, R"({"data":{"Library":{"collection":{"collections":[{"name":"Oldies","collectionId":"c-1"}]}}}})");
+        }
+        if (body.find("playdenCollectionItems") != std::string::npos)
+          return Json(200, R"({"data":{"Library":{"collection":{"items":{"records":[{"catalogId":"11111111111111111111111111111111"}],"responseMetadata":{}}}}}})");
+        for (const auto& header : req.headers) CHECK(header.first != "Authorization");
+        if (body.find("\"namespace\":\"ns_a\"") == std::string::npos) return Json(200, R"({"data":{"Catalog":{}}})");
+        return Json(
+            200,
+            R"({"data":{"Catalog":{"searchStore":{"elements":[{"id":"o1","title":"Delores","description":"Delores is back home.","offerType":"BASE_GAME","items":[{"id":"11111111111111111111111111111111"}],"tags":[{"id":"1298"},{"id":"9549"},{"id":"1117"}]}]},"tags":{"elements":[{"id":"1298","name":"Puzzle","groupName":"genre"},{"id":"9549","name":"Controller Support","groupName":"feature"},{"id":"1117","name":"Adventure","groupName":"genre"}]}}}})");
+      }
       return Json(404, "{}");
     };
   };
@@ -265,6 +282,81 @@ int main(int argc, char** argv) {
     // Epic-only sign-in from Startup lands on Library with Delores!
     CHECK(model.state().navigation.route == Route::Library);
     CHECK(model.state().games.size() == 1 && model.state().games[0].id == (GameId{Store::kEpic, kEpicGameA}));
+    // PlayerA's Epic collection comes with the library.
+    SpinUntil(controller, [&] {
+      return std::any_of(model.state().store_collections.begin(), model.state().store_collections.end(),
+                         [](const StoreCollection& value) { return value.store == Store::kEpic && value.id == "c-1"; });
+    });
+    // Epic is a folder in the rail, named as Epic's own: opening it says Left closes Epic, not Steam.
+    {
+      const auto focus = [&] { return model.state().navigation.focus_key; };
+      const auto legend = [&](const std::string& value) {
+        const auto& legends = model.view().legends;
+        return std::find(legends.begin(), legends.end(), value) != legends.end();
+      };
+      for (int i = 0; i < 8 && !model.state().navigation.library_rail_focused; ++i) model.action("left");
+      for (int i = 0; i < 12 && focus() != "rail-store-epic"; ++i) model.action("down");
+      CHECK(focus() == "rail-store-epic");
+      CHECK(model.action("cross"));
+      CHECK(legend("Left Close Epic") && !legend("Left Close Steam"));
+      CHECK(model.action("left"));  // closes Epic again
+      for (int i = 0; i < 8 && model.state().navigation.library_rail_focused; ++i) model.action("right");
+      CHECK(!model.state().navigation.library_rail_focused);
+    }
+
+    // Its page asks Epic's store (by the namespace the library listed) for the description, genres and controller
+    // support, as Steam's store details do.
+    {
+      steam::StoreDetailsService store_details(
+          [](const std::string&, const std::atomic<bool>&) -> std::optional<std::string> { return std::nullopt; });
+      store_details.SetResolver(Store::kEpic, epic->StoreDetailsResolver());
+      controller.SetStoreDetails(&store_details);
+      CHECK(model.state().games[0].description.empty());
+      CHECK(model.action("cross"));  // open Delores' page
+      CHECK(model.state().navigation.detail_id == std::optional<GameId>(GameId{Store::kEpic, kEpicGameA}));
+      SpinUntil(controller, [&] { return !model.state().games[0].genres.empty(); });
+      CHECK(model.state().games[0].description == "Delores is back home.");
+      CHECK((model.state().games[0].genres == std::vector<std::string>{"Puzzle", "Adventure"}));
+      CHECK(model.state().games[0].controller_support == "full");
+      controller.SetStoreDetails(nullptr);
+      store_details.Shutdown();
+      CHECK(model.action("circle"));
+      CHECK(model.state().navigation.route == Route::Library);
+    }
+    // A page opened before the store could tell (the library not refreshed yet) is asked again when it opens again.
+    {
+      steam::StoreDetailsService store_details(
+          [](const std::string&, const std::atomic<bool>&) -> std::optional<std::string> { return std::nullopt; });
+      std::atomic<int> asked{0};
+      store_details.SetResolver(Store::kEpic, [&](GameId id, const std::atomic<bool>&) {
+        steam::StoreDetailsService::Resolved resolved;
+        if (++asked == 1) {
+          resolved.ask_again = true;
+          return resolved;
+        }
+        steam::StoreDetails details;
+        details.id = id;
+        details.genres = {"Asked again"};
+        resolved.details = details;
+        return resolved;
+      });
+      controller.SetStoreDetails(&store_details);
+      controller.Tick();  // the controller sees the earlier page closed, as each frame does
+      CHECK(model.action("cross"));
+      SpinUntil(controller, [&] { return asked.load() == 1; });
+      // The service lets the game through again right after the resolver returns.
+      std::this_thread::sleep_for(std::chrono::milliseconds(100));
+      CHECK(model.action("circle"));
+      controller.Tick();
+      CHECK(model.action("cross"));
+      SpinUntil(controller, [&] {
+        return !model.state().games[0].genres.empty() && model.state().games[0].genres[0] == "Asked again";
+      });
+      CHECK(asked.load() == 2);
+      controller.SetStoreDetails(nullptr);
+      store_details.Shutdown();
+      CHECK(model.action("circle"));
+    }
 
     // Verify Epic resized artwork URLs and HttpArtworkBackend cache + host allowlist!
     const std::string cover_url = CoverUrl(model.state().games[0]);
@@ -330,6 +422,12 @@ int main(int argc, char** argv) {
     SpinUntil(controller, [&] { return model.state().account(Store::kEpic).authentication == AuthState::SignedOut; });
     // Delores is gone, while Portal 2 (Steam) and The Witcher (GOG) remain!
     CHECK(model.state().games.size() == 2);
+    const auto epic_collections = [&] {
+      return std::count_if(model.state().store_collections.begin(), model.state().store_collections.end(),
+                           [](const StoreCollection& value) { return value.store == Store::kEpic; });
+    };
+    // PlayerA's collections went with PlayerA's library.
+    CHECK(epic_collections() == 0);
 
     {
       std::lock_guard<std::mutex> lk(mu);
@@ -344,6 +442,9 @@ int main(int argc, char** argv) {
     });
     CHECK(model.state().account(Store::kEpic).display_name == "PlayerB");
     CHECK(model.state().games.size() == 3);
+    // PlayerB's collections couldn't be read: PlayerA's never come back in their place.
+    SpinUntil(controller, [&] { return model.state().account(Store::kEpic).last_sync != 0; });
+    CHECK(epic_collections() == 0);
 
     controller.Shutdown();
   }

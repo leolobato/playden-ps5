@@ -8,7 +8,9 @@
 #include "epic/session.h"
 #include "epic/session_store.h"
 #include "library/cache.h"
+#include "library/collections_cache.h"
 #include "platform/storage.h"
+#include "steam/store_details_service.h"
 
 #include <cstdint>
 #include <functional>
@@ -41,7 +43,7 @@ struct EpicWiringConfig {
   std::string log_directory;          // epic.log and auth.log
   std::string install_log_directory;  // install.log (empty: log_directory)
   std::string launcher_exe_path;      // bundled runtime/epic-launch/epic-launch.exe
-  Storage* library_storage = nullptr;  // library-epic-<account>.cache
+  Storage* library_storage = nullptr;  // library-epic-<account>.cache and collections-epic-<account>.cache
   std::function<std::string()> content_language;
   std::function<std::optional<std::uint64_t>(const std::string&)> free_bytes;
   std::function<std::map<std::string, epic::InstalledAssetBinding>()> installed_bindings;
@@ -67,6 +69,9 @@ class EpicServices {
   stores::EpicLibrarySource* library() const { return library_; }
   stores::EpicDetailsSource* details() const { return details_; }
   installs::InstallRunner* install_runner() const;
+  // Answers the store details service (steam::StoreDetailsService::SetResolver) for Epic games: what Epic's store page
+  // says, asked by the namespace the library listed. The service must stop before these services go.
+  steam::StoreDetailsService::Resolve StoreDetailsResolver();
 
  private:
   friend std::unique_ptr<EpicServices> MakeEpicServices(EpicWiringConfig config);
@@ -76,6 +81,7 @@ class EpicServices {
   std::unique_ptr<epic::SessionStore> store_;
   std::unique_ptr<epic::Session> session_;
   std::unique_ptr<LibraryCache> cache_;
+  std::unique_ptr<CollectionsCache> collections_;
   std::unique_ptr<stores::EpicInstallRunner> install_runner_;
   std::unique_ptr<stores::EpicAccount> owned_account_;
   std::unique_ptr<stores::EpicLibrarySource> owned_library_;

@@ -2,6 +2,7 @@
 #include "stores/epic_library.h"
 
 #include "epic/api.h"
+#include "epic/store_graphql.h"
 #include "platform/secret.h"
 
 #include <algorithm>
@@ -34,7 +35,8 @@ GameSummary Summary(const epic::CatalogItem& item) {
   GameSummary game;
   game.id = GameId{Store::kEpic, item.id};
   game.title = item.title;
-  game.description = item.description;
+  // Epic often leaves a catalog item's description as its title: that is none (the store page has the real one).
+  if (epic::MeaningfulDescription(item.description, item.title)) game.description = item.description;
   game.developer = item.developer;
   game.artwork_source = item.cover_url;
   game.hero_source = item.hero_url;
@@ -45,7 +47,7 @@ GameSummary Summary(const epic::CatalogItem& item) {
 
 EpicLibrarySource::EpicLibrarySource(epic::Session& session, epic::Transport transport, LibraryCache& epic_cache,
                                      std::string user_root, LogSink log, std::function<std::uint64_t()> unix_seconds,
-                                     InstalledBindingsLookup installed_bindings)
+                                     InstalledBindingsLookup installed_bindings, CollectionsRepository* collections)
     : session_(session),
       transport_(std::move(transport)),
       cache_(epic_cache),
@@ -53,6 +55,7 @@ EpicLibrarySource::EpicLibrarySource(epic::Session& session, epic::Transport tra
       log_(std::move(log)),
       unix_seconds_(std::move(unix_seconds)),
       installed_bindings_(std::move(installed_bindings)),
+      collections_(collections),
       worker_([this] { Run(); }) {}
 
 EpicLibrarySource::~EpicLibrarySource() { Shutdown(); }
@@ -74,6 +77,13 @@ std::uint64_t EpicLibrarySource::Now() const {
 
 std::uint64_t EpicLibrarySource::Refresh(std::uint64_t account, std::uint64_t generation) {
   return Submit(Command::kRefresh, account, generation);
+}
+
+std::optional<EpicLibrarySource::StoreKey> EpicLibrarySource::StoreKeyOf(const std::string& catalog_item_id) const {
+  std::lock_guard<std::mutex> lock(store_keys_mutex_);
+  const auto found = store_keys_.find(catalog_item_id);
+  if (found == store_keys_.end()) return std::nullopt;
+  return found->second;
 }
 
 std::uint64_t EpicLibrarySource::LoadCached(std::uint64_t account, std::uint64_t generation) {
@@ -254,6 +264,48 @@ void EpicLibrarySource::Run() {
   }
 }
 
+std::optional<std::vector<LibraryCollection>> EpicLibrarySource::SavedCollections(std::uint64_t account) const {
+  if (!collections_) return std::nullopt;
+  auto loaded = collections_->Load(account);
+  if (!loaded.ok()) return std::nullopt;
+  return std::move(loaded.value());
+}
+
+std::optional<std::vector<LibraryCollection>> EpicLibrarySource::FetchCollections(const Job& job) {
+  if (!collections_) return std::nullopt;
+  auto token = session_.Token(*job.cancel);
+  const auto identity = session_.identity();
+  if (token.status != epic::AccessToken::Status::kOk || token.generation != session_.generation() ||
+      identity.account_key != job.account) {
+    token.Wipe();
+    Log("library collections result=no_token");
+    return std::nullopt;
+  }
+  auto cfg = session_.config();
+  auto result = epic::FetchCollections(transport_, cfg, identity.account_id, token.token, *job.cancel);
+  cfg.Wipe();
+  if (result.status == epic::ApiStatus::kUnauthorized) session_.InvalidateAccessToken(token.generation, token.token);
+  token.Wipe();
+  if (result.status != epic::ApiStatus::kOk) {
+    Log("library collections status=" + std::to_string(result.http_status) + " pages=" + std::to_string(result.pages));
+    return std::nullopt;
+  }
+  std::size_t members = 0;
+  std::vector<LibraryCollection> collections;
+  for (auto& entry : result.collections) {
+    LibraryCollection collection;
+    // Epic's favorites stay Epic's: named apart from Playden's own Favorites, never merged into them.
+    collection.name = entry.id == epic::kFavoritesCollectionId ? std::string("Epic favorites") : std::move(entry.name);
+    collection.id = std::move(entry.id);
+    for (auto& id : entry.catalog_item_ids) collection.members.push_back(GameId{Store::kEpic, std::move(id)});
+    members += collection.members.size();
+    collections.push_back(std::move(collection));
+  }
+  Log("library collections=" + std::to_string(collections.size()) + " members=" + std::to_string(members) +
+      " pages=" + std::to_string(result.pages));
+  return collections;
+}
+
 void EpicLibrarySource::ExecuteLoadCached(const Job& job) {
   if (!Current(job)) return;
   auto loaded = cache_.Load(job.account);
@@ -265,11 +317,20 @@ void EpicLibrarySource::ExecuteLoadCached(const Job& job) {
   event.games = std::move(loaded.value().games);
   event.retrieved_at_unix_seconds = loaded.value().retrieved_at_unix_seconds;
   event.cache_available = true;
+  if (auto saved = SavedCollections(job.account)) {
+    event.collections = std::move(*saved);
+    event.collections_known = true;
+  }
   Emit(job, std::move(event));
 }
 
 void EpicLibrarySource::ExecuteClear(const Job& job) {
-  const auto cleared = cache_.Clear(job.account);
+  auto cleared = cache_.Clear(job.account);
+  // The saved collections go with the saved library.
+  if (collections_) {
+    const auto collections_cleared = collections_->Clear(job.account);
+    if (cleared.ok() && !collections_cleared.ok()) cleared = collections_cleared;
+  }
   const bool catalog = catalog_cache_.Clear();
   Log(std::string("library clear result=") + (cleared.ok() && catalog ? "ok" : "failed"));
   std::lock_guard<std::mutex> lock(mutex_);
@@ -292,6 +353,14 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
   }
 
   bool cache_available = false;
+  // The collections saved by an earlier refresh: sent with the saved library and every batch, kept if Epic can't give
+  // them.
+  std::optional<std::vector<LibraryCollection>> collections = SavedCollections(job.account);
+  const auto with_collections = [&collections](LibraryEvent& event) {
+    if (!collections) return;
+    event.collections = *collections;
+    event.collections_known = true;
+  };
   {
     auto saved = cache_.Load(job.account);
     if (!Current(job)) return;
@@ -301,6 +370,7 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
       cached.games = std::move(saved.value().games);
       cached.retrieved_at_unix_seconds = saved.value().retrieved_at_unix_seconds;
       cached.cache_available = true;
+      with_collections(cached);
       Emit(job, std::move(cached));
     }
   }
@@ -401,8 +471,12 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
 
   const auto build_games = [&] {
     std::vector<GameSummary> list;
+    std::lock_guard<std::mutex> lock(store_keys_mutex_);
     for (std::size_t i = 0; i < candidates.size(); ++i) {
-      if (known[i] && epic::IsVisibleLibraryGame(known[i]->item)) list.push_back(Summary(known[i]->item));
+      if (!known[i] || !epic::IsVisibleLibraryGame(known[i]->item)) continue;
+      list.push_back(Summary(known[i]->item));
+      if (!known[i]->item.namespace_id.empty())
+        store_keys_[known[i]->item.id] = StoreKey{known[i]->item.namespace_id, known[i]->item.title};
     }
     return list;
   };
@@ -482,6 +556,7 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
       batch.games = build_games();
       batch.retrieved_at_unix_seconds = Now();
       batch.cache_available = cache_available;
+      with_collections(batch);
       Emit(job, std::move(batch));
     }
   }
@@ -525,11 +600,19 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
     Log("library save result=failed");
   }
 
+  if (auto fresh = FetchCollections(job)) {
+    if (!Current(job)) return;
+    if (!collections_->Save(job.account, *fresh).ok()) Log("library collections save result=failed");
+    collections = std::move(fresh);
+  }
+  if (!Current(job)) return;
+
   auto complete = Event(job, LibraryEventKind::kComplete);
   complete.games = std::move(snapshot.games);
   complete.retrieved_at_unix_seconds = snapshot.retrieved_at_unix_seconds;
   complete.cache_available = cache_available;
   complete.cache_error = cache_error;
+  with_collections(complete);
   Emit(job, std::move(complete));
 }
 

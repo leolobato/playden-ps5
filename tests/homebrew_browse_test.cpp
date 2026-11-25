@@ -649,6 +649,44 @@ void store_filter_narrows_the_library(const std::filesystem::path& fixtures)
           "a store this build doesn't know is Any");
 }
 
+// Epic collections (read-only, from Epic's library): Epic is a folder like Steam and GOG, its collections list their
+// library games, and Epic's favorites stay apart from Playden's Favorites.
+void rail_epic_collections(const std::filesystem::path& fixtures)
+{
+    using playden::GameId;
+    using playden::Store;
+    State state = fixture_state(fixtures);
+    state.navigation.route = Route::Library;
+    Game delores;
+    delores.id = GameId{Store::kEpic, "c8e0e6a355a244dfba4ba3f0a24f0607"};
+    delores.title = "Delores";
+    state.games.push_back(delores);
+    Game park;
+    park.id = GameId{Store::kEpic, "225d21a7e8374b00b0fd093930cef001"};
+    park.title = "Thimbleweed Park";
+    state.games.push_back(park);
+    state.store_collections = {
+        {Store::kEpic, "EGS_STATIC_FAV_COLLECTION", "Epic favorites", {delores.id}},
+        {Store::kEpic, "0b1c2d3e-4f50-4617-8899-aabbccddeeff", "Oldies", {park.id, GameId{Store::kEpic, "unknown"}}},
+    };
+    state.store_collections_known = {Store::kEpic};
+    state.navigation.library_rail_open_store = "epic";
+    const auto scopes = library_rail_scopes(state);
+    const auto has = [&](std::string_view scope) { return std::find(scopes.begin(), scopes.end(), scope) != scopes.end(); };
+    check(has("store-epic") && has("epic") && has("epic-collection:EGS_STATIC_FAV_COLLECTION") &&
+              has("epic-collection:0b1c2d3e-4f50-4617-8899-aabbccddeeff"),
+          "Epic opens as a folder with All Epic games and its collections");
+    state.library.scope = "epic-collection:EGS_STATIC_FAV_COLLECTION";
+    auto games = filtered_games(state);
+    check(games.size() == 1 && games[0]->id == delores.id, "Epic favorites list their game");
+    state.library.scope = "epic-collection:0b1c2d3e-4f50-4617-8899-aabbccddeeff";
+    check(filtered_games(state).size() == 1, "a collection lists only the library's games");
+    state.library.scope = "favorites";
+    games = filtered_games(state);
+    check(std::none_of(games.begin(), games.end(), [&](const Game* game) { return game->id == delores.id; }),
+          "Epic favorites are not Playden's Favorites");
+}
+
 // Steam collections and GOG tags (#536): a store with collections is a folder in the rail that Cross opens, with
 // "All <store> games" first and its collections in name order; one store open at a time; Left closes it.
 void rail_store_collections(const std::filesystem::path& fixtures)
@@ -838,6 +876,7 @@ int main(int argc, char** argv)
     gog_scope_lists_gog_games(fixtures);
     rail_store_section(fixtures);
     rail_store_collections(fixtures);
+    rail_epic_collections(fixtures);
     store_filter_narrows_the_library(fixtures);
     imported_games_fill_home_signed_out();
     std::cout << "homebrew browse tests passed\n";

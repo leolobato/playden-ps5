@@ -1,0 +1,113 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "elements": [
+     {
+      "id": "bfba5c4bab344751b8ab159a48555209",
+      "title": "Night in the Woods",
+      "description": "Night In The Woods is an adventure game about a college dropout who comes home to the friends and the town they left behind. Break stuff, play bass, hang out, go places and discover things that aren't meant for you. Come home to Possum Springs.",
+      "offerType": "BASE_GAME",
+      "items": [
+       {
+        "id": "2ba194d11eb24831b69c9de7a9706945"
+       }
+      ],
+      "tags": [
+       {
+        "id": "1395"
+       },
+       {
+        "id": "21123"
+       },
+       {
+        "id": "1370"
+       },
+       {
+        "id": "9547"
+       },
+       {
+        "id": "1117"
+       },
+       {
+        "id": "1151"
+       },
+       {
+        "id": "10719"
+       }
+      ]
+     }
+    ]
+   },
+   "tags": {
+    "elements": [
+     {
+      "id": "9547",
+      "name": "Windows",
+      "groupName": "platform"
+     },
+     {
+      "id": "1370",
+      "name": "Single Player",
+      "groupName": "feature"
+     },
+     {
+      "id": "10719",
+      "name": "Mac OS",
+      "groupName": "platform"
+     },
+     {
+      "id": "1117",
+      "name": "Adventure",
+      "groupName": "genre"
+     },
+     {
+      "id": "1151",
+      "name": "Platformer",
+      "groupName": "genre"
+     },
+     {
+      "id": "1395",
+      "name": "Narration",
+      "groupName": "genre"
+     },
+     {
+      "id": "21123",
+      "name": "Impact the Story",
+      "groupName": "usersay"
+     },
+     {
+      "id": "9549",
+      "name": "Controller Support",
+      "groupName": "feature"
+     },
+     {
+      "id": "19847",
+      "name": "Achievements",
+      "groupName": "epicfeature"
+     },
+     {
+      "id": "29088",
+      "name": "Online Multiplayer",
+      "groupName": "feature"
+     },
+     {
+      "id": "22776",
+      "name": "Cross Platform",
+      "groupName": "feature"
+     },
+     {
+      "id": "1216",
+      "name": "Action",
+      "groupName": "genre"
+     },
+     {
+      "id": "21894",
+      "name": "Cloud Saves",
+      "groupName": "epicfeature"
+     }
+    ]
+   }
+  }
+ }
+}

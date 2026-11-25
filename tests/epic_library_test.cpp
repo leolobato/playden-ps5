@@ -41,6 +41,17 @@ steam::HttpResponse Json(long status, std::string_view body) {
   return r;
 }
 
+LibraryEvent WaitKind(EpicLibrarySource& src, LibraryEventKind kind) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (std::chrono::steady_clock::now() < deadline) {
+    for (auto& ev : src.Pump(16))
+      if (ev.kind == kind || ev.kind == LibraryEventKind::kFailure) return ev;
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  CHECK(false && "timed out waiting for EpicLibrarySource event");
+  return {};
+}
+
 LibraryEvent WaitTerminal(EpicLibrarySource& src) {
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
   while (std::chrono::steady_clock::now() < deadline) {
@@ -95,6 +106,7 @@ int main(int argc, char** argv) {
   std::mutex mu;
   bool assets_first_401 = true;
   bool outage = false;
+  bool collections_down = false;
   int catalog_fetches = 0;
 
   // Build a JSON BuildPatch manifest (UE 3-digit little-endian byte blobs) where TWO files share ONE 4096-byte chunk
@@ -145,6 +157,19 @@ int main(int argc, char** argv) {
       return Json(200,
                   R"([{"appName":"Game1App","labelName":"Live-Windows","buildVersion":"1.2.3","catalogItemId":"11111111111111111111111111111111","namespace":"ns1"},{"appName":"Game2Ovt","labelName":"Live-Windows","buildVersion":"2.0","catalogItemId":"22222222222222222222222222222222","namespace":"ns2"},{"appName":"DlcApp","labelName":"Live-Windows","buildVersion":"1.0","catalogItemId":"33333333333333333333333333333333","namespace":"ns1"}])");
     }
+    if (req.url == "https://launcher.store.epicgames.com/graphql") {
+      bool bearer = false;
+      for (const auto& h : req.headers) bearer = bearer || (h.first == "Authorization" && h.second == "bearer tok_good");
+      if (!bearer) return Json(200, R"({"errors":[{"message":"Authentication failed"}],"data":null})");
+      if (collections_down) return Json(503, "");
+      if (body.find("playdenCollections") != std::string::npos)
+        return Json(200, R"({"data":{"Library":{"collection":{"collections":[{"name":"Favorites","collectionId":"EGS_STATIC_FAV_COLLECTION"},{"name":"Oldies","collectionId":"0b1c2d3e-4f50-4617-8899-aabbccddeeff"},{"name":"Empty","collectionId":"empty"}]}}}})");
+      if (body.find("EGS_STATIC_FAV_COLLECTION") != std::string::npos)
+        return Json(200, R"({"data":{"Library":{"collection":{"items":{"records":[{"catalogId":"11111111111111111111111111111111","sandbox":"ns1"}],"responseMetadata":{"nextCursor":null}}}}}})");
+      if (body.find("0b1c2d3e") != std::string::npos)
+        return Json(200, R"({"data":{"Library":{"collection":{"items":{"records":[{"catalogId":"22222222222222222222222222222222","sandbox":"ns2"},{"catalogId":"44444444444444444444444444444444","sandbox":"ns4"}],"responseMetadata":{"nextCursor":null}}}}}})");
+      return Json(200, R"({"data":{"Library":{"collection":{"items":{"records":[],"responseMetadata":{}}}}}})");
+    }
     if (req.url.find("/library/api/public/items") != std::string::npos) {
       return Json(200, R"({"records":[],"responseMetadata":{}})");
     }
@@ -152,7 +177,7 @@ int main(int argc, char** argv) {
       ++catalog_fetches;
       if (req.url.find(kGame1) != std::string::npos) {
         return Json(200,
-                    R"({"11111111111111111111111111111111":{"id":"11111111111111111111111111111111","namespace":"ns1","title":"Delores","keyImages":[{"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/offer/ns1/tall.jpg"},{"type":"DieselGameBox","url":"https://cdn1.epicgames.com/offer/ns1/wide.jpg"}],"categories":[{"path":"games"}],"customAttributes":{"FolderName":{"value":"Delores"},"AdditionalCommandLine":{"value":"-epicextra"}}}})");
+                    R"({"11111111111111111111111111111111":{"id":"11111111111111111111111111111111","namespace":"ns1","title":"Delores","description":" delores ","keyImages":[{"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/offer/ns1/tall.jpg"},{"type":"DieselGameBox","url":"https://cdn1.epicgames.com/offer/ns1/wide.jpg"}],"categories":[{"path":"games"}],"customAttributes":{"FolderName":{"value":"Delores"},"AdditionalCommandLine":{"value":"-epicextra"}}}})");
       }
       return Json(200,
                   R"({"33333333333333333333333333333333":{"id":"33333333333333333333333333333333","namespace":"ns1","title":"Delores DLC","mainGameItem":{"id":"11111111111111111111111111111111"},"categories":[{"path":"addons"}]}})");
@@ -160,7 +185,7 @@ int main(int argc, char** argv) {
     if (req.url.find("/catalog/api/shared/namespace/ns2/bulk/items") != std::string::npos) {
       ++catalog_fetches;
       return Json(200,
-                  R"({"22222222222222222222222222222222":{"id":"22222222222222222222222222222222","namespace":"ns2","title":"Maneater","categories":[{"path":"games"}],"customAttributes":{"OwnershipToken":{"value":"true"}}}})");
+                  R"({"22222222222222222222222222222222":{"id":"22222222222222222222222222222222","namespace":"ns2","title":"Maneater","description":"Eat, explore and evolve.","categories":[{"path":"games"}],"customAttributes":{"OwnershipToken":{"value":"true"}}}})");
     }
     if (req.url.find("/launcher/api/public/assets/v2/platform/Windows/namespace/ns1/") != std::string::npos) {
       return Json(200, std::string(R"({"elements":[{"appName":"Game1App","buildVersion":"1.2.3","hash":")") +
@@ -182,7 +207,9 @@ int main(int argc, char** argv) {
   Storage lib_storage(lib_root.string());
   LibraryCache lib_cache(lib_storage, "library-epic-");
   std::uint64_t now_unix = 1'700'000'000;
-  EpicLibrarySource lib(session, tx, lib_cache, user_root.string(), {}, [&] { return now_unix; });
+  CollectionsCache collections_cache(lib_storage, "collections-epic-");
+  EpicLibrarySource lib(session, tx, lib_cache, user_root.string(), {}, [&] { return now_unix; }, {},
+                        &collections_cache);
 
   // First refresh: retries once after 401 on assets, hides standalone DLC, returns 2 base games.
   CHECK(lib.Refresh(key, 1) != 0);
@@ -190,7 +217,47 @@ int main(int argc, char** argv) {
   CHECK(complete.kind == LibraryEventKind::kComplete && complete.games.size() == 2);
   CHECK(complete.games[0].id == (GameId{Store::kEpic, kGame1}) && complete.games[0].title == "Delores");
   CHECK(complete.games[1].id == (GameId{Store::kEpic, kGame2Ovt}) && complete.games[1].title == "Maneater");
+  // A catalog description that only repeats the title is no description: the page says "Description unavailable."
+  CHECK(complete.games[0].description.empty());
+  CHECK(complete.games[1].description == "Eat, explore and evolve.");
+  // The store content is asked by namespace and title: each listed game's are known after the refresh, a DLC's or a
+  // stranger's not.
+  const auto key1 = lib.StoreKeyOf(kGame1);
+  CHECK(key1 && key1->namespace_id == "ns1" && key1->title == "Delores");
+  const auto key2 = lib.StoreKeyOf(kGame2Ovt);
+  CHECK(key2 && key2->namespace_id == "ns2" && key2->title == "Maneater");
+  CHECK(!lib.StoreKeyOf("33333333333333333333333333333333"));
+  CHECK(!lib.StoreKeyOf("44444444444444444444444444444444"));
   CHECK(catalog_fetches == 3);
+
+  // The player's Epic collections come with the library, read-only: Epic's Favorites named apart from Playden's, a
+  // collection with no games left out, a member the library doesn't list kept (the rail shows only listed games).
+  CHECK(complete.collections_known && complete.collections.size() == 2);
+  CHECK(complete.collections[0].id == "EGS_STATIC_FAV_COLLECTION" && complete.collections[0].name == "Epic favorites");
+  CHECK((complete.collections[0].members == std::vector<GameId>{GameId{Store::kEpic, kGame1}}));
+  CHECK(complete.collections[1].name == "Oldies");
+  CHECK((complete.collections[1].members ==
+         std::vector<GameId>{GameId{Store::kEpic, kGame2Ovt}, GameId{Store::kEpic, "44444444444444444444444444444444"}}));
+  {
+    const auto saved = collections_cache.Load(key);
+    CHECK(saved.ok() && saved.value() == complete.collections);
+    // Another account has none of them.
+    CHECK(!collections_cache.Load(epic::AccountKey("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")).ok());
+  }
+
+  // Epic can't give the collections: the saved copy stands.
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    collections_down = true;
+  }
+  now_unix += 30;
+  CHECK(lib.Refresh(key, 1) != 0);
+  const auto kept = WaitTerminal(lib);
+  CHECK(kept.kind == LibraryEventKind::kComplete && kept.collections_known && kept.collections == complete.collections);
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    collections_down = false;
+  }
 
   // Second refresh within TTL reuses CatalogCache (0 new catalog HTTP calls!).
   now_unix += 60;
@@ -209,6 +276,11 @@ int main(int argc, char** argv) {
   CHECK(failed.kind == LibraryEventKind::kFailure && failed.cache_available);
   const auto disk_snap = lib_cache.Load(key);
   CHECK(disk_snap.ok() && disk_snap.value().games.size() == 2);
+  // Offline, the saved library comes with the saved collections.
+  CHECK(lib.LoadCached(key, 1) != 0);
+  const auto offline = WaitKind(lib, LibraryEventKind::kCached);
+  CHECK(offline.kind == LibraryEventKind::kCached && offline.collections_known);
+  CHECK(offline.collections == complete.collections);
 
   // Details: Game1 computes unique-chunk download (1024) vs file install (8192) and strips leading '/';
   // Game2Ovt reports ownership-token "not supported yet"!
@@ -230,6 +302,11 @@ int main(int argc, char** argv) {
   CHECK(d2.reason.find("not supported") != std::string::npos || d2.reason.find("aren't supported") != std::string::npos);
 
   details.Shutdown();
+
+  // Sign-out clears the saved collections with the saved library.
+  CHECK(lib.Clear(key, 1) != 0);
+  CHECK(WaitTerminal(lib).kind == LibraryEventKind::kCleared);
+  CHECK(!collections_cache.Load(key).ok());
   lib.Shutdown();
   std::filesystem::remove_all(root);
   std::puts("epic_library: ok");

@@ -110,7 +110,7 @@ std::string rail_key(std::string_view scope)
 
 // The scope prefix of each store's collections, and the store it names.
 constexpr std::pair<std::string_view, Store> kStoreCollectionPrefixes[] = {
-    {"steam-collection:", Store::kSteam}, {"gog-tag:", Store::kGog}};
+    {"steam-collection:", Store::kSteam}, {"gog-tag:", Store::kGog}, {"epic-collection:", Store::kEpic}};
 
 std::string_view store_name(Store store)
 {

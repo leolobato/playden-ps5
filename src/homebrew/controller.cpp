@@ -3105,7 +3105,11 @@ void Controller::TickInstalls() {
 void Controller::TickStoreDetails() {
   if (!store_details_) return;
   // The store is public: a game's description is asked for when its details open.
-  const auto& detail = model_.state().navigation.detail_id;
+  const auto& navigation = model_.state().navigation;
+  // Off the page (the detail ID stays set behind it): the next open of any page asks again. The service still asks an
+  // answered game only once, and asks again for one whose store couldn't tell yet.
+  const std::optional<GameId> detail = navigation.route == Route::Details ? navigation.detail_id : std::nullopt;
+  if (!detail) requested_store_detail_.reset();
   if (detail && detail != requested_store_detail_) {
     requested_store_detail_ = detail;
     store_details_->Request(*detail);

@@ -112,11 +112,12 @@ bool RailScope(const std::string& value) {
   return value == "installed" || value == "steam" || value == "gog" || value == "epic" || value == "imported";
 }
 
-// A store's own collection (#536): "steam-collection:<id>" or "gog-tag:<id>" (ValidLibraryCollectionId). The
-// collections come from the stores after loading, so any such ID is kept; the Library falls back to the store when
-// its store no longer has it. A collection ID never has ':', so the two can't collide.
+// A store's own collection (#536): "steam-collection:<id>", "gog-tag:<id>" or "epic-collection:<id>"
+// (ValidLibraryCollectionId). The collections come from the stores after loading, so any such ID is kept; the Library
+// falls back to the store when its store no longer has it. A collection ID never has ':', so they can't collide.
 bool StoreCollectionScope(const std::string& value) {
-  for (const std::string_view prefix : {std::string_view("steam-collection:"), std::string_view("gog-tag:")})
+  for (const std::string_view prefix :
+       {std::string_view("steam-collection:"), std::string_view("gog-tag:"), std::string_view("epic-collection:")})
     if (value.compare(0, prefix.size(), prefix) == 0) return ValidLibraryCollectionId(value.substr(prefix.size()));
   return false;
 }

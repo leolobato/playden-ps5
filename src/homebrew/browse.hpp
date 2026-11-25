@@ -43,7 +43,7 @@ enum class RailEntryKind {
     kStoreFolder,      // "store-steam", "store-gog": a store with collections, which Cross opens and closes. In the
                        // store section, or alone where the section would be when one store has every game (2A)
     kStoreAll,         // "steam", "gog": the first row in an open store, all its games
-    kStoreCollection,  // "steam-collection:<id>", "gog-tag:<id>": one of an open store's collections
+    kStoreCollection,  // "steam-collection:<id>", "gog-tag:<id>", "epic-collection:<id>": an open store's collection
     kNewCollection,    // "new-collection"
 };
 struct RailEntry {
@@ -58,7 +58,7 @@ struct RailEntry {
 [[nodiscard]] std::vector<RailEntry> library_rail_entries(const State& state);
 // The keys of library_rail_entries. `selected_index` counts in this list; dividers are not in it.
 [[nodiscard]] std::vector<std::string> library_rail_scopes(const State& state);
-// The scope of a store collection: "steam-collection:<id>" or "gog-tag:<id>".
+// The scope of a store collection: "steam-collection:<id>", "gog-tag:<id>" or "epic-collection:<id>".
 [[nodiscard]] std::string store_collection_scope(const StoreCollection& collection);
 // Whether `scope` has a store collection's form (whatever the ID), and its store's rail name ("steam", "gog").
 [[nodiscard]] bool is_store_collection_scope(std::string_view scope);

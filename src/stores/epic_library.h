@@ -10,6 +10,7 @@
 #include "epic/http.h"
 #include "epic/session.h"
 #include "library/cache.h"
+#include "library/collections_cache.h"
 #include "library/service.h"
 #include "stores/library_source.h"
 
@@ -36,7 +37,7 @@ class EpicLibrarySource final : public LibrarySource {
 
   EpicLibrarySource(epic::Session& session, epic::Transport transport, LibraryCache& epic_cache, std::string user_root,
                     LogSink log = {}, std::function<std::uint64_t()> unix_seconds = {},
-                    InstalledBindingsLookup installed_bindings = {});
+                    InstalledBindingsLookup installed_bindings = {}, CollectionsRepository* collections = nullptr);
   ~EpicLibrarySource() override;
   EpicLibrarySource(const EpicLibrarySource&) = delete;
   EpicLibrarySource& operator=(const EpicLibrarySource&) = delete;
@@ -48,6 +49,15 @@ class EpicLibrarySource final : public LibrarySource {
   void Invalidate(std::uint64_t generation) override;
   void Shutdown() override;
   std::vector<LibraryEvent> Pump(std::size_t max_events) override;
+
+  // The Epic namespace and title of a game this run's refreshes listed (any thread): the store's GraphQL content is
+  // asked by namespace and matched by item or title. Nothing for a game no refresh has listed yet (a saved library
+  // holds no namespaces).
+  struct StoreKey {
+    std::string namespace_id;
+    std::string title;
+  };
+  std::optional<StoreKey> StoreKeyOf(const std::string& catalog_item_id) const;
 
   static constexpr std::size_t kBatchSize = 50;
   static constexpr std::size_t kMaxItemsWithoutAnswer = 3;
@@ -78,6 +88,10 @@ class EpicLibrarySource final : public LibrarySource {
   void DropEventsLocked();
   std::uint64_t Now() const;
   void Log(const std::string& line) const;
+  // The player's Epic collections (read-only, #536's rail): the copy saved by an earlier refresh, and a fresh read
+  // with the account's token (nothing when Epic can't give them: the saved copy stands).
+  std::optional<std::vector<LibraryCollection>> SavedCollections(std::uint64_t account) const;
+  std::optional<std::vector<LibraryCollection>> FetchCollections(const Job& job);
 
   epic::Session& session_;
   epic::Transport transport_;
@@ -86,6 +100,10 @@ class EpicLibrarySource final : public LibrarySource {
   LogSink log_;
   std::function<std::uint64_t()> unix_seconds_;
   InstalledBindingsLookup installed_bindings_;
+  CollectionsRepository* collections_ = nullptr;
+
+  mutable std::mutex store_keys_mutex_;
+  std::map<std::string, StoreKey> store_keys_;  // catalog item ID -> namespace and title
 
   mutable std::mutex mutex_;
   std::condition_variable wake_;

@@ -10949,7 +10949,8 @@ void Simulation::rebuild_view() {
                 legends.push_back("Cross Create");
             if (entry != entries.end() && (entry->kind == RailEntryKind::kStoreAll || entry->kind == RailEntryKind::kStoreCollection ||
                                            (entry->kind == RailEntryKind::kStoreFolder && entry->open)))
-                legends.push_back(std::string("Left Close ") + (entry->store == "gog" ? "GOG" : "Steam"));
+                legends.push_back(std::string("Left Close ") +
+                                  (entry->store == "gog" ? "GOG" : entry->store == "epic" ? "Epic" : "Steam"));
             legends.insert(legends.end(), {"Triangle Filters", "Touchpad Search"});
             if (!state_.library.query.empty()) legends.push_back("Circle Clear search");
             view_.legends = std::move(legends);
@@ -18642,7 +18643,16 @@ void Simulation::forget_epic_games() {
     };
     const auto before = state_.games.size();
     std::erase_if(state_.games, [&](const Game& game) { return game.id.store == Store::kEpic && !kept(game.id); });
-    if (state_.games.size() == before) return;
+    // The signed-out account's collections go with its library: known to be none until the next account's come, so a
+    // chosen one falls back now and another account never sees them.
+    std::erase_if(state_.store_collections, [](const StoreCollection& value) { return value.store == Store::kEpic; });
+    state_.store_collections_known.insert(Store::kEpic);
+    if (reconcile_store_collection_scope(state_)) save_profile();
+    if (state_.games.size() == before) {
+        if (state_.navigation.route == Route::Library && state_.navigation.modals.empty())
+            reconcile_library_selection(state_);
+        return;
+    }
     if (std::none_of(state_.games.begin(), state_.games.end(),
                      [this](const Game& game) { return game.id == state_.navigation.selected_game_id; }))
         state_.navigation.selected_game_id = {};

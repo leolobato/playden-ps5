@@ -57,12 +57,18 @@ ClientConfig ClientConfig::Default() {
   config.library_host = kLibraryHost;
   config.catalog_host = kCatalogHost;
   config.ecommerce_host = kEcommerceHost;
+  config.store_host = kStoreHost;
   config.remote_config_url = kRemoteConfigUrl;
   return config;
 }
 
 std::string ClientConfig::UserAgent() const {
   return "UELauncher/" + (egl_version.empty() ? std::string(kDefaultEglVersion) : egl_version) +
+         " Windows/10.0.19041.1.256.64bit";
+}
+
+std::string ClientConfig::StoreUserAgent() const {
+  return "EpicGamesLauncher/" + (egl_version.empty() ? std::string(kDefaultEglVersion) : egl_version) +
          " Windows/10.0.19041.1.256.64bit";
 }
 

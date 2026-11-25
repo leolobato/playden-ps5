@@ -6,6 +6,8 @@
 #include <condition_variable>
 #include <deque>
 #include <functional>
+#include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -40,16 +42,28 @@ std::optional<StoreDetails> ParseStoreDetails(std::uint32_t app, std::string_vie
 
 // Fetches store details for games the player opens, one at a time on its own worker.
 // Each game is asked once per run; a failed answer is not retried until Forget.
+// Steam games go to the Steam store; another store's games go to the resolver set for that store (SetResolver), and
+// are not asked for while it has none. A resolver's `ask_again` lets the next Request of that game through.
 class StoreDetailsService {
  public:
   // Returns the response body of a GET, or nothing (network failure, non-200 status).
   using Fetch = std::function<std::optional<std::string>(const std::string& url, const std::atomic<bool>& cancel)>;
+
+  // Another store's details for one of its games, on the service's worker: nothing when it has none, and
+  // `ask_again` when it can't tell yet (the game's store key isn't known yet, or the store wasn't reached), so a later
+  // Request asks again.
+  struct Resolved {
+    std::optional<StoreDetails> details;
+    bool ask_again = false;
+  };
+  using Resolve = std::function<Resolved(GameId id, const std::atomic<bool>& cancel)>;
 
   explicit StoreDetailsService(Fetch fetch);
   ~StoreDetailsService();
   StoreDetailsService(const StoreDetailsService&) = delete;
   StoreDetailsService& operator=(const StoreDetailsService&) = delete;
 
+  void SetResolver(Store store, Resolve resolve);
   void Request(GameId id);
   std::vector<StoreDetails> Pump();
   void Shutdown();
@@ -61,6 +75,7 @@ class StoreDetailsService {
 
   Fetch fetch_;
   std::mutex mutex_;
+  std::map<Store, std::shared_ptr<const Resolve>> resolvers_;
   std::condition_variable wake_;
   std::deque<GameId> pending_;
   std::set<GameId> requested_;

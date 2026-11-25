@@ -1744,7 +1744,9 @@ class Render::Impl
         if (const StoreCollection *chosen = find_store_collection(state, state.library.scope))
         {
             library_heading_.style.theme = theme_;
-            library_heading_.title = chosen->name + (chosen->store == Store::kGog ? " · GOG tag" : " · Steam collection");
+            library_heading_.title = chosen->name + (chosen->store == Store::kGog    ? " · GOG tag"
+                                                     : chosen->store == Store::kEpic ? " · Epic collection"
+                                                                                     : " · Steam collection");
             library_heading_.set_count(static_cast<int>(games.size()));
             library_heading_.set_bounds({444.0F, 146.0F, 1380.0F, 44.0F});
             library_heading_.update(1.0F / 60.0F);
@@ -1853,7 +1855,7 @@ class Render::Impl
             {
                 entry.folder = true, entry.open = rail.open;
                 if (lone_folder)
-                    entry.title = rail.store == "gog" ? "GOG tags" : "Steam collections",
+                    entry.title = rail.store == "gog" ? "GOG tags" : rail.store == "epic" ? "Epic collections" : "Steam collections",
                     entry.value = std::to_string(store_collections_of(state, store_of(rail.store)).size());
                 else
                     entry.title = store_title(rail.store), entry.value = store_count(store_of(rail.store));

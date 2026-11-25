@@ -964,6 +964,7 @@ int main(int argc, char** argv) {
             if (epic_services) epic_services->SetStaySignedIn(stay);
         });
         store_details = std::make_unique<playden::steam::StoreDetailsService>(playden::homebrew::StoreFetch(PLAYDEN_HOMEBREW_CA_BUNDLE));
+        if (epic) store_details->SetResolver(playden::Store::kEpic, epic->StoreDetailsResolver());
         services->SetStoreDetails(store_details.get());
         // Community recipes: the latest release of the recipes repository, kept under the data folder.
         // The Mac host has no runtime: the cache keeps the saved choices (and the current release).
@@ -1167,6 +1168,8 @@ int main(int argc, char** argv) {
     // Finish setup's game starts from Home next: it gets what Play would hand it first.
     if (const auto game = simulation.FinishSetupGame(); game && services) services->HandOverForHome(*game);
     if (services) services->Shutdown();
+    // Its Epic resolver reads the Epic library source, which `stores` owns and destroys first.
+    if (store_details) store_details->Shutdown();
     if (web) web->Shutdown();
     if (community) community->Shutdown();  // before its HTTP client goes
     if (sharing) sharing->Shutdown();

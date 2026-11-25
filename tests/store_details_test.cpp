@@ -10,6 +10,8 @@
 #include "steam_id.h"
 
 using namespace playden::steam;
+using playden::GameId;
+using playden::Store;
 
 #define CHECK(x) do { if (!(x)) { std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #x); std::exit(1); } } while (0)
 
@@ -126,8 +128,42 @@ int main() {
     for (auto& item : service.Pump()) results.push_back(std::move(item));
     std::this_thread::sleep_for(std::chrono::milliseconds(2));
   }
-  service.Shutdown();
   CHECK(results.size() == 1 && results[0].id == SteamId(220) && fetches == 2);
+
+  // Another store's games: ignored while no resolver answers for that store, then asked through it, once each.
+  const GameId epic{Store::kEpic, "2ba194d11eb24831b69c9de7a9706945"};
+  const GameId gog{Store::kGog, "1207658924"};
+  service.Request(epic);  // no Epic resolver yet: not asked, not remembered
+  std::atomic<int> resolved{0};
+  std::atomic<bool> known{false};
+  service.SetResolver(Store::kEpic, [&](GameId id, const std::atomic<bool>&) -> StoreDetailsService::Resolved {
+    ++resolved;
+    if (!known) return {std::nullopt, true};  // can't tell yet: the next Request asks again
+    StoreDetails details;
+    details.id = GameId::Steam(1);  // the service answers for the game asked, whatever the resolver says
+    details.description = "Come home to Possum Springs.";
+    details.genres = {"Adventure"};
+    details.controller_support = id == epic ? "full" : "";
+    return {details, false};
+  });
+  service.Request(epic);
+  const auto first_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (resolved < 1 && std::chrono::steady_clock::now() < first_deadline)
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK(resolved == 1 && service.Pump().empty());
+  known = true;
+  service.Request(gog);  // GOG has no resolver: never asked
+  results.clear();
+  const auto epic_deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (results.empty() && std::chrono::steady_clock::now() < epic_deadline) {
+    service.Request(epic);  // let through again once the "not yet" is handled, then asked once per run
+    for (auto& item : service.Pump()) results.push_back(std::move(item));
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  service.Request(epic);
+  service.Shutdown();
+  CHECK(results.size() == 1 && results[0].id == epic && results[0].controller_support == "full");
+  CHECK(results[0].description == "Come home to Possum Springs." && resolved == 2 && fetches == 2);
   std::puts("store details tests passed");
   return 0;
 }

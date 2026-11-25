@@ -1,0 +1,175 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "elements": [
+     {
+      "id": "f0b60db562384b70bfe441f1965736d9",
+      "title": "Thimbleweed Park",
+      "description": "A haunted hotel, an abandoned circus, a burnt-out pillow factory, a dead body pixelating under the bridge, toilets that run on vacuum tubes... you’ve never visited a place like this before.",
+      "offerType": "BASE_GAME",
+      "items": [
+       {
+        "id": "225d21a7e8374b00b0fd093930cef001"
+       }
+      ],
+      "tags": [
+       {
+        "id": "1298"
+       },
+       {
+        "id": "1370"
+       },
+       {
+        "id": "9547"
+       },
+       {
+        "id": "9548"
+       },
+       {
+        "id": "1117"
+       },
+       {
+        "id": "9549"
+       },
+       {
+        "id": "21150"
+       },
+       {
+        "id": "1263"
+       },
+       {
+        "id": "10719"
+       }
+      ]
+     },
+     {
+      "id": "fabaacbc88864d4ea40ab569ad4e480e",
+      "title": "Delores: A Thimbleweed Park mini-adventure",
+      "description": "Delores is back home and working as a photographer for the Nickel News. Thimbleweed Park hasn’t changed at all in the year she’s been away… or has it? Sample Ron Gilbert’s new adventure game engine in this free prototype.",
+      "offerType": "BASE_GAME",
+      "items": [
+       {
+        "id": "c8e0e6a355a244dfba4ba3f0a24f0607"
+       }
+      ],
+      "tags": [
+       {
+        "id": "1298"
+       },
+       {
+        "id": "1370"
+       },
+       {
+        "id": "9547"
+       },
+       {
+        "id": "1117"
+       },
+       {
+        "id": "9549"
+       },
+       {
+        "id": "1263"
+       },
+       {
+        "id": "10719"
+       }
+      ]
+     },
+     {
+      "id": "73109c16661541788dd7ef0971563a73",
+      "title": "TulipDevAudience",
+      "description": "TulipDevAudience",
+      "offerType": "OTHERS",
+      "items": [
+       {
+        "id": "97111475af31449b83aaeb2aa0692804"
+       }
+      ],
+      "tags": []
+     }
+    ]
+   },
+   "tags": {
+    "elements": [
+     {
+      "id": "9547",
+      "name": "Windows",
+      "groupName": "platform"
+     },
+     {
+      "id": "1370",
+      "name": "Single Player",
+      "groupName": "feature"
+     },
+     {
+      "id": "9549",
+      "name": "Controller Support",
+      "groupName": "feature"
+     },
+     {
+      "id": "10719",
+      "name": "Mac OS",
+      "groupName": "platform"
+     },
+     {
+      "id": "1117",
+      "name": "Adventure",
+      "groupName": "genre"
+     },
+     {
+      "id": "1263",
+      "name": "Indie",
+      "groupName": "genre"
+     },
+     {
+      "id": "1298",
+      "name": "Puzzle",
+      "groupName": "genre"
+     },
+     {
+      "id": "9548",
+      "name": "OSX",
+      "groupName": null
+     },
+     {
+      "id": "21150",
+      "name": "Challenging Puzzles",
+      "groupName": "usersay"
+     },
+     {
+      "id": "19847",
+      "name": "Achievements",
+      "groupName": "epicfeature"
+     },
+     {
+      "id": "29088",
+      "name": "Online Multiplayer",
+      "groupName": "feature"
+     },
+     {
+      "id": "22776",
+      "name": "Cross Platform",
+      "groupName": "feature"
+     },
+     {
+      "id": "1216",
+      "name": "Action",
+      "groupName": "genre"
+     },
+     {
+      "id": "21894",
+      "name": "Cloud Saves",
+      "groupName": "epicfeature"
+     },
+     {
+      "id": "39071",
+      "name": "Android",
+      "groupName": "platform"
+     }
+    ]
+   }
+  }
+ }
+}

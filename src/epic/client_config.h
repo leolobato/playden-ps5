@@ -30,10 +30,13 @@ struct ClientConfig {
   std::string library_host;
   std::string catalog_host;
   std::string ecommerce_host;
+  std::string store_host;  // the store's GraphQL endpoint (store content, collections)
   std::string remote_config_url;
 
   static ClientConfig Default();
   std::string UserAgent() const;
+  // The store's GraphQL host answers the launcher's own name and sends "UELauncher/…" to a captcha page.
+  std::string StoreUserAgent() const;
   void Wipe();
 };
 
@@ -50,6 +53,7 @@ inline constexpr char kLauncherHost[] = "launcher-public-service-prod06.ol.epicg
 inline constexpr char kLibraryHost[] = "library-service.live.use1a.on.epicgames.com";
 inline constexpr char kCatalogHost[] = "catalog-public-service-prod06.ol.epicgames.com";
 inline constexpr char kEcommerceHost[] = "ecommerceintegration-public-service-ecomprod02.ol.epicgames.com";
+inline constexpr char kStoreHost[] = "launcher.store.epicgames.com";
 inline constexpr char kRemoteConfigUrl[] = "https://builds.playden.club/epic-config.json";
 
 // Public EOS Overlay app, usable with an anonymous launcher client_credentials token for live/fixture checks.

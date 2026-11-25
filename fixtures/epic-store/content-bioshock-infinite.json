@@ -1,0 +1,183 @@
+{
+ "data": {
+  "Catalog": {
+   "searchStore": {
+    "elements": [
+     {
+      "id": "1891e44daa4a4b95959f458644c600f2",
+      "title": "BioShock Infinite: Complete Edition",
+      "description": "Indebted to the wrong people, private investigator Booker DeWitt must take on an impossible task: travel to Columbia, a flying city above the clouds, and rescue a mysterious woman named Elizabeth. Includes Burial at Sea Episodes 1/2 and Clash in the Clouds.",
+      "offerType": "BASE_GAME",
+      "items": [
+       {
+        "id": "042f9360f6744a638b5633b04f71720a"
+       }
+      ],
+      "tags": [
+       {
+        "id": "1216"
+       },
+       {
+        "id": "1185"
+       },
+       {
+        "id": "1218"
+       },
+       {
+        "id": "21122"
+       },
+       {
+        "id": "1188"
+       },
+       {
+        "id": "21127"
+       },
+       {
+        "id": "9547"
+       },
+       {
+        "id": "9549"
+       },
+       {
+        "id": "21137"
+       },
+       {
+        "id": "21138"
+       },
+       {
+        "id": "21139"
+       },
+       {
+        "id": "21140"
+       },
+       {
+        "id": "21109"
+       },
+       {
+        "id": "21141"
+       },
+       {
+        "id": "1370"
+       },
+       {
+        "id": "21149"
+       },
+       {
+        "id": "21119"
+       }
+      ]
+     }
+    ]
+   },
+   "tags": {
+    "elements": [
+     {
+      "id": "9547",
+      "name": "Windows",
+      "groupName": "platform"
+     },
+     {
+      "id": "1370",
+      "name": "Single Player",
+      "groupName": "feature"
+     },
+     {
+      "id": "9549",
+      "name": "Controller Support",
+      "groupName": "feature"
+     },
+     {
+      "id": "1216",
+      "name": "Action",
+      "groupName": "genre"
+     },
+     {
+      "id": "21138",
+      "name": "Recommend this Game",
+      "groupName": "usersay"
+     },
+     {
+      "id": "21149",
+      "name": "Quickly Understand the Controls",
+      "groupName": "usersay"
+     },
+     {
+      "id": "21141",
+      "name": "Extremely Fun",
+      "groupName": "usersay"
+     },
+     {
+      "id": "21139",
+      "name": "Amazing Characters",
+      "groupName": "usersay"
+     },
+     {
+      "id": "21140",
+      "name": "Amazing Storytelling",
+      "groupName": "usersay"
+     },
+     {
+      "id": "1218",
+      "name": "Horror",
+      "groupName": "genre"
+     },
+     {
+      "id": "21119",
+      "name": "Great for Beginners",
+      "groupName": "usersay"
+     },
+     {
+      "id": "21122",
+      "name": "Diverse Characters",
+      "groupName": "usersay"
+     },
+     {
+      "id": "21109",
+      "name": "Great Boss Battles",
+      "groupName": "usersay"
+     },
+     {
+      "id": "1188",
+      "name": "RELAXING",
+      "groupName": null
+     },
+     {
+      "id": "21127",
+      "name": "Creative Community",
+      "groupName": "usersay"
+     },
+     {
+      "id": "21137",
+      "name": "Unique Visuals",
+      "groupName": "usersay"
+     },
+     {
+      "id": "1185",
+      "name": "FPS",
+      "groupName": null
+     },
+     {
+      "id": "19847",
+      "name": "Achievements",
+      "groupName": "epicfeature"
+     },
+     {
+      "id": "29088",
+      "name": "Online Multiplayer",
+      "groupName": "feature"
+     },
+     {
+      "id": "22776",
+      "name": "Cross Platform",
+      "groupName": "feature"
+     },
+     {
+      "id": "21894",
+      "name": "Cloud Saves",
+      "groupName": "epicfeature"
+     }
+    ]
+   }
+  }
+ }
+}

@@ -1544,6 +1544,7 @@ int main() {
         services.SetRecipeImports(recipe_imports);
         services.SetLocalLibrary(local_library);
         playden::steam::StoreDetailsService store_details(playden::homebrew::StoreFetch(paths.trust_store));
+        if (epic) store_details.SetResolver(playden::Store::kEpic, epic->StoreDetailsResolver());
         services.SetStoreDetails(&store_details);
         services.SetSelfUpdate(&self_update);
         // Without a runtime here the installed games' recipes are unknown: nothing is collected.
@@ -1794,6 +1795,8 @@ int main() {
             playden::app::AppendLogLine(log_root, "launch.log", "home handoff game=" + playden::ToKey(*game) +
                                                                     (services.HandOverForHome(*game) ? " done" : " not answered"));
         services.Shutdown();
+        // Its Epic resolver reads the Epic library source: stopped here, not by declaration order.
+        store_details.Shutdown();
         web.Shutdown();
         // The install service stops before the Local store goes (`stores` is destroyed before
         // `installs`): its copy runner's change callback calls into the Local store. Explicit here,

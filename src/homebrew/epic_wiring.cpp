@@ -4,6 +4,7 @@
 #include "homebrew/epic_wiring.hpp"
 
 #include "app/diagnostic_log.h"
+#include "epic/store_graphql.h"
 #include "homebrew/simulation.hpp"
 #include "stores/epic.h"
 #include "stores/epic_details.h"
@@ -36,6 +37,7 @@ EpicServices::EpicServices(EpicWiringConfig config) : config_(std::move(config))
   session_ = std::make_unique<epic::Session>(*store_, transport(), std::move(session_opts));
 
   cache_ = std::make_unique<LibraryCache>(*config_.library_storage, "library-epic-");
+  collections_ = std::make_unique<CollectionsCache>(*config_.library_storage, "collections-epic-");
 
   const std::string install_logs = config_.install_log_directory.empty() ? logs : config_.install_log_directory;
   install_runner_ = std::make_unique<stores::EpicInstallRunner>(
@@ -60,7 +62,7 @@ EpicServices::EpicServices(EpicWiringConfig config) : config_(std::move(config))
   }
   owned_library_ = std::make_unique<stores::EpicLibrarySource>(
       *session_, transport(), *cache_, config_.user_root, epic_log, std::move(library_unix_now),
-      config_.installed_bindings);
+      config_.installed_bindings, collections_.get());
   library_ = owned_library_.get();
 
   owned_details_ = std::make_unique<stores::EpicDetailsSource>(*session_, transport, config_.user_root, epic_log);
@@ -78,6 +80,44 @@ void EpicServices::Register(stores::Registry& registry, Simulation& model) {
 }
 
 installs::InstallRunner* EpicServices::install_runner() const { return install_runner_.get(); }
+
+steam::StoreDetailsService::Resolve EpicServices::StoreDetailsResolver() {
+  // On the store details worker, which the apps stop before these services go: the store page's description, genres
+  // and "Controller Support" tag (Epic has no partial level: "full", or unknown without the tag).
+  // A game the library hasn't listed yet (its page opened on the saved library, before this run's refresh) or a store
+  // not reached is asked again when its page next opens.
+  using Resolved = steam::StoreDetailsService::Resolved;
+  return [this](GameId id, const std::atomic<bool>& cancel) -> Resolved {
+    if (id.store != Store::kEpic || library_ == nullptr) return {};
+    const auto key = library_->StoreKeyOf(id.value);
+    const std::string logs = config_.log_directory;
+    if (!key) {
+      app::AppendLogLine(logs, "epic.log", "store content result=no_namespace");
+      return {std::nullopt, true};
+    }
+    auto transport = config_.transport ? config_.transport() : epic::ClientTransport(config_.ca_bundle);
+    auto client = session_->config();
+    const auto result =
+        epic::FetchStoreContent(transport, client, key->namespace_id, id.value, key->title, "en-US", "US", cancel);
+    client.Wipe();
+    const char* outcome = result.status == epic::ApiStatus::kOk         ? "ok"
+                          : result.status == epic::ApiStatus::kNotFound ? "not_found"
+                          : result.status == epic::ApiStatus::kNetwork  ? "network"
+                                                                        : "protocol";
+    app::AppendLogLine(logs, "epic.log",
+                       std::string("store content result=") + outcome +
+                           " description=" + (result.content.description.empty() ? "0" : "1") +
+                           " genres=" + std::to_string(result.content.genres.size()) +
+                           " controller=" + (result.content.controller_support ? "1" : "0"));
+    if (result.status != epic::ApiStatus::kOk) return {std::nullopt, result.status == epic::ApiStatus::kNetwork};
+    steam::StoreDetails details;
+    details.id = id;
+    details.description = result.content.description;
+    details.genres = result.content.genres;
+    details.controller_support = result.content.controller_support ? "full" : "";
+    return {std::move(details), false};
+  };
+}
 
 void EpicServices::SetStaySignedIn(bool stay) {
   account_->SetPersist(stay, [logs = config_.log_directory](const epic::SaveResult& moved) {

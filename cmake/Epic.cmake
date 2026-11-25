@@ -17,6 +17,7 @@ add_library(playden_epic STATIC
     "${CMAKE_SOURCE_DIR}/src/epic/plan_file.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/session.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/session_store.cpp"
+    "${CMAKE_SOURCE_DIR}/src/epic/store_graphql.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/epic_launch.cpp")
 target_include_directories(playden_epic PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_epic PUBLIC cxx_std_17)
@@ -84,6 +85,10 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(epic_plan_memory_test "${CMAKE_SOURCE_DIR}/tests/epic_plan_memory_test.cpp")
     target_link_libraries(epic_plan_memory_test PRIVATE playden_epic)
     add_test(NAME epic_plan_memory COMMAND epic_plan_memory_test "${CMAKE_CURRENT_BINARY_DIR}/epic_plan_memory.tmp")
+
+    add_executable(epic_store_graphql_test "${CMAKE_SOURCE_DIR}/tests/epic_store_graphql_test.cpp")
+    target_link_libraries(epic_store_graphql_test PRIVATE playden_epic)
+    add_test(NAME epic_store_graphql COMMAND epic_store_graphql_test "${CMAKE_SOURCE_DIR}/fixtures/epic-store")
 
     add_executable(epic_session_test "${CMAKE_SOURCE_DIR}/tests/epic_session_test.cpp")
     target_link_libraries(epic_session_test PRIVATE playden_epic)

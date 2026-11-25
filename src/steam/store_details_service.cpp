@@ -219,10 +219,16 @@ StoreDetailsService::StoreDetailsService(Fetch fetch) : fetch_(std::move(fetch))
 
 StoreDetailsService::~StoreDetailsService() { Shutdown(); }
 
+void StoreDetailsService::SetResolver(Store store, Resolve resolve) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (resolve) resolvers_[store] = std::make_shared<const Resolve>(std::move(resolve));
+  else resolvers_.erase(store);
+}
+
 void StoreDetailsService::Request(GameId id) {
-  if (!id.steam_app()) return;  // Steam games only
   {
     std::lock_guard<std::mutex> lock(mutex_);
+    if (!id.steam_app() && resolvers_.count(id.store) == 0) return;  // a store nothing answers for
     if (stopping_ || pending_.size() >= kMaxPending || !requested_.insert(id).second) return;
     pending_.push_back(id);
   }
@@ -249,16 +255,28 @@ void StoreDetailsService::Shutdown() {
 void StoreDetailsService::Run() {
   for (;;) {
     GameId id;
+    std::shared_ptr<const Resolve> resolve;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       wake_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
       if (stopping_) return;
       id = pending_.front();
       pending_.pop_front();
+      if (const auto found = resolvers_.find(id.store); found != resolvers_.end()) resolve = found->second;
     }
-    const auto app = *id.steam_app();
-    const auto body = fetch_ ? fetch_(StoreDetailsUrl(app), cancel_) : std::nullopt;
-    auto details = body ? ParseStoreDetails(app, *body) : std::nullopt;
+    std::optional<StoreDetails> details;
+    if (const auto app = id.steam_app()) {
+      const auto body = fetch_ ? fetch_(StoreDetailsUrl(*app), cancel_) : std::nullopt;
+      details = body ? ParseStoreDetails(*app, *body) : std::nullopt;
+    } else if (resolve) {
+      auto resolved = (*resolve)(id, cancel_);
+      details = std::move(resolved.details);
+      if (details) details->id = id;
+      if (!details && resolved.ask_again) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        requested_.erase(id);
+      }
+    }
     if (!details) continue;
     std::lock_guard<std::mutex> lock(mutex_);
     results_.push_back(std::move(*details));
