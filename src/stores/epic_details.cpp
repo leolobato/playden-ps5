@@ -3,6 +3,7 @@
 
 #include "epic/api.h"
 #include "epic/manifest.h"
+#include "epic/path_rules.h"
 
 #include <algorithm>
 #include <string_view>
@@ -358,10 +359,11 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     return out;
   }
 
+  const auto sizes = epic::MeasureManifestSelection(manifest);
   out.available = true;
   out.windows_installable = true;
-  out.download_bytes = manifest.TotalDownloadBytes();
-  out.install_bytes = manifest.TotalInstallBytes();
+  out.download_bytes = sizes.download_bytes;
+  out.install_bytes = sizes.install_bytes;
   out.install_dir = catalog->folder_name;
   LaunchOption launch;
   launch.executable = std::move(launch_exe);

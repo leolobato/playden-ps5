@@ -28,6 +28,10 @@ int main() {
   Check(!(GameId{Store::kSteam, "0440"}).valid(), "a Steam value with a leading zero is invalid");
 
   constexpr const char* kEpicCatalog = "0f8fad5bd9cb469fa16570867728950e";
+  Check(UnnamedGameTitle(GameId::Steam(220)) == "Steam app 220", "an unnamed Steam game is its app ID");
+  Check(UnnamedGameTitle(GameId::Epic(kEpicCatalog)) == "Epic game" && UnnamedGameTitle(GameId::Gog(1207658924)) == "GOG game" &&
+            UnnamedGameTitle(GameId::Local(kUuid)) == "Imported game",
+        "an unnamed game of another store is named by its store, never as a Steam app");
   const auto epic = GameId::Epic(kEpicCatalog);
   Check(epic.valid() && epic.store == Store::kEpic && epic.value == kEpicCatalog, "Epic value is 32 lower-case hex");
   Check(!epic.steam_app() && !epic.gog_product(), "an Epic game has no Steam app or GOG product");

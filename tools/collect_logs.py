@@ -64,15 +64,17 @@ QUAD = re.compile(r"(?<![\w.])([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1
 #   code=authorization_pending) stay.
 SIGNED_VALUE_CHARS = r"[A-Za-z0-9._~%+/=-]"
 CREDENTIAL = re.compile(
-    r'("(?i:access_token|refresh_token)"[ \t\r\n]*:[ \t\r\n]*")[^"]+(?=")'
-    r"|(?<![A-Za-z0-9_])((?i:access_token|refresh_token)=)[^ \t\r\n\f\v&\"',;#<>]+"
+    r'("(?i:access_token|refresh_token|exchange_code)"[ \t\r\n]*:[ \t\r\n]*")[^"]+(?=")'
+    r"|(?<![A-Za-z0-9_])((?i:access_token|refresh_token|exchange_code|auth_password|epicuserid)=)[^ \t\r\n\f\v&\"',;#<>\\]+"
+    r'|(?<![A-Za-z0-9_])((?i:epicusername)=)(?!<redacted>)(?:"(?:\\.|[^"\r\n])*"?|\\"(?:[^\\\r\n]|\\(?![\r\n"]))*(?:\\")?|[^ \t\r\n\f\v&"\',;#<>\\]+)'
+    r"|(?<![A-Za-z0-9_])((?i:eg1~))(?!<redacted>)" + SIGNED_VALUE_CHARS + r"{8,}"
     r"|(?<![A-Za-z0-9_])((?i:code|token|wssecret)=)(?![a-z_-]*(?!" + SIGNED_VALUE_CHARS + r"))" + SIGNED_VALUE_CHARS + r"{16,}",
     re.ASCII)
 REDACTED = "Steam account name, SteamIDs, family group ID, PS5 user ID and home network addresses"
 FIRMWARE = re.compile(r"console_firmware=(\S+)")
 # An export older versions wrote into the logs folder (recipe-<app id>.json, recipe-gog-<id>.json,
-# recipe-local-<uuid>.json), or its temporary file: the player's recipe, never part of a report.
-RECIPE = re.compile(r"^recipe-([1-9][0-9]{0,9}|gog-[1-9][0-9]{0,19}|local-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json(\.tmp)?$")
+# recipe-epic-<id>.json, recipe-local-<uuid>.json), or its temporary file: the player's recipe, never part of a report.
+RECIPE = re.compile(r"^recipe-([1-9][0-9]{0,9}|gog-[1-9][0-9]{0,19}|epic-[0-9a-f]{32}|local-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.json(\.tmp)?$")
 SKIP_SUFFIXES = (".ppm",)
 
 

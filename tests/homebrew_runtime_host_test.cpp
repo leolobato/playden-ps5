@@ -11321,6 +11321,159 @@ void GogScriptSetsIniAtEachStart() {
   host.Shutdown();
 }
 
+// An Epic game's start config (C:\playden\epic-launch.txt, which epic-launch.exe reads on a Home start) and its program's
+// Windows Version follow the publication that names the program: a refused publication leaves both as they were, so
+// Home never starts a program the install record doesn't name; a committed one has the new ones.
+void EpicLaunchConfigFollowsThePublication() {
+  using playden::GameId;
+  const auto epic = GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+  Fixture fixture;
+  GamesMove move;
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(playden::runtime::kKitLauncherMode);
+  unsigned uuids = 0;
+  auto config = MoveConfig(fixture, kit, &uuids, move);
+  GameSettingsRecord saved;
+  saved.revision = 1;
+  saved.overrides = {{"resolution", "1280x720"}, {"windows_version", "win7"}};
+  std::mutex saved_mutex;
+  config.settings_record = [&](const GameId&) -> std::optional<GameSettingsRecord> {
+    std::lock_guard<std::mutex> lock(saved_mutex);
+    return saved;
+  };
+  // Armed: once the next settings update is requested, its PS5 title folder gets a mode Playden never gives one, so
+  // the publication's capture refuses it.
+  std::atomic<bool> refuse_next{false};
+  std::vector<fs::path> title_folders;
+  const auto wired_log = config.log;
+  config.log = [&, wired_log](const std::string& line) {
+    wired_log(line);
+    if (refuse_next && line.rfind("settings update request", 0) == 0 && line.find(" state=0 ") != std::string::npos) {
+      refuse_next = false;
+      for (const auto& entry : fs::directory_iterator(fixture.root / "data/homebrew"))
+        if (entry.path().filename().string().rfind("FAKE78", 0) == 0) CHECK(chmod(entry.path().c_str(), 0775) == 0);
+    }
+  };
+  const std::string console_root = "/data/playden-games/epic-0f8fad5bd9cb469fa16570867728950e";
+  const auto root = fixture.root / fs::path(console_root).relative_path();
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(root / "Game.exe", pe, 0644);
+  Write(root / "Tools/Editor.exe", pe, 0644);
+  playden::installs::EpicRecord record;
+  record.build_version = "1.0";
+  record.manifest_sha1 = std::string(40, 'a');
+  record.namespace_id = "tulip";
+  record.catalog_item_id = "0f8fad5bd9cb469fa16570867728950e";
+  record.app_name = "Delores";
+  Write(root / playden::installs::kInstallRecordName,
+        playden::installs::FormatEpicInstallRecord(epic, 4096, 2, "english", record,
+                                                   {{"Game.exe", "", "", "Delores"}, {"Tools/Editor.exe", "", "", "Editor"}}),
+        0644);
+  CHECK(chmod(root.c_str(), 0777) == 0);
+
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  const auto number = *host.RuntimeNumberFor(epic);
+  RuntimePrepareRequest request{number, console_root, "internal", "Delores (Epic)"};
+  request.game = epic;
+  request.launches = {{"", "Delores", "Game.exe", "", ""}, {"", "Editor", "Tools/Editor.exe", "", ""}};
+  host.Prepare(request);
+  const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (ready.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", ready.refusals.at(number).c_str());
+  CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+  const auto prefix = fixture.root / "data/playden/games" / ready.installs[0].install_id / "library/prefixes/game";
+  const auto launch_config = prefix / "drive_c/playden/epic-launch.txt";
+  const auto staged = prefix / "drive_c/playden/epic-launch.txt.next";
+  const auto program = [&] {
+    const auto text = Read(launch_config);
+    const std::string key = "\nexecutable_rel=";
+    const auto at = text.find(key);
+    if (at == std::string::npos) return std::string();
+    const auto from = at + key.size();
+    return text.substr(from, text.find('\n', from) - from);
+  };
+  CHECK(program() == "Game.exe" && !fs::exists(staged));
+  CHECK(Read(prefix / "user.reg").find("[Software\\\\Wine\\\\AppDefaults\\\\Game.exe]") != std::string::npos);
+
+  const auto apply = [&] {
+    const auto before = host.Snapshot().maintenance_handled;
+    host.Maintain(number, RuntimeMaintenance::kApplySettings);
+    return WaitFor(host, [before](const RuntimeSnapshot& s) { return s.maintenance_handled > before; }, 60);
+  };
+  // The player picks the editor; its publication is refused: Home still starts the game as the record names it.
+  {
+    std::lock_guard<std::mutex> lock(saved_mutex);
+    saved.revision = 2;
+    saved.overrides["launch_option"] = "launch-2";
+  }
+  refuse_next = true;
+  auto result = apply();
+  // The update keeps its journal (recovery_pending): the record still names the game until it is finished.
+  CHECK(!result.maintenance.at(number).ok && result.installs[0].recovery_pending);
+  CHECK(result.installs[0].launch_entry_id == "launch-1");
+  CHECK(program() == "Game.exe" && !fs::exists(staged));
+  CHECK(Read(prefix / "user.reg").find("[Software\\\\Wine\\\\AppDefaults\\\\Editor.exe]") == std::string::npos);
+  CHECK(move.Logged("epic launch app=" + std::to_string(number) + " staged=dropped"));
+
+  // With the folder as Playden made it, preparing again finishes the interrupted publication: it commits, and both
+  // follow it.
+  for (const auto& entry : fs::directory_iterator(fixture.root / "data/homebrew"))
+    if (entry.path().filename().string().rfind("FAKE78", 0) == 0) CHECK(chmod(entry.path().c_str(), 0755) == 0);
+  host.Prepare(request);
+  const auto resumed = WaitFor(host, [number](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(number) || (!s.installs.empty() && !s.installs[0].recovery_pending &&
+                                                              s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (resumed.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", resumed.refusals.at(number).c_str());
+  CHECK(!resumed.refusals.count(number) && resumed.installs[0].launch_entry_id == "launch-2");
+  CHECK(program() == "Tools\\Editor.exe" || program() == "Tools/Editor.exe");
+  CHECK(!fs::exists(staged));
+  CHECK(Read(prefix / "user.reg").find("[Software\\\\Wine\\\\AppDefaults\\\\Editor.exe]") != std::string::npos);
+
+  // Back to the game, published at once: what was staged for the publication takes effect when it commits.
+  {
+    std::lock_guard<std::mutex> lock(saved_mutex);
+    saved.revision = 3;
+    saved.overrides["launch_option"] = "launch-1";
+    saved.overrides["windows_version"] = "win81";
+  }
+  result = apply();
+  if (!result.maintenance.at(number).ok) std::fprintf(stderr, "Apply: %s\n", result.maintenance.at(number).message.c_str());
+  CHECK(result.maintenance.at(number).ok && result.installs[0].launch_entry_id == "launch-1");
+  CHECK(program() == "Game.exe" && !fs::exists(staged));
+  CHECK(move.Logged("epic launch app=" + std::to_string(number) + " staged=1"));
+  CHECK(move.Logged("epic launch app=" + std::to_string(number) + " committed=1"));
+  const auto hive = Read(prefix / "user.reg");
+  const auto key = hive.find("[Software\\\\Wine\\\\AppDefaults\\\\Game.exe]");
+  CHECK(key != std::string::npos && hive.find("\"Version\"=\"win81\"", key) != std::string::npos);
+
+  // Playden stopped after the publication committed and before its staged config went in place: the record names the
+  // game, the live config still the editor. The next preparation puts the game's in place and leaves nothing staged.
+  {
+    const auto committed = Read(launch_config);
+    auto old_text = committed;
+    const auto at = old_text.find("\nexecutable_rel=Game.exe\n");
+    CHECK(at != std::string::npos);
+    old_text.replace(at, 25, "\nexecutable_rel=Tools/Editor.exe\n");
+    Write(launch_config, old_text, 0600);
+    Write(staged, committed, 0600);
+    CHECK(program() == "Tools/Editor.exe");
+  }
+  host.Prepare(request);
+  // Nothing else changed, so the preparation ends as "already prepared"; the config is put right on the way.
+  const auto repaired = WaitFor(host, [&](const RuntimeSnapshot& s) {
+    return !s.preparing_app && s.refusals.count(number) && program() == "Game.exe";
+  }, 60);
+  CHECK(repaired.installs[0].launch_entry_id == "launch-1");
+  CHECK(program() == "Game.exe" && !fs::exists(staged));
+  host.Shutdown();
+}
+
 // Pause all in Queue (#880) holds a GOG game too: a finished GOG install asked to prepare while paused waits in the
 // queue without running a GOG step (its goggame-<id>.script's setIni) or writing a record, and Resume all prepares it
 // to Ready from its install record's programs.
@@ -13820,6 +13973,7 @@ int main(int argc, char** argv) {
   MoveAfterUsbSwap();
   ImportedGameGetsFolderArt();
   GogScriptSetsIniAtEachStart();
+  EpicLaunchConfigFollowsThePublication();
   PausedQueueHoldsGogPreparation();
   GogScriptSetsRegistryAtEachStart();
   GogRedistInstallsAtPlay();

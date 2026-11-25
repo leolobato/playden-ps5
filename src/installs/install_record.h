@@ -41,6 +41,39 @@ struct GogRecord {
 
 // At most this many products and excluded DLC in a GOG record; a longer list makes the "gog" object unreadable.
 inline constexpr std::size_t kMaxGogRecordProducts = 1024;
+inline constexpr std::size_t kMaxEpicRecordDlc = 1024;
+inline constexpr std::size_t kMaxEpicRecordTags = 256;
+
+// What an Epic install holds: the installed buildVersion and base manifest SHA-1, the asset/catalog identity needed by
+// epic-launch.exe and update/DLC checks, offline/ownership-token flags, any manifest prerequisite installer, and the
+// installed/excluded DLC catalogItemIds.
+struct EpicRecord {
+  std::string build_version;
+  std::string manifest_sha1;
+  std::string namespace_id;
+  std::string catalog_item_id;
+  std::string app_name;
+  std::string deployment_id;
+  std::string installed_account_id;
+  bool can_run_offline = true;
+  bool ownership_token = false;
+  std::string prereq_name;
+  std::string prereq_path;
+  std::string prereq_args;
+  std::vector<std::string> selected_dlc;
+  std::vector<std::string> excluded_dlc;
+  std::vector<std::string> install_tags;
+  bool operator==(const EpicRecord& other) const {
+    return build_version == other.build_version && manifest_sha1 == other.manifest_sha1 &&
+           namespace_id == other.namespace_id && catalog_item_id == other.catalog_item_id &&
+           app_name == other.app_name && deployment_id == other.deployment_id &&
+           installed_account_id == other.installed_account_id && can_run_offline == other.can_run_offline &&
+           ownership_token == other.ownership_token && prereq_name == other.prereq_name &&
+           prereq_path == other.prereq_path && prereq_args == other.prereq_args &&
+           selected_dlc == other.selected_dlc && excluded_dlc == other.excluded_dlc &&
+           install_tags == other.install_tags;
+  }
+};
 
 // A program the install's own files name (GOG's play tasks), kept so Play works signed out and offline. The paths
 // are relative to the game folder with `/`; an empty working directory is the game folder itself.
@@ -72,12 +105,14 @@ struct InstalledRecord {
   std::vector<std::uint32_t> excluded_dlc;
   // A GOG install's build and products; nothing for every other store.
   std::optional<GogRecord> gog;
-  // The programs the install's files name (GOG); empty for Steam, whose launch options come from appinfo.
+  // An Epic install's build, asset identity, prerequisite and DLC choices; nothing for every other store.
+  std::optional<EpicRecord> epic;
+  // The programs the install's files name (GOG, Epic); empty for Steam, whose launch options come from appinfo.
   std::vector<RecordedLaunch> launches;
   bool operator==(const InstalledRecord& other) const {
     return version == other.version && app_id == other.app_id && install_bytes == other.install_bytes &&
            branch == other.branch && language == other.language && depots == other.depots &&
-           excluded_dlc == other.excluded_dlc && gog == other.gog && launches == other.launches;
+           excluded_dlc == other.excluded_dlc && gog == other.gog && epic == other.epic && launches == other.launches;
   }
 };
 
@@ -115,6 +150,9 @@ std::optional<InstalledRecord> ParseInstallRecord(std::string_view text);
 std::string FormatGogInstallRecord(const GameId& game, std::uint64_t install_bytes, std::uint64_t files,
                                    const std::string& steam_language, const GogRecord& gog,
                                    const std::vector<RecordedLaunch>& launches);
+std::string FormatEpicInstallRecord(const GameId& game, std::uint64_t install_bytes, std::uint64_t files,
+                                    const std::string& steam_language, const EpicRecord& epic,
+                                    const std::vector<RecordedLaunch>& launches);
 // The record at `path`; nothing when it is missing, larger than kMaxInstallRecordBytes or unreadable.
 std::optional<InstalledRecord> ReadInstallRecord(const std::string& path);
 

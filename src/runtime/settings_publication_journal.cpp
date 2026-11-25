@@ -210,12 +210,17 @@ bool BaseValid(const SettingsPublicationOperation& o, std::string* reason) {
     return Reject(reason, "Frozen profile cannot form a Wine launch.");
   // A USB game published naming no mount: its profile and dxvk.conf name the same form as its descriptor.
   const std::string published_root = launch.schema_version == 3 ? platform::WithoutUsbMountNumber(r.install_path) : r.install_path;
-  std::string expected_exe = published_root + "/" + NormalRelative(r.launch_path);
+  const std::string expected_game_exe = published_root + "/" + NormalRelative(r.launch_path);
   std::string expected_working = published_root;
   if (!r.launch_working_directory.empty()) expected_working += "/" + NormalRelative(r.launch_working_directory);
   else if (r.launch_in_install_root) {}
-  else if (expected_exe.find_last_of('/') != std::string::npos) expected_working = expected_exe.substr(0, expected_exe.find_last_of('/'));
-  if (!CanonicalPath(executable) || !CanonicalPath(working) || executable != expected_exe || working != expected_working ||
+  else if (expected_game_exe.find_last_of('/') != std::string::npos)
+    expected_working = expected_game_exe.substr(0, expected_game_exe.find_last_of('/'));
+  const bool epic_install = r.install_id.rfind("epic-", 0) == 0;
+  const std::string expected_epic_exe = published_root + "/.playden-epic/epic-launch.exe";
+  const bool exe_matches =
+      (executable == expected_game_exe) || (epic_install && std::string_view(executable) == expected_epic_exe);
+  if (!CanonicalPath(executable) || !CanonicalPath(working) || !exe_matches || working != expected_working ||
       o.catalog_bytes != p.profile_id + ".profile\n")
     return Reject(reason, "Frozen launch paths or one-entry catalog disagree.");
   PwTitlePublicationMetadata m{};

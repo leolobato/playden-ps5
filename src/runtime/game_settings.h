@@ -627,6 +627,9 @@ struct ProfileTarget {
   // Arguments a publisher's pack adds after the game's own (its default title's program_args, for a game the player
   // turned the publisher on for: -upc_session_id for Ubisoft Connect). Empty: none.
   std::string publisher_arguments;
+  // Relative path of Playden's staged Epic launcher inside install_root (".playden-epic/epic-launch.exe") when an Epic
+  // game's primary launch option starts through the [launcher] exec chain; empty for other stores and user-picked exes.
+  std::string epic_launcher_executable;
 };
 
 // The full prospero profile: [application], [display], [input] and [debug].
@@ -824,9 +827,10 @@ std::string SerializeGameSettingsRecord(const GameSettingsRecord& record);
 bool ClearShaderCache(const LaunchEntry& launch, const std::string& install_root, std::string* reason);
 
 // The registry values the effective settings ask for: Windows version for the launch
-// executable (AppDefaults) and text scale (Wine's LogPixels). Empty when the kit cannot
-// edit the bottle.
-std::vector<RegistryValue> RenderRegistryValues(const EffectiveSettings& settings);
+// executable (AppDefaults, bound to `target.epic_launcher_executable` when Epic's launcher
+// chain owns `profile.app.executable`) and text scale (Wine's LogPixels). Empty when the
+// kit cannot edit the bottle.
+std::vector<RegistryValue> RenderRegistryValues(const EffectiveSettings& settings, const ProfileTarget& target = {});
 
 // vkd3d-proton's own variables (VKD3D_DEBUG, VKD3D_CONFIG, ...), which neither profile section takes. Environment
 // variables accepts them and they reach the game through the bottle's HKEY_CURRENT_USER\Environment, which Wine adds

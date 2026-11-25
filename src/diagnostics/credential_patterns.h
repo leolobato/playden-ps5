@@ -35,10 +35,10 @@ inline bool SignedValueChar(char c) {
          c == '~' || c == '%' || c == '+' || c == '/' || c == '=' || c == '-';
 }
 
-// The end of a key=value token value: blanks and the characters that end a query or a field.
+// The end of a key=value token value: blanks, query/field delimiters and Wine's escaped quote (`\"`).
 inline bool TokenValueEnd(char c) {
   return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '\f' || c == '\v' || c == '&' || c == '"' ||
-         c == '\'' || c == ',' || c == ';' || c == '#' || c == '<' || c == '>';
+         c == '\'' || c == ',' || c == ';' || c == '#' || c == '<' || c == '>' || c == '\\';
 }
 
 inline constexpr std::string_view kRedacted = "<redacted>";
@@ -50,13 +50,18 @@ inline constexpr std::string_view kRedacted = "<redacted>";
 //   [A-Za-z0-9._~%+/=-] that is not only lowercase letters, '_' and '-'. That covers a GOG sign-in code in a URL,
 //   fastly's signed path (token=nva=...~dirs=...~token=...) and gcore's wsSecret, and keeps "exit code=1", "code=0"
 //   and Playden's own error codes such as code=publication-control-collision and code=authorization_pending.
-// - access_token= and refresh_token= (any case, any length), and the JSON "access_token":"..." and
-//   "refresh_token":"..." (with blanks around the colon).
+// - access_token=, refresh_token=, exchange_code=, auth_password= and epicuserid= (any case, any length), and the JSON
+//   "access_token":"...", "refresh_token":"..." and "exchange_code":"..." (with blanks around the colon).
+// - epicusername= (any case, after a non-word character): an unquoted token, a "..." quoted string, or Wine's \"...\"
+//   escaped-quote string in trace lines.
+// - standalone Epic JWT tokens starting with eg1~ (after a non-word character).
 // Running it twice gives what running it once does.
 inline std::string RedactCredentialPatterns(std::string_view text) {
   namespace cp = credential_patterns;
   static constexpr std::string_view kSignedKeys[] = {"code=", "token=", "wssecret="};
-  static constexpr std::string_view kTokenKeys[] = {"access_token", "refresh_token"};
+  static constexpr std::string_view kJsonTokenKeys[] = {"access_token", "refresh_token", "exchange_code"};
+  static constexpr std::string_view kParamTokenKeys[] = {"access_token", "refresh_token", "exchange_code",
+                                                         "auth_password", "epicuserid"};
   std::string out;
   out.reserve(text.size());
   std::size_t i = 0;
@@ -65,7 +70,7 @@ inline std::string RedactCredentialPatterns(std::string_view text) {
     bool done = false;
     // "access_token" : "value"
     if (text[i] == '"') {
-      for (const auto key : kTokenKeys) {
+      for (const auto key : kJsonTokenKeys) {
         if (!cp::KeyAt(text, i + 1, key) || i + 1 + key.size() >= text.size() || text[i + 1 + key.size()] != '"')
           continue;
         auto at = i + key.size() + 2;
@@ -84,8 +89,8 @@ inline std::string RedactCredentialPatterns(std::string_view text) {
         break;
       }
     } else if (boundary) {
-      // access_token=value
-      for (const auto key : kTokenKeys) {
+      // access_token=value, -AUTH_PASSWORD=value, -epicuserid=value
+      for (const auto key : kParamTokenKeys) {
         const auto value = i + key.size() + 1;
         if (!cp::KeyAt(text, i, key) || value > text.size() || text[value - 1] != '=') continue;
         auto end = value;
@@ -96,6 +101,60 @@ inline std::string RedactCredentialPatterns(std::string_view text) {
         i = end;
         done = true;
         break;
+      }
+      // -epicusername=value / -epicusername="Probe Player" / -epicusername=\"Probe Player\"
+      if (!done && cp::KeyAt(text, i, "epicusername=")) {
+        const auto value = i + 13;
+        if (text.substr(value, cp::kRedacted.size()) == cp::kRedacted) {
+          out.append(text.substr(i, 13 + cp::kRedacted.size()));
+          i = value + cp::kRedacted.size();
+          done = true;
+        } else if (value < text.size() && text[value] == '"') {
+          auto end = value + 1;
+          while (end < text.size() && text[end] != '"' && text[end] != '\r' && text[end] != '\n') {
+            if (text[end] == '\\' && end + 1 < text.size()) end += 2;
+            else ++end;
+          }
+          if (end < text.size() && text[end] == '"') ++end;
+          out.append(text.substr(i, 13));
+          out += cp::kRedacted;
+          i = end;
+          done = true;
+        } else if (value + 1 < text.size() && text[value] == '\\' && text[value + 1] == '"') {
+          auto end = value + 2;
+          while (end < text.size() && text[end] != '\r' && text[end] != '\n') {
+            if (text[end] == '\\' && end + 1 < text.size() && text[end + 1] == '"') {
+              end += 2;
+              break;
+            }
+            if (text[end] == '"') break;
+            ++end;
+          }
+          out.append(text.substr(i, 13));
+          out += cp::kRedacted;
+          i = end;
+          done = true;
+        } else {
+          auto end = value;
+          while (end < text.size() && !cp::TokenValueEnd(text[end])) ++end;
+          if (end > value) {
+            out.append(text.substr(i, 13));
+            out += cp::kRedacted;
+            i = end;
+            done = true;
+          }
+        }
+      }
+      // Standalone Epic eg1~ JWT token.
+      if (!done && cp::KeyAt(text, i, "eg1~") && text.substr(i + 4, cp::kRedacted.size()) != cp::kRedacted) {
+        auto end = i + 4;
+        while (end < text.size() && cp::SignedValueChar(text[end])) ++end;
+        if (end - (i + 4) >= 8) {
+          out.append(text.substr(i, 4));
+          out += cp::kRedacted;
+          i = end;
+          done = true;
+        }
       }
       // code=, token=, wsSecret=: a long signed value.
       for (std::size_t k = 0; !done && k < sizeof(kSignedKeys) / sizeof(kSignedKeys[0]); ++k) {

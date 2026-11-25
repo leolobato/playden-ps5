@@ -1067,10 +1067,12 @@ class RuntimeHost {
   // known (CatchUpSteamworks).
   // run_through_launcher: a program run once in launcher mode starts now, before the record names it.
   std::string ApplyPreparationSteps(Composition& composition, const runtime::RuntimeInstall& record,
-                                    bool steam_account_known = true, bool run_through_launcher = false);
+                                    bool steam_account_known = true, bool run_through_launcher = false,
+                                    const std::string& setup_program = {});
   // The recipe, settings, folders and programs the steps act on; false when the recipe is missing or the settings are
-  // invalid (publication reports those).
-  bool FillGameFiles(Composition& composition, GameFiles& files, bool run_through_launcher);
+  // invalid (publication reports those). setup_program: the program run once now, if any.
+  bool FillGameFiles(Composition& composition, GameFiles& files, bool run_through_launcher,
+                     const std::string& setup_program = {});
   // The Steam step, now with the account, for the games whose emulator waited for it (steam_step_waiting_).
   void CatchUpSteamworks(Composition& composition);
   // Generic steps.
@@ -1164,6 +1166,26 @@ class RuntimeHost {
   // A GOG game's redistributables (its .playden-gog/redist.list), at InstallScriptsStep's end; the outcomes go to log.
   void GogRedistStep(const GameFiles& files, const std::string& install_dir, const runtime::RedistProgress& progress,
                      const std::function<void(const runtime::RedistInstallResult&)>& log);
+  // An Epic game's manifest prerequisite installer (prereq_path in .playden-install.json), at InstallScriptsStep's end.
+  void EpicRedistStep(const GameFiles& files, const std::string& install_dir, const runtime::RedistProgress& progress,
+                      const std::function<void(const runtime::RedistInstallResult&)>& log);
+  // Stages epic-launch.exe and writes C:\playden\epic-launch.txt for an Epic game's primary launch option.
+  // What EpicLaunchStep staged for a publication (epic_launch_deferred_): the bottle whose epic-launch.txt.next it
+  // wrote and the game program's Windows Version value. CommitPendingEpicLaunch applies both once the publication
+  // commits (or turns out not to be needed); DropPendingEpicLaunch throws them away when it is refused.
+  struct PendingEpicLaunch {
+    std::uint32_t runtime_number = 0;
+    std::string prefix;
+    std::optional<runtime::RegistryValue> windows_version;
+  };
+  void CommitPendingEpicLaunch();
+  void DropPendingEpicLaunch();
+  bool epic_launch_deferred_ = false;  // worker thread only
+  std::optional<PendingEpicLaunch> pending_epic_launch_;
+  std::string EpicLaunchStep(const GameFiles& files, const runtime::KitCapabilities& kit,
+                             const std::string& setup_program);
+  void EpicLauncherTarget(const runtime::RuntimeInstall& record, const std::string& setup_program,
+                          runtime::ProfileTarget* target) const;
   // The Steam app ID the game's emulator uses.
   SteamworksAppView SteamworksAppFor(const GameFiles& files) const;
   // Whether the install's title runs the installed kit's runtime: its owner markers name this kit

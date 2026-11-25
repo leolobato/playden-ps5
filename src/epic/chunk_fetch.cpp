@@ -1,0 +1,201 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "epic/chunk_fetch.h"
+
+#include <algorithm>
+#include <chrono>
+#include <thread>
+
+namespace playden::epic {
+namespace {
+
+char LowerAscii(char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; }
+
+bool ContainsCaseInsensitive(std::string_view hay, std::string_view needle) {
+  if (needle.empty() || hay.size() < needle.size()) return false;
+  for (std::size_t i = 0; i + needle.size() <= hay.size(); ++i) {
+    bool ok = true;
+    for (std::size_t k = 0; k < needle.size(); ++k) {
+      if (LowerAscii(hay[i + k]) != needle[k]) {
+        ok = false;
+        break;
+      }
+    }
+    if (ok) return true;
+  }
+  return false;
+}
+
+std::string JoinCdnUrl(std::string_view base, std::string_view rel) {
+  std::string_view query;
+  if (const auto q = base.find('?'); q != std::string_view::npos) {
+    query = base.substr(q);
+    base = base.substr(0, q);
+  }
+  while (!base.empty() && base.back() == '/') base.remove_suffix(1);
+  while (!rel.empty() && rel.front() == '/') rel.remove_prefix(1);
+  std::string out;
+  out.reserve(base.size() + 1 + rel.size() + query.size());
+  out.append(base);
+  out.push_back('/');
+  out.append(rel);
+  out.append(query);
+  return out;
+}
+
+}  // namespace
+
+const char* ChunkFetchKindName(ChunkFetchResult::Kind kind) {
+  switch (kind) {
+    case ChunkFetchResult::Kind::kOk: return "ok";
+    case ChunkFetchResult::Kind::kCorrupt: return "corrupt";
+    case ChunkFetchResult::Kind::kMissingKey: return "missing_key";
+    case ChunkFetchResult::Kind::kExpired: return "expired";
+    case ChunkFetchResult::Kind::kMissing: return "missing";
+    case ChunkFetchResult::Kind::kNetwork: return "network";
+    case ChunkFetchResult::Kind::kCanceled: return "canceled";
+  }
+  return "network";
+}
+
+const char* EndpointLabelForUrl(std::string_view base_url) {
+  const auto scheme = base_url.find("://");
+  std::string_view host = scheme == std::string_view::npos ? base_url : base_url.substr(scheme + 3);
+  const auto slash = host.find('/');
+  if (slash != std::string_view::npos) host = host.substr(0, slash);
+
+  if (ContainsCaseInsensitive(host, "fastly")) return "fastly";
+  if (ContainsCaseInsensitive(host, "akamai")) return "akamai";
+  if (ContainsCaseInsensitive(host, "cloudflare")) return "cloudflare";
+  if (ContainsCaseInsensitive(host, "epicgames.com")) return "epic";
+  return "other";
+}
+
+void DefaultChunkPause(std::uint32_t ms, const std::atomic<bool>& cancel) {
+  constexpr std::uint32_t kStepMs = 50;
+  std::uint32_t elapsed = 0;
+  while (elapsed < ms && !cancel.load()) {
+    const std::uint32_t wait = (ms - elapsed < kStepMs) ? (ms - elapsed) : kStepMs;
+    std::this_thread::sleep_for(std::chrono::milliseconds(wait));
+    elapsed += wait;
+  }
+}
+
+ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std::string>& base_urls,
+                                     const ChunkFetchSpec& spec, const std::map<std::string, std::string>& secrets,
+                                     const ChunkPause& pause, const std::atomic<bool>& cancel) {
+  ChunkFetchResult out;
+  if (cancel.load()) {
+    out.kind = ChunkFetchResult::Kind::kCanceled;
+    return out;
+  }
+  if (spec.rel_path.empty() || spec.compressed_size == 0 || spec.compressed_size > kMaxCompressedChunkBytes ||
+      spec.window_size == 0) {
+    out.kind = ChunkFetchResult::Kind::kCorrupt;
+    return out;
+  }
+  if (!spec.secret_guid_hex.empty() && secrets.find(spec.secret_guid_hex) == secrets.end()) {
+    out.kind = ChunkFetchResult::Kind::kMissingKey;
+    return out;
+  }
+  if (base_urls.empty()) {
+    out.kind = ChunkFetchResult::Kind::kNetwork;
+    return out;
+  }
+
+  const auto wait_fn = pause ? pause : ChunkPause(DefaultChunkPause);
+  bool saw_auth_expired = false;
+  bool saw_network = false;
+  int missing_answers = 0;  // 404 or 410
+
+  // Every CDN gets at least one turn: a chunk one of them lacks can still be on another.
+  const int attempts = std::max(kChunkAttempts, static_cast<int>(base_urls.size()));
+  for (int attempt = 0; attempt < attempts; ++attempt) {
+    if (cancel.load()) {
+      out.kind = ChunkFetchResult::Kind::kCanceled;
+      return out;
+    }
+    if (attempt > 0) {
+      wait_fn(kChunkRetryPauseMs * static_cast<std::uint32_t>(attempt), cancel);
+      if (cancel.load()) {
+        out.kind = ChunkFetchResult::Kind::kCanceled;
+        return out;
+      }
+    }
+
+    const std::string& base = base_urls[static_cast<std::size_t>(attempt) % base_urls.size()];
+    out.endpoint_label = EndpointLabelForUrl(base);
+    ++out.attempts;
+
+    steam::HttpRequest req;
+    req.method = steam::HttpMethod::kGet;
+    req.url = JoinCdnUrl(base, spec.rel_path);
+    req.connect_timeout_ms = kChunkConnectTimeoutMs;
+    req.timeout_ms = kChunkStallTimeoutMs;
+    req.depot_manifest = true;  // allows > 8 MiB responses up to max_response_bytes
+    req.max_response_bytes = static_cast<std::size_t>(spec.compressed_size);
+
+    auto resp = transport(req, cancel);
+    if (cancel.load() || resp.error == steam::HttpError::kCanceled) {
+      out.kind = ChunkFetchResult::Kind::kCanceled;
+      return out;
+    }
+    if (!resp.ok()) {
+      if (resp.error == steam::HttpError::kTimeout) ++out.stalls;
+      else if (resp.error == steam::HttpError::kResponseTooLarge) {
+        ++out.corrupt_attempts;
+        continue;
+      }
+      saw_network = true;
+      continue;
+    }
+
+    out.http_status = resp.status_code;
+    if (resp.status_code == 401 || resp.status_code == 403) {
+      saw_auth_expired = true;
+      continue;
+    }
+    if (resp.status_code == 404 || resp.status_code == 410) {
+      ++missing_answers;
+      continue;
+    }
+    if (resp.status_code != 200) {
+      saw_network = true;
+      continue;
+    }
+    if (resp.body.size() != spec.compressed_size) {
+      ++out.corrupt_attempts;
+      continue;
+    }
+
+    DecodedChunk decoded;
+    const auto status =
+        DecodeChunk(resp.body.data(), resp.body.size(), secrets, &spec.expected_sha1, &decoded, nullptr);
+    if (status == ChunkStatus::kMissingKey) {
+      out.kind = ChunkFetchResult::Kind::kMissingKey;
+      return out;
+    }
+    if (status != ChunkStatus::kOk || decoded.guid != spec.guid || decoded.data.empty() ||
+        decoded.data.size() > spec.window_size) {
+      ++out.corrupt_attempts;
+      continue;
+    }
+
+    out.kind = ChunkFetchResult::Kind::kOk;
+    out.plain = std::move(decoded.data);
+    return out;
+  }
+
+  if (missing_answers == out.attempts) {
+    // Every CDN asked says it isn't there: retrying later won't change that.
+    out.kind = ChunkFetchResult::Kind::kMissing;
+  } else if (saw_auth_expired && out.corrupt_attempts == 0) {
+    out.kind = ChunkFetchResult::Kind::kExpired;
+  } else if (out.corrupt_attempts > 0 && !saw_network) {
+    out.kind = ChunkFetchResult::Kind::kCorrupt;
+  } else {
+    out.kind = ChunkFetchResult::Kind::kNetwork;
+  }
+  return out;
+}
+
+}  // namespace playden::epic

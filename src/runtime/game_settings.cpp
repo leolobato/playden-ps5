@@ -1977,6 +1977,14 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   if (!root) return fail("install folder cannot be mapped for Wine");
   const auto executable = steam::RelativeGamePath(settings.launch->executable);
   if (!executable) return fail("launch executable is not a game path");
+  const bool epic_launcher_section = !target.epic_launcher_executable.empty();
+  std::optional<std::string> epic_executable;
+  if (epic_launcher_section) {
+    if (!settings.values.at("start_through_launcher").available)
+      return fail("This version of the runtime kit can't start Epic games from Home. Update to the new runtime kit.");
+    epic_executable = steam::RelativeGamePath(target.epic_launcher_executable);
+    if (!epic_executable) return fail("Epic launcher executable is not a game path");
+  }
   const auto folder = LaunchWorkingFolder(*settings.launch);
   if (!folder) return fail("launch working folder is not a game path");
   const auto& working = *folder;
@@ -1992,11 +2000,12 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
                      ". Edit settings in Playden.\n[application]\n";
   text += "id = " + target.id + "\n";
   text += "name = " + name + "\n";
-  text += "executable = " + *root + "\\" + Backslashes(*executable) + "\n";
+  text += "executable = " + *root + "\\" + Backslashes(epic_launcher_section ? *epic_executable : *executable) + "\n";
   text += "working_directory = " + (working.empty() ? *root : *root + "\\" + Backslashes(working)) + "\n";
-  // The pack's arguments go last, after the player's extra arguments, within the same limits.
-  std::string arguments = settings.arguments;
-  if (!target.publisher_arguments.empty()) {
+  // The pack's arguments go last, after the player's extra arguments, within the same limits. An Epic game started
+  // through Playden's launcher gets its arguments from the launcher, not the profile.
+  std::string arguments = epic_launcher_section ? std::string() : settings.arguments;
+  if (!epic_launcher_section && !target.publisher_arguments.empty()) {
     arguments = CollapseSpaces(arguments + " " + target.publisher_arguments);
     if (HasControl(arguments) || arguments.size() > kProsperoMaxLongArgumentBytes ||
         !SplitProsperoArguments(arguments, nullptr) ||
@@ -2008,7 +2017,10 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
     text += "dll_overrides = " + overrides + "\n";
   text += "prefix = " + recipe.prefix + "\n";
   text += "runtime = " + recipe.runtime + "\n";
-  text += "architecture = " + (settings.architecture.empty() ? recipe.architecture : settings.architecture) + "\n";
+  text += "architecture = " +
+          (epic_launcher_section ? std::string("pe64")
+                                 : (settings.architecture.empty() ? recipe.architecture : settings.architecture)) +
+          "\n";
   text += "graphics = " + settings.graphics + "\n";
 
   text += "\n[display]\n";
@@ -2107,14 +2119,18 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   };
   // Starting through a launcher: the launcher's preset written out, since a title reads one preset file, and the
   // names the title's notification shows.
-  const bool launcher_section = StartsThroughLauncher(settings);
+  const auto& touchpad_hold = OptionalValue(settings, "touchpad_hold");
+  const bool user_launcher_section = StartsThroughLauncher(settings);
+  const bool touchpad_section = !user_launcher_section && touchpad_hold.available && touchpad_hold.value == "mouse";
+  const bool launcher_section = user_launcher_section || (epic_launcher_section && !touchpad_section);
   if (launcher_section) {
     const auto label = [](const char* id, const std::string& choice) {
       for (const auto& option : FindSetting(id)->choices)
         if (option.value == choice) return option.label;
       return std::string();
     };
-    const auto& launcher_preset = value("launcher_controller_preset");
+    const auto& launcher_preset =
+        settings.values.at("launcher_controller_preset").available ? value("launcher_controller_preset") : std::string("mouse");
     const auto& rows = ControllerPresetInputs().at(launcher_preset);
     text += "\n[launcher]\nlabel = " + label("launcher_controller_preset", launcher_preset) + "\n";
     text += "game_label = " + game_controls_label() + "\n";
@@ -2124,17 +2140,14 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
     for (const auto& button : ProsperoButtons())
       if (buttons.count(button)) text += button + " = " + buttons.at(button) + "\n";
   }
-  // Touchpad hold: the same section without a launcher. The game starts on [input]; holding the touchpad swaps to the
-  // menu preset written out here, and back. Start through a launcher has its own switch, so it wins.
-  const auto& touchpad_hold = OptionalValue(settings, "touchpad_hold");
-  const bool touchpad_section = !launcher_section && touchpad_hold.available && touchpad_hold.value == "mouse";
-  // A layout to swap to (Switch to a template…), on a runtime kit that reads a [launcher] map: its lines instead of
-  // Mouse's, named by its template ("Menu controls" without one).
+  // Touchpad hold: the same section without a launcher (or with exec-chain enabled when Epic's cold-start launcher
+  // runs first). The game starts on [input]; holding the touchpad swaps to the menu preset written out here, and back.
   const auto& held_row = OptionalValue(settings, "touchpad_hold_layout");
   ControllerLayout held_layout;
   std::string held_mode;
   const bool held_map = touchpad_section && held_row.available && !held_row.value.empty() &&
                         ParseControllerLayout(held_row.value, &held_layout, nullptr) && !held_layout.empty();
+  const char* chain_line = epic_launcher_section ? "" : "chain = off\n";
   if (held_map) {
     // Named by the template it was copied from (its stored mode), played in the mode the game can take.
     const auto stored = OptionalValue(settings, "touchpad_hold_controller").available ? value("touchpad_hold_controller")
@@ -2148,12 +2161,12 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
     else
       for (const auto& item : ControllerLayoutTemplates())
         if (item.text == canonical && item.mode == stored) held_label = item.name;
-    text += "\n[launcher]\nchain = off\nlabel = " + held_label + "\n";
+    text += std::string("\n[launcher]\n") + chain_line + "label = " + held_label + "\n";
     text += "game_label = " + game_controls_label() + "\n";
     text += "map = 1\nmode = " + mode + "\n";
     for (const auto& line : ControllerLayoutLines(held_layout)) text += line + "\n";
   } else if (touchpad_section) {
-    text += "\n[launcher]\nchain = off\nlabel = Mouse\n";
+    text += std::string("\n[launcher]\n") + chain_line + "label = Mouse\n";
     text += "game_label = " + game_controls_label() + "\n";
     text += "mode = keyboard\nmouse = left_stick\nmouse_speed = 900\n";
     for (const auto& button : ProsperoButtons()) {
@@ -2369,7 +2382,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   // also takes a profile up to 16384 bytes with short arguments.
   features.long_arguments = settings.long_profile || arguments.size() > kProsperoMaxArgumentBytes;
   features.launcher_section = launcher_section || touchpad_section;
-  features.launcher_chain_off = touchpad_section;
+  features.launcher_chain_off = touchpad_section && !epic_launcher_section;
   features.helper_section = helper_section || launcher_helper;
   features.steam_section = steam_section;
   if (!CheckProsperoProfile(text, &why, features)) return fail("generated profile is invalid: " + why);
@@ -4532,17 +4545,27 @@ std::vector<RegistryValue> RenderBottleEnvironment(const EffectiveSettings& sett
   return values;
 }
 
-std::vector<RegistryValue> RenderRegistryValues(const EffectiveSettings& settings) {
+std::vector<RegistryValue> RenderRegistryValues(const EffectiveSettings& settings, const ProfileTarget& target) {
   std::vector<RegistryValue> values;
   const auto& version = settings.values.at("windows_version");
   if (version.available && settings.launch) {
-    auto executable = settings.launch->executable;
-    std::replace(executable.begin(), executable.end(), '\\', '/');
-    const auto slash = executable.rfind('/');
-    const auto exe = slash == std::string::npos ? executable : executable.substr(slash + 1);
-    // Windows 10 is Wine's default here, so it removes the per-game value.
-    values.push_back({"Software\\Wine\\AppDefaults\\" + exe, "Version",
-                      version.value == "win10" ? std::string() : "\"" + version.value + "\""});
+    if (!target.epic_launcher_executable.empty()) {
+      auto launcher = target.epic_launcher_executable;
+      std::replace(launcher.begin(), launcher.end(), '\\', '/');
+      const auto slash = launcher.rfind('/');
+      const auto exe = slash == std::string::npos ? launcher : launcher.substr(slash + 1);
+      // Publication binds registry[0] to profile.app.executable (epic-launch.exe), which stays on Wine's default
+      // Windows 10 for WinHttp TLS; EpicLaunchStep writes the chained game executable's AppDefaults key separately.
+      values.push_back({"Software\\Wine\\AppDefaults\\" + exe, "Version", {}});
+    } else {
+      auto executable = settings.launch->executable;
+      std::replace(executable.begin(), executable.end(), '\\', '/');
+      const auto slash = executable.rfind('/');
+      const auto exe = slash == std::string::npos ? executable : executable.substr(slash + 1);
+      // Windows 10 is Wine's default here, so it removes the per-game value.
+      values.push_back({"Software\\Wine\\AppDefaults\\" + exe, "Version",
+                        version.value == "win10" ? std::string() : "\"" + version.value + "\""});
+    }
   }
   const auto& scale = settings.values.at("text_scale");
   if (scale.available) {
@@ -5447,7 +5470,7 @@ bool BuildSettingsLaunchPlan(const SettingsLaunchInput& input, SettingsLaunchPla
     out.input_presets.emplace_back(file, std::move(bytes));
   }
   out.dxvk_config = RenderDxvkConfig(settings);
-  out.registry = RenderRegistryValues(settings);
+  out.registry = RenderRegistryValues(settings, input.target);
   *plan = std::move(out);
   return true;
 }

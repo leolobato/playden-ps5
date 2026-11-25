@@ -150,6 +150,14 @@ class CollectLogsTests(unittest.TestCase):
              '?access_token=<redacted>&refresh_token=<redacted> next'),
             ('ACCESS_TOKEN=x;',
              'ACCESS_TOKEN=<redacted>;'),
+            ('PW_WINE64 chain=1 exe=Z:\\game.exe args=-AUTH_LOGIN=unused -AUTH_PASSWORD=0a1b2c3d4e5f60718293a4b5c6d7e8f9 -AUTH_TYPE=exchangecode -epicusername="Leo Player" -epicuserid=0f8fad5bd9cb469fa16570867728950e -epiclocale=en',
+             'PW_WINE64 chain=1 exe=Z:\\game.exe args=-AUTH_LOGIN=unused -AUTH_PASSWORD=<redacted> -AUTH_TYPE=exchangecode -epicusername=<redacted> -epicuserid=<redacted> -epiclocale=en'),
+            ('cmdline L"\\"Z:\\\\game.exe\\" -AUTH_PASSWORD=0a1b2c3d4e5f60718293a4b5c6d7e8f9 -epicusername=\\"Leo Player\\" -epicuserid=0f8fad5bd9cb469fa16570867728950e\\"',
+             'cmdline L"\\"Z:\\\\game.exe\\" -AUTH_PASSWORD=<redacted> -epicusername=<redacted> -epicuserid=<redacted>\\"'),
+            ('grant_type=exchange_code&exchange_code=SyntheticExchangeCode0123456789&token_type=eg1',
+             'grant_type=exchange_code&exchange_code=<redacted>&token_type=eg1'),
+            ('header eg1~eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIwZjhmYWQ1YiJ9.sig end',
+             'header eg1~<redacted> end'),
         )
         kept = (
             'exit code=1',
@@ -206,10 +214,12 @@ class CollectLogsTests(unittest.TestCase):
 
     def test_exported_recipes_stay_out_of_the_bundle(self):
         for name in ('recipe-274520.json', 'recipe-274520.json.tmp', 'recipe-gog-1207658924.json',
+                     'recipe-epic-0f8fad5bd9cb469fa16570867728950e.json',
                      'recipe-local-2bb7b7fa-e2f3-4b55-a118-7d33aaba5a8f.json'):
             self.assertTrue(collect_logs.is_recipe(name), name)
         for other in ('recipe-.json', 'recipe-abc.json', 'recipe-0.json', 'runtime.log', 'title-FAKE78001.log',
-                      'xrecipe-1.json', 'recipe-local-nope.json'):
+                      'xrecipe-1.json', 'recipe-local-nope.json', 'recipe-epic-123.json',
+                      'recipe-epic-0F8FAD5BD9CB469FA16570867728950E.json'):
             self.assertFalse(collect_logs.is_recipe(other), other)
         with tempfile.TemporaryDirectory() as directory:
             out = Path(directory) / 'bundle.zip'

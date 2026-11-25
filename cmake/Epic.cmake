@@ -7,12 +7,17 @@ add_library(playden_epic STATIC
     "${CMAKE_SOURCE_DIR}/src/epic/auth.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/catalog_cache.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/chunk.cpp"
+    "${CMAKE_SOURCE_DIR}/src/epic/chunk_fetch.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/client_config.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/hash.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/http.cpp"
+    "${CMAKE_SOURCE_DIR}/src/epic/installer.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/manifest.cpp"
+    "${CMAKE_SOURCE_DIR}/src/epic/path_rules.cpp"
+    "${CMAKE_SOURCE_DIR}/src/epic/plan_file.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/session.cpp"
-    "${CMAKE_SOURCE_DIR}/src/epic/session_store.cpp")
+    "${CMAKE_SOURCE_DIR}/src/epic/session_store.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/epic_launch.cpp")
 target_include_directories(playden_epic PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_epic PUBLIC cxx_std_17)
 target_link_libraries(playden_epic PUBLIC playden_steam_http playden_steam_protocol playden_storage
@@ -25,7 +30,8 @@ endif()
 add_library(playden_epic_store STATIC
     "${CMAKE_SOURCE_DIR}/src/stores/epic.cpp"
     "${CMAKE_SOURCE_DIR}/src/stores/epic_library.cpp"
-    "${CMAKE_SOURCE_DIR}/src/stores/epic_details.cpp")
+    "${CMAKE_SOURCE_DIR}/src/stores/epic_details.cpp"
+    "${CMAKE_SOURCE_DIR}/src/stores/epic_install.cpp")
 target_include_directories(playden_epic_store PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_epic_store PUBLIC cxx_std_17)
 target_link_libraries(playden_epic_store PUBLIC playden_epic playden_library_service playden_steam_cm playden_steam_core
@@ -75,6 +81,10 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     target_link_libraries(epic_api_test PRIVATE playden_epic)
     add_test(NAME epic_api COMMAND epic_api_test)
 
+    add_executable(epic_plan_memory_test "${CMAKE_SOURCE_DIR}/tests/epic_plan_memory_test.cpp")
+    target_link_libraries(epic_plan_memory_test PRIVATE playden_epic)
+    add_test(NAME epic_plan_memory COMMAND epic_plan_memory_test "${CMAKE_CURRENT_BINARY_DIR}/epic_plan_memory.tmp")
+
     add_executable(epic_session_test "${CMAKE_SOURCE_DIR}/tests/epic_session_test.cpp")
     target_link_libraries(epic_session_test PRIVATE playden_epic)
     add_test(NAME epic_session COMMAND epic_session_test "${CMAKE_CURRENT_BINARY_DIR}/epic_session.tmp")
@@ -105,4 +115,65 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(epic_library_test "${CMAKE_SOURCE_DIR}/tests/epic_library_test.cpp")
     target_link_libraries(epic_library_test PRIVATE playden_epic_store)
     add_test(NAME epic_library COMMAND epic_library_test "${CMAKE_CURRENT_BINARY_DIR}/epic_library.tmp")
+
+    add_executable(epic_path_rules_test "${CMAKE_SOURCE_DIR}/tests/epic_path_rules_test.cpp")
+    target_link_libraries(epic_path_rules_test PRIVATE playden_epic)
+    add_test(NAME epic_path_rules COMMAND epic_path_rules_test)
+
+    add_executable(epic_launch_test
+        "${CMAKE_SOURCE_DIR}/tests/epic_launch_test.cpp"
+        "${CMAKE_SOURCE_DIR}/tools/epic-launch/core/elc.c")
+    target_include_directories(epic_launch_test PRIVATE "${CMAKE_SOURCE_DIR}/tools/epic-launch/core")
+    target_link_libraries(epic_launch_test PRIVATE playden_epic playden_steam_cm_codec)
+    add_test(NAME epic_launch COMMAND epic_launch_test
+        "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
+        "${CMAKE_CURRENT_BINARY_DIR}/epic_launch.tmp")
+
+    add_executable(epic_launch_native_policy_test
+        "${CMAKE_SOURCE_DIR}/tests/epic_launch_test.cpp"
+        "${CMAKE_SOURCE_DIR}/tools/epic-launch/core/elc.c"
+        "${CMAKE_SOURCE_DIR}/src/runtime/epic_launch.cpp"
+        "${CMAKE_SOURCE_DIR}/src/runtime/artifact_hash.cpp"
+        "${CMAKE_SOURCE_DIR}/src/epic/session_store.cpp"
+        "${CMAKE_SOURCE_DIR}/src/epic/auth.cpp"
+        "${CMAKE_SOURCE_DIR}/src/epic/client_config.cpp"
+        "${CMAKE_SOURCE_DIR}/src/epic/hash.cpp"
+        "${CMAKE_SOURCE_DIR}/src/epic/http.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/managed_directory.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/storage.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/durable_storage.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/effective_uid.cpp")
+    target_include_directories(epic_launch_native_policy_test PRIVATE
+        "${CMAKE_SOURCE_DIR}/src" "${CMAKE_SOURCE_DIR}/tools/epic-launch/core")
+    target_compile_features(epic_launch_native_policy_test PRIVATE cxx_std_17)
+    target_compile_definitions(epic_launch_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1 PLAYDEN_TEST_AT_UNAVAILABLE=1)
+    target_link_libraries(epic_launch_native_policy_test PRIVATE playden_steam_cm_codec playden_steam_http
+        playden_steam_protocol playden_miniz playden_curl_8_22 Threads::Threads)
+    add_test(NAME epic_launch_native_policy COMMAND epic_launch_native_policy_test
+        "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
+        "${CMAKE_CURRENT_BINARY_DIR}/epic_launch_native_policy.tmp")
+
+    add_executable(epic_installer_test "${CMAKE_SOURCE_DIR}/tests/epic_installer_test.cpp")
+    target_link_libraries(epic_installer_test PRIVATE playden_epic_store playden_game_move)
+    add_test(NAME epic_installer COMMAND epic_installer_test
+        "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
+        "${CMAKE_CURRENT_BINARY_DIR}/epic_installer.tmp")
+
+    get_target_property(playden_epic_sources playden_epic SOURCES)
+    add_executable(epic_installer_native_policy_test
+        "${CMAKE_SOURCE_DIR}/tests/epic_installer_test.cpp"
+        "${CMAKE_SOURCE_DIR}/src/stores/epic_install.cpp"
+        ${playden_epic_sources}
+        "${CMAKE_SOURCE_DIR}/src/installs/game_move.cpp"
+        "${CMAKE_SOURCE_DIR}/src/stores/local/copy_plan.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/managed_directory.cpp")
+    target_include_directories(epic_installer_native_policy_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_compile_features(epic_installer_native_policy_test PRIVATE cxx_std_17)
+    target_compile_definitions(epic_installer_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1)
+    target_link_libraries(epic_installer_native_policy_test PRIVATE playden_steam_cm playden_steam_core
+        playden_storage playden_library playden_steam_http playden_steam_protocol playden_runtime_artifact_hash
+        playden_miniz playden_curl_8_22 Threads::Threads)
+    add_test(NAME epic_installer_native_policy COMMAND epic_installer_native_policy_test
+        "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
+        "${CMAKE_CURRENT_BINARY_DIR}/epic_installer_native_policy.tmp")
 endif()

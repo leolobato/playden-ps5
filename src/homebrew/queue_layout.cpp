@@ -10,7 +10,7 @@ namespace {
 std::string game_title(const State& state, GameId id) {
     for (const auto& game : state.games)
         if (game.id == id && !game.title.empty()) return game.title;
-    return "Steam app " + ToKey(id);
+    return UnnamedGameTitle(id);
 }
 
 std::string need_attention(std::size_t count) {

@@ -107,6 +107,8 @@ bool CatalogItem::has_category(std::string_view path) const {
 void ManifestLocation::WipeSecrets() {
   for (auto& url : manifest_urls) platform::ZeroizeSecret(url);
   manifest_urls.clear();
+  for (auto& url : base_urls) platform::ZeroizeSecret(url);
+  base_urls.clear();
   for (auto& [k, v] : secrets) platform::ZeroizeSecret(v);
   secrets.clear();
 }
@@ -412,11 +414,8 @@ ManifestLocationResult FetchManifestLocation(Transport& transport, const ClientC
     const auto slash = clean_uri.rfind('/');
     if (slash == std::string::npos || slash <= 8) continue;
     const std::string base = clean_uri.substr(0, slash);
-    if (std::find(loc.base_urls.begin(), loc.base_urls.end(), base) == loc.base_urls.end()) {
-      loc.base_urls.push_back(base);
-    }
 
-    std::string full = clean_uri;
+    std::string query_suffix;
     if (const auto* params = m.Find("queryParams"); params && params->is_array() && !params->array().empty()) {
       bool first = true;
       for (const auto& p : params->array()) {
@@ -424,13 +423,19 @@ ManifestLocationResult FetchManifestLocation(Transport& transport, const ClientC
         const auto* name = p.Find("name");
         const auto* val = p.Find("value");
         if (!name || !name->is_string() || !val || !val->is_string() || name->text().empty()) continue;
-        full.push_back(first ? '?' : '&');
+        query_suffix.push_back(first ? '?' : '&');
         first = false;
-        AppendUrlEncoded(full, name->text());
-        full.push_back('=');
-        AppendUrlEncoded(full, val->text());
+        AppendUrlEncoded(query_suffix, name->text());
+        query_suffix.push_back('=');
+        AppendUrlEncoded(query_suffix, val->text());
       }
     }
+    std::string signed_base = base + query_suffix;
+    if (std::find(loc.base_urls.begin(), loc.base_urls.end(), signed_base) == loc.base_urls.end()) {
+      loc.base_urls.push_back(std::move(signed_base));
+    }
+    std::string full = clean_uri + query_suffix;
+    platform::ZeroizeSecret(query_suffix);
     loc.manifest_urls.push_back(std::move(full));
   }
 

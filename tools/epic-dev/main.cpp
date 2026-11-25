@@ -110,7 +110,8 @@ int VerifyOneChunk(epic::Transport& transport, const epic::ClientConfig& config,
   for (const auto& base : loc.base_urls) {
     steam::HttpRequest req;
     req.method = steam::HttpMethod::kGet;
-    req.url = base + "/" + rel;
+    const auto q = base.find('?');
+    req.url = q == std::string::npos ? (base + "/" + rel) : (base.substr(0, q) + "/" + rel + base.substr(q));
     req.timeout_ms = 30'000;
     req.connect_timeout_ms = 10'000;
     req.max_response_bytes = 16 * 1024 * 1024;

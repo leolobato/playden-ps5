@@ -14,11 +14,16 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <optional>
 #include <string>
 
+namespace playden::installs {
+class InstallRunner;
+}  // namespace playden::installs
 namespace playden::stores {
 class EpicAccount;
 class EpicDetailsSource;
+class EpicInstallRunner;
 class EpicLibrarySource;
 class Registry;
 }  // namespace playden::stores
@@ -33,8 +38,12 @@ struct EpicWiringConfig {
   bool fetch_remote_config = true;
   std::string user_root;       // absolute, no link: <user root>/epic holds session, client-config and catalog
   std::string ca_bundle;
-  std::string log_directory;   // epic.log and auth.log
+  std::string log_directory;          // epic.log and auth.log
+  std::string install_log_directory;  // install.log (empty: log_directory)
+  std::string launcher_exe_path;      // bundled runtime/epic-launch/epic-launch.exe
   Storage* library_storage = nullptr;  // library-epic-<account>.cache
+  std::function<std::string()> content_language;
+  std::function<std::optional<std::uint64_t>(const std::string&)> free_bytes;
   std::function<std::map<std::string, epic::InstalledAssetBinding>()> installed_bindings;
   // Tests: each call makes one transport (session, library, then details on its worker).
   std::function<epic::Transport()> transport;
@@ -57,6 +66,7 @@ class EpicServices {
   stores::EpicAccount* account() const { return account_; }
   stores::EpicLibrarySource* library() const { return library_; }
   stores::EpicDetailsSource* details() const { return details_; }
+  installs::InstallRunner* install_runner() const;
 
  private:
   friend std::unique_ptr<EpicServices> MakeEpicServices(EpicWiringConfig config);
@@ -66,6 +76,7 @@ class EpicServices {
   std::unique_ptr<epic::SessionStore> store_;
   std::unique_ptr<epic::Session> session_;
   std::unique_ptr<LibraryCache> cache_;
+  std::unique_ptr<stores::EpicInstallRunner> install_runner_;
   std::unique_ptr<stores::EpicAccount> owned_account_;
   std::unique_ptr<stores::EpicLibrarySource> owned_library_;
   std::unique_ptr<stores::EpicDetailsSource> owned_details_;

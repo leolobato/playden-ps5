@@ -38,6 +38,15 @@ struct Guid {
   }
 };
 
+// For unordered containers keyed by chunk GUID (no hex string per key).
+struct GuidHash {
+  std::size_t operator()(const Guid& g) const noexcept {
+    std::uint64_t h = (static_cast<std::uint64_t>(g.a) << 32) ^ g.b;
+    h ^= ((static_cast<std::uint64_t>(g.c) << 32) ^ g.d) * 0x9E3779B97F4A7C15ull;
+    return static_cast<std::size_t>(h ^ (h >> 29));
+  }
+};
+
 struct ManifestMeta {
   std::uint32_t feature_level = 0;
   bool is_file_data = false;

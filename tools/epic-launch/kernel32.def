@@ -1,0 +1,17 @@
+LIBRARY kernel32.dll
+EXPORTS
+CloseHandle
+CreateDirectoryW
+CreateFileW
+CreateProcessW
+DeleteFileW
+ExitProcess
+FlushFileBuffers
+GetLastError
+GetModuleFileNameW
+GetSystemTimeAsFileTime
+GetTickCount64
+MoveFileExW
+ReadFile
+SleepEx
+WriteFile

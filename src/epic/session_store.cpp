@@ -382,6 +382,14 @@ LoadResult SessionStore::Load() {
     return Loaded(LoadStatus::kNone);
   }
   if (has_memory_) {
+    auto disk = ReadLocked();
+    if (disk.status == LoadStatus::kOk && disk.session.account_id == memory_.account_id &&
+        disk.session.generation > memory_.generation) {
+      memory_.Wipe();
+      memory_ = disk.session;
+      return disk;
+    }
+    disk.session.Wipe();
     LoadResult result;
     result.status = LoadStatus::kOk;
     result.session = memory_;

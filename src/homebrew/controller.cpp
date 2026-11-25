@@ -3470,9 +3470,9 @@ void Controller::SubmitPrepare(GameId id, bool announce) {
   // A new import prepares straight away, maybe before the library lists it: Home keeps the name it registers with.
   if (request.title_name.empty()) request.title_name = imported_name;
   if (model_.state().title_store_suffix && !request.title_name.empty()) request.title_name += TitleStoreSuffix(id.store);
-  // A GOG game starts the programs its install record names (its play tasks), signed in or not; its details
-  // name none.
-  const auto recorded = id.store == Store::kGog ? record_launches_.find(id) : record_launches_.end();
+  // A GOG or Epic game starts the programs its install record names, signed in or not.
+  const auto recorded =
+      (id.store == Store::kGog || id.store == Store::kEpic) ? record_launches_.find(id) : record_launches_.end();
   const bool from_record = recorded != record_launches_.end() && !recorded->second.empty();
   if (from_record)
     for (const auto& option : recorded->second)

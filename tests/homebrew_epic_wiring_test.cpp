@@ -230,7 +230,7 @@ int main(int argc, char** argv) {
     registry.Add(std::make_unique<NoSteamLibrary>());
     epic->Register(registry, model);
     CHECK(model.EpicStoreEnabled());
-    CHECK(!model.StoreInstalls(Store::kEpic));  // Phase 2: installs remain disabled until Phase 3
+    CHECK(model.StoreInstalls(Store::kEpic));
 
     Controller controller(model, registry);
     SpinUntil(controller, [&] { return model.state().account(Store::kEpic).authentication == AuthState::SignedOut; });

@@ -193,4 +193,9 @@ std::string GeneratedRecipeId(const GameId& id) { return ToInstallId(id) + "-aut
 
 std::string ProfileId(const GameId& id) { return "playden-" + ToInstallId(id); }
 
+std::string UnnamedGameTitle(const GameId& id) {
+  if (id.store == Store::kSteam) return "Steam app " + ToKey(id);
+  return std::string(Traits(id.store).name) + " game";
+}
+
 }  // namespace playden

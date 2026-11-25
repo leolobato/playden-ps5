@@ -1314,7 +1314,20 @@ int main() {
         epic_config.user_root = user_root;
         epic_config.ca_bundle = paths.trust_store;
         epic_config.log_directory = log_root;
+        epic_config.launcher_exe_path = paths.title_root + "/runtime/epic-launch/epic-launch.exe";
         epic_config.library_storage = &library_storage;
+        epic_config.content_language = [] { return selected_content_language(); };
+        epic_config.installed_bindings = [&gog_installs]() {
+            std::map<std::string, playden::epic::InstalledAssetBinding> out;
+            if (!gog_installs) return out;
+            const auto snapshot = gog_installs->Snapshot();
+            for (const auto& game : snapshot.installed) {
+                if (game.id.store == playden::Store::kEpic && game.available && game.record && game.record->epic) {
+                    out[game.id.value] = {game.record->epic->namespace_id, game.record->epic->app_name};
+                }
+            }
+            return out;
+        };
         const auto epic = playden::homebrew::MakeEpicServices(std::move(epic_config));
         // Workshop items (#856) go into the game's bottle; none until the runtime host knows the game's installs.
         const auto workshop_bottle = [host = runtime_host.get()](std::uint32_t app) -> std::optional<std::string> {
@@ -1330,6 +1343,7 @@ int main() {
         playden::installs::InstallService::Runners install_runners{{playden::Store::kSteam, &install_runner}};
         if (copy_runner) install_runners[playden::Store::kLocal] = copy_runner.get();
         if (gog) install_runners[playden::Store::kGog] = gog->install_runner();
+        if (epic) install_runners[playden::Store::kEpic] = epic->install_runner();
         playden::steam::InstallService installs(std::move(install_runners), std::move(install_volumes));
         gog_installs = &installs;
         installs.SetMoveRunner(&game_mover);

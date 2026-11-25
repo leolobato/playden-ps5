@@ -58,6 +58,83 @@ bool IsHash(std::string_view text) {
   return true;
 }
 
+bool IsSha1Hex(std::string_view text) {
+  if (text.size() != 40) return false;
+  for (const char c : text)
+    if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+  return true;
+}
+
+bool OptionalCleanString(const Value& obj, std::string_view key, std::size_t max_bytes, std::string* out) {
+  const auto* v = obj.Find(key);
+  if (!v) {
+    out->clear();
+    return true;
+  }
+  if (!v->is_string() || v->text().size() > max_bytes || HasControl(v->text())) return false;
+  *out = v->text();
+  return true;
+}
+
+bool ParseEpicIdList(const Value* field, std::size_t max_items, std::string_view base_id,
+                     std::vector<std::string>* out) {
+  out->clear();
+  if (!field) return true;
+  if (!field->is_array() || field->array().size() > max_items) return false;
+  for (const auto& entry : field->array()) {
+    if (!entry.is_string() || !IsEpicValue(entry.text())) return false;
+    if (entry.text() != base_id) out->push_back(entry.text());
+  }
+  std::sort(out->begin(), out->end());
+  out->erase(std::unique(out->begin(), out->end()), out->end());
+  return true;
+}
+
+std::optional<EpicRecord> ParseEpic(const Value& value) {
+  if (!value.is_object()) return std::nullopt;
+  EpicRecord epic;
+  if (!OptionalCleanString(value, "build_version", 256, &epic.build_version) || epic.build_version.empty())
+    return std::nullopt;
+  if (!OptionalCleanString(value, "manifest_sha1", 40, &epic.manifest_sha1) ||
+      (!epic.manifest_sha1.empty() && !IsSha1Hex(epic.manifest_sha1)))
+    return std::nullopt;
+  if (!OptionalCleanString(value, "namespace_id", 128, &epic.namespace_id) || epic.namespace_id.empty())
+    return std::nullopt;
+  std::string raw_catalog;
+  if (!OptionalCleanString(value, "catalog_item_id", 64, &raw_catalog) || !IsEpicValue(raw_catalog)) return std::nullopt;
+  epic.catalog_item_id = std::move(raw_catalog);
+  if (!OptionalCleanString(value, "app_name", 128, &epic.app_name) || epic.app_name.empty()) return std::nullopt;
+  if (!OptionalCleanString(value, "deployment_id", 128, &epic.deployment_id)) return std::nullopt;
+  if (!OptionalCleanString(value, "installed_account_id", 64, &epic.installed_account_id)) return std::nullopt;
+  if (!epic.installed_account_id.empty() && !IsEpicValue(epic.installed_account_id)) return std::nullopt;
+  if (const auto* offline = value.Find("can_run_offline")) {
+    if (!offline->is_bool()) return std::nullopt;
+    epic.can_run_offline = offline->boolean();
+  }
+  if (const auto* ovt = value.Find("ownership_token")) {
+    if (!ovt->is_bool()) return std::nullopt;
+    epic.ownership_token = ovt->boolean();
+  }
+  if (!OptionalCleanString(value, "prereq_name", 256, &epic.prereq_name) ||
+      !OptionalCleanString(value, "prereq_path", 1024, &epic.prereq_path) ||
+      !OptionalCleanString(value, "prereq_args", 1024, &epic.prereq_args))
+    return std::nullopt;
+  if (!ParseEpicIdList(value.Find("selected_dlc"), kMaxEpicRecordDlc, epic.catalog_item_id, &epic.selected_dlc) ||
+      !ParseEpicIdList(value.Find("excluded_dlc"), kMaxEpicRecordDlc, epic.catalog_item_id, &epic.excluded_dlc))
+    return std::nullopt;
+  if (const auto* tags = value.Find("install_tags")) {
+    if (!tags->is_array() || tags->array().size() > kMaxEpicRecordTags) return std::nullopt;
+    for (const auto& entry : tags->array()) {
+      if (!entry.is_string() || entry.text().empty() || entry.text().size() > 256 || HasControl(entry.text()))
+        return std::nullopt;
+      epic.install_tags.push_back(entry.text());
+    }
+    std::sort(epic.install_tags.begin(), epic.install_tags.end());
+    epic.install_tags.erase(std::unique(epic.install_tags.begin(), epic.install_tags.end()), epic.install_tags.end());
+  }
+  return epic;
+}
+
 // The "gog" object; nothing when any of its fields is malformed.
 std::optional<GogRecord> ParseGog(const Value& value) {
   if (!value.is_object()) return std::nullopt;
@@ -154,6 +231,7 @@ std::optional<InstalledRecord> ParseInstallRecord(std::string_view text) {
     for (const auto& entry : excluded->array())
       if (const auto dlc = AsUint32(&entry); dlc && *dlc != 0) record.excluded_dlc.push_back(*dlc);
   if (const auto* gog = root->Find("gog")) record.gog = ParseGog(*gog);
+  if (const auto* epic = root->Find("epic")) record.epic = ParseEpic(*epic);
   if (const auto* launches = root->Find("launches"); launches && launches->is_array())
     for (const auto& entry : launches->array()) {
       if (record.launches.size() >= kMaxRecordedLaunches) break;
@@ -226,6 +304,68 @@ std::string FormatGogInstallRecord(const GameId& game, std::uint64_t install_byt
       text += std::string(index ? "," : "") + "\"" + std::to_string(excluded[index]) + "\"";
     text += "]";
   }
+  text += "},\"launches\":[";
+  std::size_t written = 0;
+  for (const auto& launch : launches) {
+    if (written >= kMaxRecordedLaunches) break;
+    if (launch.executable.empty() || launch.executable.size() > kMaxRecordedLaunchBytes ||
+        launch.arguments.size() > kMaxRecordedLaunchBytes || launch.working_directory.size() > kMaxRecordedLaunchBytes ||
+        launch.label.size() > kMaxRecordedLaunchBytes)
+      continue;
+    text += std::string(written ? "," : "") + "{\"executable\":\"" + JsonText(launch.executable) +
+            "\",\"arguments\":\"" + JsonText(launch.arguments) + "\",\"working_directory\":\"" +
+            JsonText(launch.working_directory) + "\",\"label\":\"" + JsonText(launch.label) + "\"}";
+    ++written;
+  }
+  text += "]}\n";
+  return text;
+}
+
+std::string FormatEpicInstallRecord(const GameId& game, std::uint64_t install_bytes, std::uint64_t files,
+                                    const std::string& steam_language, const EpicRecord& epic,
+                                    const std::vector<RecordedLaunch>& launches) {
+  std::string text = "{\"version\":2,\"app_id\":0,\"store\":\"" + std::string(Traits(game.store).key) + "\",\"game\":\"" +
+                     JsonText(game.value) + "\",\"install_bytes\":" + std::to_string(install_bytes) +
+                     ",\"files\":" + std::to_string(files) + ",\"branch\":\"public\",\"language\":\"" +
+                     JsonText(steam_language.empty() ? std::string("english") : steam_language) +
+                     "\",\"depots\":[],\"epic\":{\"build_version\":\"" + JsonText(epic.build_version) +
+                     "\",\"manifest_sha1\":\"" + JsonText(epic.manifest_sha1) + "\",\"namespace_id\":\"" +
+                     JsonText(epic.namespace_id) + "\",\"catalog_item_id\":\"" + JsonText(epic.catalog_item_id) +
+                     "\",\"app_name\":\"" + JsonText(epic.app_name) + "\"";
+  if (!epic.deployment_id.empty()) text += ",\"deployment_id\":\"" + JsonText(epic.deployment_id) + "\"";
+  if (!epic.installed_account_id.empty())
+    text += ",\"installed_account_id\":\"" + JsonText(epic.installed_account_id) + "\"";
+  text += std::string(",\"can_run_offline\":") + (epic.can_run_offline ? "true" : "false");
+  text += std::string(",\"ownership_token\":") + (epic.ownership_token ? "true" : "false");
+  if (!epic.prereq_name.empty()) text += ",\"prereq_name\":\"" + JsonText(epic.prereq_name) + "\"";
+  if (!epic.prereq_path.empty()) text += ",\"prereq_path\":\"" + JsonText(epic.prereq_path) + "\"";
+  if (!epic.prereq_args.empty()) text += ",\"prereq_args\":\"" + JsonText(epic.prereq_args) + "\"";
+
+  const auto append_epic_ids = [&](const char* key, const std::vector<std::string>& raw_ids) {
+    std::vector<std::string> clean;
+    for (const auto& raw : raw_ids)
+      if (IsEpicValue(raw) && raw != epic.catalog_item_id) clean.push_back(raw);
+    std::sort(clean.begin(), clean.end());
+    clean.erase(std::unique(clean.begin(), clean.end()), clean.end());
+    if (clean.size() > kMaxEpicRecordDlc) clean.resize(kMaxEpicRecordDlc);
+    if (clean.empty()) return;
+    text += std::string(",\"") + key + "\":[";
+    for (std::size_t i = 0; i < clean.size(); ++i) text += std::string(i ? "," : "") + "\"" + JsonText(clean[i]) + "\"";
+    text += "]";
+  };
+  append_epic_ids("selected_dlc", epic.selected_dlc);
+  append_epic_ids("excluded_dlc", epic.excluded_dlc);
+
+  if (!epic.install_tags.empty()) {
+    std::vector<std::string> tags = epic.install_tags;
+    std::sort(tags.begin(), tags.end());
+    tags.erase(std::unique(tags.begin(), tags.end()), tags.end());
+    if (tags.size() > kMaxEpicRecordTags) tags.resize(kMaxEpicRecordTags);
+    text += ",\"install_tags\":[";
+    for (std::size_t i = 0; i < tags.size(); ++i) text += std::string(i ? "," : "") + "\"" + JsonText(tags[i]) + "\"";
+    text += "]";
+  }
+
   text += "},\"launches\":[";
   std::size_t written = 0;
   for (const auto& launch : launches) {

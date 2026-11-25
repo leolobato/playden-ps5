@@ -26,6 +26,7 @@
 #include "runtime/publisher_vendor.h"
 #include "runtime/settings_publication_journal.h"
 #include "runtime/dotnet_heap.h"
+#include "runtime/epic_launch.h"
 #include "runtime/recipe_files.h"
 #include "runtime/recipe_ini.h"
 #include "runtime/game_probe.h"
@@ -459,6 +460,7 @@ std::optional<std::string> NewestSessionLog(const std::filesystem::path& data_ro
   // where the host's libraries load).
   for (const auto& [name, path, head] : {std::tuple<const char*, fs::path, off_t>{
                                              "steam-host.log", data_root / "library/prefixes/game/drive_c/playden/steam-host.log", 0},
+                                         {"epic-launch.log", data_root / "library/prefixes/game/drive_c/playden/epic-launch.log", 0},
                                          {"helper-wine.log", data_root / "library/helper-wine.log", 32 * 1024}}) {
     std::error_code error;
     if (!fs::is_symlink(path, error) && fs::is_regular_file(path, error))
@@ -1416,6 +1418,7 @@ void RuntimeHost::SyncOnlineSessions(Composition& c, bool startup) {
   for (const auto& record : c.repository.Snapshot()) {
     const auto number = std::to_string(record.runtime_number);
     const auto prefix = HostPath(record.data_root) / "library/prefixes/game";
+    if (startup && GameOf(record).store == Store::kEpic) (void)rt::RemoveEpicOwnershipToken(prefix);
     // What a Play asked of the bridge once is never for a later start: at startup none is left, kept handoff or not.
     if (bool removed = false; startup && !rt::RemoveOnlineLaunch(prefix, &removed))
       Log("online launch app=" + number + " leftover could not be removed");
@@ -2128,6 +2131,7 @@ std::string RuntimeHost::InstallScriptsStep(Composition& c, const GameFiles& fil
   };
   log_outcomes(redist);
   if (GameOf(record).store == Store::kGog) GogRedistStep(files, *install_dir, progress, log_outcomes);
+  if (GameOf(record).store == Store::kEpic) EpicRedistStep(files, *install_dir, progress, log_outcomes);
   progress_done();
   // A program still without the PhysX engine it was built for once the game's own packages are in (none, or a setup
   // program the console can't run): NVIDIA's package from Steam's shared depot, when one has that engine.
@@ -2328,6 +2332,170 @@ void RuntimeHost::GogRedistStep(const GameFiles& files, const std::string& insta
     log(rt::InstallRedistEntries(files.root.string(), install_dir, files.prefix, config_.unix_time(), entries, "gog",
                                  /*burn_bundles=*/true, progress));
   log(skipped);
+}
+
+void RuntimeHost::EpicRedistStep(const GameFiles& files, const std::string& install_dir,
+                                 const rt::RedistProgress& progress,
+                                 const std::function<void(const rt::RedistInstallResult&)>& log) {
+  const auto installed = installs::ReadInstallRecord((files.root / installs::kInstallRecordName).string());
+  if (!installed || !installed->epic || installed->epic->prereq_path.empty()) return;
+  auto base = install_dir;
+  while (!base.empty() && base.back() == '\\') base.pop_back();
+  auto program = installed->epic->prereq_path;
+  std::replace(program.begin(), program.end(), '/', '\\');
+  const std::string name = installed->epic->prereq_name.empty() ? "epic-prereq" : installed->epic->prereq_name;
+  std::vector<rt::RedistEntry> entries{rt::RedistEntry{name, base + "\\" + program, installed->epic->prereq_args, ""}};
+  log(rt::InstallRedistEntries(files.root.string(), install_dir, files.prefix, config_.unix_time(), entries, "epic",
+                               /*burn_bundles=*/true, progress));
+}
+
+void RuntimeHost::EpicLauncherTarget(const rt::RuntimeInstall& record, const std::string& setup_program,
+                                     rt::ProfileTarget* target) const {
+  if (!target) return;
+  if (GameOf(record).store != Store::kEpic || !setup_program.empty() || record.launch_entry_id == rt::kProgramEntryId) {
+    target->epic_launcher_executable.clear();
+    return;
+  }
+  target->epic_launcher_executable = rt::kEpicLauncherRelativePath;
+}
+
+std::string RuntimeHost::EpicLaunchStep(const GameFiles& files, const rt::KitCapabilities& kit,
+                                        const std::string& setup_program) {
+  const auto& record = files.record;
+  if (GameOf(record).store != Store::kEpic) return {};
+  // A launcher, setup or alternate program starts without Epic's launcher, so it never gets Epic's arguments. The
+  // game's own launch config stays: the title keeps starting epic-launch.exe from Home until another publication
+  // commits, which may never happen if this one is refused.
+  if (!setup_program.empty() || record.launch_entry_id == rt::kProgramEntryId) {
+    (void)rt::RemoveEpicOwnershipToken(files.prefix);
+    return {};
+  }
+  if (!kit.launcher_mode) {
+    return "This version of the runtime kit can't start Epic games from Home. Update to the new runtime kit.";
+  }
+  const auto installed = installs::ReadInstallRecord((files.root / installs::kInstallRecordName).string());
+  if (!installed || !installed->epic) {
+    return "Playden could not read this Epic game's install record; repair or reinstall the game.";
+  }
+  if (!files.settings.launch) return {};
+  const auto working = rt::LaunchWorkingFolder(*files.settings.launch);
+  if (!working) return "The game's working folder is not inside its install folder.";
+  // The profile names epic-launch.exe, so its checks don't see the game's own program: epic-launch.exe joins the game
+  // folder and the program into a path that must fit Windows' 260 characters, as a profile's would.
+  if (("Z:" + record.install_path + "/" + files.settings.launch->executable).size() >= PW_APP_PATH_CAPACITY ||
+      ("Z:" + record.install_path + "/" + *working).size() >= PW_APP_PATH_CAPACITY) {
+    return "This game's program path is too long to start on the PS5.";
+  }
+
+  if (!config_.runtime_dir.empty()) {
+    const auto source_exe = std::filesystem::path(config_.runtime_dir) / "epic-launch/epic-launch.exe";
+    std::string stage_reason;
+    if (!rt::StageEpicLauncher(source_exe, files.root, &stage_reason)) {
+      Log("epic launch app=" + std::to_string(record.runtime_number) + " stage=failed detail=" + stage_reason);
+      return "Playden could not prepare Epic's launcher helper: " + stage_reason + ".";
+    }
+  }
+
+  // Convert user_root (publisher_account_root on PS5, or state_root in tests) to its console path, then Z:\ path.
+  const std::filesystem::path raw_user_root =
+      config_.publisher_account_root.empty() ? config_.state_root : config_.publisher_account_root;
+  std::string console_user_root = raw_user_root.generic_string();
+  if (!config_.host_namespace_prefix.empty()) {
+    const std::string ns = config_.host_namespace_prefix.generic_string();
+    if (!ns.empty() && console_user_root.rfind(ns + "/", 0) == 0) {
+      console_user_root.erase(0, ns.size());
+    }
+  }
+  const auto session_win = rt::ProsperoWindowsPath(console_user_root + "/epic/session");
+  const auto config_win = rt::ProsperoWindowsPath(console_user_root + "/epic/client-config");
+  if (!session_win) {
+    return "Playden could not map Epic's session path for Wine.";
+  }
+
+  rt::EpicLaunchSpec spec;
+  spec.executable_rel = files.settings.launch->executable;
+  spec.working_directory_rel = *working;
+  spec.arguments = files.settings.arguments;
+  spec.app_name = installed->epic->app_name;
+  spec.namespace_id = installed->epic->namespace_id;
+  spec.catalog_item_id = installed->epic->catalog_item_id;
+  spec.deployment_id = installed->epic->deployment_id;
+  spec.locale = rt::EpicLocaleForSteamLanguage(installed->language);
+  spec.session_path = *session_win;
+  if (config_win) spec.config_path = *config_win;
+  spec.installed_account_id = installed->epic->installed_account_id;
+  spec.selected_dlc = installed->epic->selected_dlc;
+  spec.can_run_offline = installed->epic->can_run_offline;
+  spec.ownership_token = installed->epic->ownership_token;
+
+  // The publication's registry list is the profile program's (epic-launch.exe) and the title checks exactly that, so
+  // the real game program's Windows Version is a bottle value Playden writes beside it.
+  std::optional<rt::RegistryValue> windows_version;
+  if (const auto version_it = files.settings.values.find("windows_version");
+      version_it != files.settings.values.end() && version_it->second.available) {
+    auto game_exe = files.settings.launch->executable;
+    std::replace(game_exe.begin(), game_exe.end(), '\\', '/');
+    const auto slash = game_exe.rfind('/');
+    if (slash != std::string::npos) game_exe.erase(0, slash + 1);
+    std::string lower_exe = game_exe;
+    for (char& c : lower_exe) {
+      if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    }
+    if (!game_exe.empty() && lower_exe != "epic-launch.exe") {
+      const std::string data = version_it->second.value == "win10" ? std::string() : "\"" + version_it->second.value + "\"";
+      windows_version = rt::RegistryValue{"Software\\Wine\\AppDefaults\\" + game_exe, "Version", data};
+    }
+  }
+
+  std::string write_reason;
+  if (epic_launch_deferred_) {
+    // A publication follows: Home keeps starting what the install record names until it commits.
+    if (!rt::StageEpicLaunchConfig(files.prefix, spec, &write_reason)) {
+      Log("epic launch app=" + std::to_string(record.runtime_number) + " stage=failed detail=" + write_reason);
+      return "Playden could not write Epic's launch configuration: " + write_reason + ".";
+    }
+    pending_epic_launch_ = PendingEpicLaunch{record.runtime_number, files.prefix, windows_version};
+    Log("epic launch app=" + std::to_string(record.runtime_number) + " staged=1 offline=" +
+        (spec.can_run_offline ? "1" : "0") + " ovt=" + (spec.ownership_token ? "1" : "0"));
+    return {};
+  }
+  if (!rt::WriteEpicLaunchConfig(files.prefix, spec, &write_reason)) {
+    Log("epic launch app=" + std::to_string(record.runtime_number) + " config=failed detail=" + write_reason);
+    return "Playden could not write Epic's launch configuration: " + write_reason + ".";
+  }
+  pending_epic_launch_ = PendingEpicLaunch{record.runtime_number, files.prefix, windows_version};
+  CommitPendingEpicLaunch();
+  Log("epic launch app=" + std::to_string(record.runtime_number) + " ready=1 offline=" +
+      (spec.can_run_offline ? "1" : "0") + " ovt=" + (spec.ownership_token ? "1" : "0"));
+  return {};
+}
+
+void RuntimeHost::CommitPendingEpicLaunch() {
+  if (!pending_epic_launch_) return;
+  const auto pending = std::move(*pending_epic_launch_);
+  pending_epic_launch_.reset();
+  const auto app = std::to_string(pending.runtime_number);
+  std::string reason;
+  switch (rt::CommitStagedEpicLaunchConfig(pending.prefix, &reason)) {
+    case rt::EpicLaunchCommit::kCommitted: Log("epic launch app=" + app + " committed=1"); break;
+    // Home may keep starting the earlier program until the next preparation puts this one in place.
+    case rt::EpicLaunchCommit::kFailed: Log("epic launch app=" + app + " committed=failed detail=" + reason); break;
+    case rt::EpicLaunchCommit::kNothingStaged: break;
+  }
+  struct stat user_hive {};
+  if (pending.windows_version && ::lstat((pending.prefix + "/user.reg").c_str(), &user_hive) == 0) {
+    std::string reg_reason;
+    if (!rt::ApplyBottleRegistryValues({*pending.windows_version}, pending.prefix, config_.unix_time(), "user.reg",
+                                       &reg_reason))
+      Log("epic launch app=" + app + " windows_version=failed detail=" + reg_reason);
+  }
+}
+
+void RuntimeHost::DropPendingEpicLaunch() {
+  if (!pending_epic_launch_) return;
+  if (rt::DropStagedEpicLaunchConfig(pending_epic_launch_->prefix))
+    Log("epic launch app=" + std::to_string(pending_epic_launch_->runtime_number) + " staged=dropped");
+  pending_epic_launch_.reset();
 }
 
 // Sets what MfcStep may do for the work in its scope (RedistWork), and puts the default back after it.
@@ -2935,7 +3103,8 @@ std::string RuntimeHost::DotnetHeapStep(const GameFiles& files) {
 // Mono, the bottle's Environment, MFC, the Visual C++ runtime key, the recipe's registry and INI values and files, the
 // .NET heap), GOG's install script registry and INI values, and Steam-file ones, which act only on the Steam files a game has
 // (SteamStub, Steamworks and steam.dll, install scripts and redistributables, Cloud save folders).
-bool RuntimeHost::FillGameFiles(Composition& c, GameFiles& files, bool run_through_launcher) {
+bool RuntimeHost::FillGameFiles(Composition& c, GameFiles& files, bool run_through_launcher,
+                                const std::string& setup_program) {
   const auto& record = files.record;
   files.recipe = RecipeOf(c, record);
   if (!files.recipe) return false;
@@ -2978,17 +3147,20 @@ bool RuntimeHost::FillGameFiles(Composition& c, GameFiles& files, bool run_throu
   // A launcher starts another program of the folder through the exec chain, past these steps: with Start through a
   // launcher (or a program run once in launcher mode) the SteamStub step also looks at the folder's other programs.
   const auto& through_launcher = files.settings.values.at("start_through_launcher");
-  files.launcher_may_start = run_through_launcher || (kit.launcher_mode && !record.setup_program.empty()) ||
+  const bool epic_primary_chain = GameOf(record).store == Store::kEpic && setup_program.empty() &&
+                                  record.launch_entry_id != rt::kProgramEntryId;
+  files.launcher_may_start = run_through_launcher || epic_primary_chain ||
+                             (kit.launcher_mode && !record.setup_program.empty()) ||
                              (through_launcher.available && through_launcher.value == "on");
   return true;
 }
 
 std::string RuntimeHost::ApplyPreparationSteps(Composition& c, const rt::RuntimeInstall& record, bool steam_account_known,
-                                               bool run_through_launcher) {
+                                               bool run_through_launcher, const std::string& setup_program) {
   MediaStep(c, record);
   GameFiles files{record};
   // A missing recipe or invalid settings: publication reports them.
-  if (!FillGameFiles(c, files, run_through_launcher)) return {};
+  if (!FillGameFiles(c, files, run_through_launcher, setup_program)) return {};
   if (auto refused = SteamStubStep(files); !refused.empty()) return refused;
   if (auto refused = SteamworksStep(files, steam_account_known); !refused.empty()) return refused;
   // Steam sign-in follows the saved value at once, like the Steam files: kept now, or gone.
@@ -3021,6 +3193,7 @@ std::string RuntimeHost::ApplyPreparationSteps(Composition& c, const rt::Runtime
   if (auto refused = RecipeIniStep(files); !refused.empty()) return refused;
   SavedGpuIdStep(files);
   GogScriptStep(files);
+  if (auto refused = EpicLaunchStep(files, files.kit, setup_program); !refused.empty()) return refused;
   if (auto refused = RecipeFilesStep(files); !refused.empty()) return refused;
   return DotnetHeapStep(files);
 }
@@ -3587,6 +3760,7 @@ rt::PackageActionResult RuntimeHost::DrivePublication(Composition& c, const rt::
   }
   // The program settled above decides this: a copy of another program on another drive doesn't count.
   input.target.published_root = UsbSearchRoot(c, current);
+  EpicLauncherTarget(current, {}, &input.target);
   // The first start may come from the PS5 Home screen, so the game's Steam files are set up now.
   if (const auto steamworks = ApplyPreparationSteps(c, current); !steamworks.empty()) return failed("steamworks", steamworks);
   if (!rt::BuildSettingsLaunchPlan(input, &plan, &reason)) {
@@ -3717,6 +3891,10 @@ std::string RuntimeHost::UsbSearchRoot(const Composition& c, const rt::RuntimeIn
   // A title older than the kit reads this form if it is already published in it: a kit change doesn't pin it to a mount.
   if (!TitleKit(c, record).game_root_usb_search && rt::PublishedGameRoot(record, config_.host_namespace_prefix) != root) return {};
   auto program = record.launch_path;
+  if (GameOf(record).store == Store::kEpic && record.setup_program.empty() &&
+      record.launch_entry_id != rt::kProgramEntryId) {
+    program = rt::kEpicLauncherRelativePath;
+  }
   std::replace(program.begin(), program.end(), '\\', '/');
   // The title puts the mount's number in, and the profile's limit is on the real paths too.
   const auto working = WorkingFolder(record.launch_working_directory, record.launch_path, record.launch_in_install_root);
@@ -4142,9 +4320,18 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
   // SteamStub unpacking and the Steam emulator follow the program that starts now. A recipe switch
   // runs the steps after its publication commits instead, so a publication that fails leaves the
   // bottle as the applied recipe had it.
+  // Epic's launch config and the game program's Windows Version follow the program this publication names: staged
+  // by the steps, applied once it commits (or when nothing needs publishing), dropped on any other way out, so a
+  // refused publication never leaves Home starting a program the install record doesn't name.
+  struct PendingEpicLaunchGuard {
+    RuntimeHost& host;
+    ~PendingEpicLaunchGuard() { host.DropPendingEpicLaunch(); }
+  } pending_epic_launch_guard{*this};
   if (!switching) {
-    if (const auto steamworks = ApplyPreparationSteps(c, next, steam_account_known, run_launcher_mode); !steamworks.empty())
-      return steamworks;
+    epic_launch_deferred_ = true;
+    const auto steamworks = ApplyPreparationSteps(c, next, steam_account_known, run_launcher_mode, setup_program);
+    epic_launch_deferred_ = false;
+    if (!steamworks.empty()) return steamworks;
     refresh_steps_ran = true;
   }
   rt::SettingsLaunchInput input;
@@ -4170,6 +4357,7 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
   input.kit = kit;
   input.target = {next.default_profile_id, next.install_path, UsbSearchRoot(c, next), SteamLibraryFolder(input.kit, next)};
   PublisherHelperTarget(c, next, &input.target);
+  EpicLauncherTarget(next, setup_program, &input.target);
   input.runtime_dir = config_.runtime_dir;
   rt::SettingsLaunchPlan plan;
   std::string reason;
@@ -4201,6 +4389,7 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
                                                                                  next.launch_in_install_root) /
                         "dxvk.conf";
     if (read(profile) == plan.profile_bytes && read(config) == plan.dxvk_config) {
+      CommitPendingEpicLaunch();  // nothing to publish: the record already names what was staged
       if (restoring) return MarkSetupProgram(c, record.install_id, {});
       if (refresh_recipe) return settled(false);
       return refresh_player_preset ? ApplyPreparationSteps(c, record, steam_account_known) : std::string{};
@@ -4272,6 +4461,8 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
   }
   if (published) *published = true;
   RemoveFinishedRequests(c);
+  // The publication committed: the Epic launch config and Windows Version staged for it take effect.
+  CommitPendingEpicLaunch();
   // The steps ran before this publication rewrote dxvk.conf; the saved GPU follows the file it left.
   if (!switching)
     if (const auto current = c.records.Find(record.install_id)) SavedGpuIdAfterPublish(c, *current);
@@ -4976,6 +5167,10 @@ bool RuntimeHost::PollLaunch(Composition& c) {
     }
     // A title that failed before the game loaded the bridge leaves its Steam session behind. A kept one stays, but not
     // what the Play asked of the bridge once.
+    if (const auto record = c.records.Find(snapshot.install_id);
+        record && GameOf(*record).store == Store::kEpic) {
+      (void)rt::RemoveEpicOwnershipToken(HostPath(record->data_root) / "library/prefixes/game");
+    }
     if (const auto record = c.records.Find(snapshot.install_id);
         record && OnlineHandoffFor(c, *record) != OnlineHandoff::kKept) {
       bool removed = false;

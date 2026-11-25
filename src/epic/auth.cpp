@@ -33,7 +33,7 @@ bool PrintableNoControl(std::string_view text, std::size_t max_bytes) {
   return true;
 }
 
-bool PrintableToken(std::string_view text, std::size_t max_bytes = 8192) {
+bool PrintableToken(std::string_view text, std::size_t max_bytes = 16384) {
   if (text.empty() || text.size() > max_bytes) return false;
   for (const char c : text) {
     if (c <= ' ' || c > '~') return false;

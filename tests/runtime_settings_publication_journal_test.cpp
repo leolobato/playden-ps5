@@ -127,6 +127,74 @@ int main() {
   }
   // Legacy schema-1 descriptors still bind the historical per-title root.
   CHECK(FreezeSettingsPublicationOperation(Legacy(Fixture()), &reason));
+  {
+    // Epic games launch through .playden-epic/epic-launch.exe while keeping the game executable's working directory;
+    // non-Epic installs are still refused if their profile names .playden-epic/epic-launch.exe.
+    auto epic_op = Fixture();
+    epic_op.install.install_id = "epic-54ff4322184a4c3086ee6da0a2d20f79";
+    epic_op.install.runtime_number = 4026531883u;
+    epic_op.install.data_root = "/data/playden/games/epic-54ff4322184a4c3086ee6da0a2d20f79";
+    epic_op.install.default_profile_id = "playden-epic-54ff4322184a4c3086ee6da0a2d20f79";
+    epic_op.install.recipe_id = "epic-54ff4322184a4c3086ee6da0a2d20f79-auto";
+    epic_op.install.install_path = "/data/playden-games/epic-54ff4322184a4c3086ee6da0a2d20f79";
+    epic_op.install.launch_path = "Bin/HorizonChase.exe";
+    epic_op.install.launch_working_directory.clear();
+    epic_op.plan.app_id = epic_op.install.runtime_number;
+    epic_op.plan.recipe_id = epic_op.install.recipe_id;
+    epic_op.plan.profile_id = epic_op.install.default_profile_id;
+    epic_op.plan.launch_entry = {"main", "Play", "Bin/HorizonChase.exe", ""};
+    epic_op.plan.profile_bytes =
+        "[application]\nid = playden-epic-54ff4322184a4c3086ee6da0a2d20f79\nname = Horizon Chase Turbo\n"
+        "executable = Z:\\data\\playden-games\\epic-54ff4322184a4c3086ee6da0a2d20f79\\.playden-epic\\epic-launch.exe\n"
+        "working_directory = Z:\\data\\playden-games\\epic-54ff4322184a4c3086ee6da0a2d20f79\\Bin\n"
+        "prefix = game\nruntime = wine-wow64\narchitecture = pe64\ngraphics = dxvk\n"
+        "[input]\npreset = gamepad\nmode = keyboard\n[launcher]\nmode = keyboard\nmouse = left_stick\n";
+    epic_op.descriptor_bytes =
+        "{\"schema_version\":2,\"app_id\":4026531883,\"settings_revision\":7,"
+        "\"title_id\":\"FAKE78001\",\"install_id\":\"epic-54ff4322184a4c3086ee6da0a2d20f79\","
+        "\"data_root\":\"/data/playden/games/epic-54ff4322184a4c3086ee6da0a2d20f79\","
+        "\"default_profile_id\":\"playden-epic-54ff4322184a4c3086ee6da0a2d20f79\","
+        "\"runtime_bundle_id\":\"wine-wow64\",\"recipe_id\":\"epic-54ff4322184a4c3086ee6da0a2d20f79-auto\","
+        "\"recipe_version\":\"1\",\"exit_policy\":\"exit-title\","
+        "\"game_root\":\"/data/playden-games/epic-54ff4322184a4c3086ee6da0a2d20f79\"}\n";
+    epic_op.catalog_bytes = epic_op.plan.profile_id + ".profile\n";
+    PwTitlePublicationMetadata m{};
+    m.schema_version = 2;
+    Copy(m.install_id, epic_op.install.install_id);
+    Copy(m.title_id, epic_op.install.title_id);
+    Copy(m.data_root, epic_op.install.data_root);
+    Copy(m.profile_id, epic_op.plan.profile_id);
+    Copy(m.runtime_bundle_id, epic_op.install.runtime_bundle_id);
+    Copy(m.recipe_id, epic_op.plan.recipe_id);
+    Copy(m.recipe_version, epic_op.plan.recipe_version);
+    Copy(m.kit_id, epic_op.kit_id);
+    m.settings_revision = epic_op.plan.settings_revision;
+    Copy(m.profile_sha256, *HashArtifactBytes(epic_op.plan.profile_bytes));
+    Copy(m.descriptor_sha256, *HashArtifactBytes(epic_op.descriptor_bytes));
+    Copy(m.catalog_sha256, *HashArtifactBytes(epic_op.catalog_bytes));
+    m.input_count = 1;
+    Copy(m.inputs[0].name, epic_op.plan.input_presets[0].first);
+    Copy(m.inputs[0].sha256, *HashArtifactBytes(epic_op.plan.input_presets[0].second));
+    Copy(m.dxvk_path, "/data/playden-games/epic-54ff4322184a4c3086ee6da0a2d20f79/Bin/dxvk.conf");
+    m.registry_count = 2;
+    Copy(m.registry[0].key, "Software\\Wine\\AppDefaults\\epic-launch.exe");
+    Copy(m.registry[0].name, "Version");
+    Copy(m.registry[1].key, "Control Panel\\Desktop");
+    Copy(m.registry[1].name, "LogPixels");
+    m.registry[0].kind = m.registry[1].kind = PW_TITLE_PUBLICATION_REGISTRY_ABSENT;
+    auto meta = SerializePublicationMetadata(m);
+    CHECK(meta);
+    epic_op.metadata_bytes = *meta;
+    auto epic_frozen = FreezeSettingsPublicationOperation(epic_op, &reason);
+    CHECK(epic_frozen);
+    auto epic_bytes = EncodeSettingsPublicationOperation(*epic_frozen, &reason);
+    CHECK(epic_bytes && DecodeSettingsPublicationOperation(*epic_bytes, &reason));
+
+    // Non-Epic install cannot substitute .playden-epic/epic-launch.exe.
+    auto fake_steam = epic_op;
+    fake_steam.install.install_id = "install-220";
+    CHECK(!FreezeSettingsPublicationOperation(fake_steam, &reason));
+  }
   auto changed = *frozen; ++changed.install.settings_revision;
   CHECK(!EncodeSettingsPublicationOperation(changed, &reason));
   changed = *frozen; changed.plan.profile_bytes += "\n";

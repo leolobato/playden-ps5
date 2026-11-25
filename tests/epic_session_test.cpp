@@ -4,12 +4,14 @@
 #include "epic/session_store.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <mutex>
 #include <string>
 #include <sys/stat.h>
+#include <thread>
 #include <vector>
 
 using namespace playden;
@@ -83,8 +85,27 @@ int main(int argc, char** argv) {
     opts.unix_seconds = [&] { return unix_now; };
     opts.log = log_fn;
     Session session(store, [](const steam::HttpRequest&, const std::atomic<bool>&) { return NetworkDown(); }, opts);
+    // Not settled before the first restore: a wait times out, and a canceled wait returns at once.
+    CHECK(!session.WaitSettled(no_cancel, std::chrono::milliseconds(30)));
+    const std::atomic<bool> canceled{true};
+    CHECK(!session.WaitSettled(canceled, std::chrono::seconds(10)));
+    // A wait started before the restore ends when it does, whatever it found (here: nothing saved).
+    std::atomic<bool> waited{false};
+    std::thread waiter([&] { waited = session.WaitSettled(no_cancel, std::chrono::seconds(10)); });
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
     const auto out = session.Restore(no_cancel);
+    waiter.join();
+    CHECK(waited.load());
     CHECK(out.kind == RestoreOutcome::Kind::kNone && !session.signed_in());
+    CHECK(session.WaitSettled(no_cancel, std::chrono::milliseconds(0)));
+  }
+  // A sign-out settles a session nothing restored.
+  {
+    SessionStore store({root.string(), true, {}});
+    Session session(store, [](const steam::HttpRequest&, const std::atomic<bool>&) { return NetworkDown(); });
+    CHECK(!session.WaitSettled(no_cancel, std::chrono::milliseconds(0)));
+    (void)session.SignOut();
+    CHECK(session.WaitSettled(no_cancel, std::chrono::milliseconds(0)));
   }
 
   // 2. Device sign-in + remote client-config override cached at 0600 + late canceled poll dropped & killed.

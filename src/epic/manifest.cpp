@@ -708,8 +708,8 @@ ManifestStatus ParseJsonManifest(const std::uint8_t* data, std::size_t size, Man
         if (!js.ReadString(&m.meta.prereq_args)) return Fail(ManifestStatus::kMalformed, reason, "JSON PrereqArgs");
       } else if (key == "PrereqIds") {
         if (!read_string_array(&m.meta.prereq_ids)) return Fail(ManifestStatus::kMalformed, reason, "JSON PrereqIds");
-      } else if (key == "ChunkFilesizeList" || key == "ChunkHashList" || key == "ChunkShaList" ||
-                 key == "DataGroupList") {
+      } else if (key == "ChunkFilesizeList" || key == "ChunkWindowSizeList" || key == "ChunkHashList" ||
+                 key == "ChunkShaList" || key == "DataGroupList") {
         if (!js.Consume('{')) return Fail(ManifestStatus::kMalformed, reason, "JSON chunk map");
         if (!js.Consume('}')) {
           for (;;) {
@@ -725,6 +725,12 @@ ManifestStatus ParseJsonManifest(const std::uint8_t* data, std::size_t size, Man
                 return Fail(ManifestStatus::kMalformed, reason, "JSON chunk filesize");
               }
               c->file_size = fsize;
+            } else if (key == "ChunkWindowSizeList") {
+              std::uint64_t wsize = 0;
+              if (!ParseBlobU64(val, &wsize) || wsize == 0 || wsize > kMaxChunkWindowBytes) {
+                return Fail(ManifestStatus::kMalformed, reason, "JSON chunk windowsize");
+              }
+              c->window_size = static_cast<std::uint32_t>(wsize);
             } else if (key == "ChunkHashList") {
               if (!ParseBlobU64(val, &c->rolling_hash)) {
                 return Fail(ManifestStatus::kMalformed, reason, "JSON chunk hash");

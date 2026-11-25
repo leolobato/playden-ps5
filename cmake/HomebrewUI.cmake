@@ -327,7 +327,7 @@ target_link_libraries(playden_homebrew_runtime_host PUBLIC playden_native_coordi
     playden_runtime_installs playden_runtime_install_service playden_runtime_package_installer
     playden_runtime_private_directories playden_runtime_launch_service playden_runtime_session_reconciler
     playden_storage playden_steam_cm_codec playden_runtime_steamworks playden_runtime_layout_migration playden_local_store
-    playden_self_update playden_steam_core playden_gog playden_steam_cm playden_runtime_publisher playden_runtime_publisher_install playden_publisher_runtime
+    playden_self_update playden_steam_core playden_gog playden_epic playden_steam_cm playden_runtime_publisher playden_runtime_publisher_install playden_publisher_runtime
     playden_web_logs)
 
 add_library(playden_homebrew_artwork STATIC
@@ -470,7 +470,7 @@ add_custom_target(playden_homebrew_assets ALL
         "${playden_homebrew_fonts}" "${playden_homebrew_assets}/fonts"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory
         "${CMAKE_SOURCE_DIR}/runtime" "${playden_homebrew_assets}/runtime"
-    DEPENDS ${playden_barlow_outputs}
+    DEPENDS ${playden_barlow_outputs} "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
     VERBATIM)
 
 add_executable(playden-homebrew "${CMAKE_SOURCE_DIR}/src/homebrew/host.cpp")

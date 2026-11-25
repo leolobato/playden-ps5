@@ -782,7 +782,21 @@ int main(int argc, char** argv) {
             epic_config.user_root = options->data_directory.string();
             epic_config.ca_bundle = PLAYDEN_HOMEBREW_CA_BUNDLE;
             epic_config.log_directory = log_directory;
+            epic_config.launcher_exe_path =
+                std::string(PLAYDEN_HOMEBREW_ASSETS_DIR) + "/runtime/epic-launch/epic-launch.exe";
             epic_config.library_storage = library_storage.get();
+            epic_config.content_language = [] { return selected_content_language(); };
+            epic_config.installed_bindings = [&installs]() {
+                std::map<std::string, playden::epic::InstalledAssetBinding> out;
+                if (!installs) return out;
+                const auto snapshot = installs->Snapshot();
+                for (const auto& game : snapshot.installed) {
+                    if (game.id.store == playden::Store::kEpic && game.available && game.record && game.record->epic) {
+                        out[game.id.value] = {game.record->epic->namespace_id, game.record->epic->app_name};
+                    }
+                }
+                return out;
+            };
             epic = playden::homebrew::MakeEpicServices(std::move(epic_config));
         }
         // Without the GOG store there are no GOG tags: a saved GOG tag view falls back at once instead of waiting.
@@ -790,6 +804,7 @@ int main(int argc, char** argv) {
         playden::installs::InstallService::Runners install_runners{{playden::Store::kSteam, install_runner.get()},
                                                                    {playden::Store::kLocal, copy_runner.get()}};
         if (gog) install_runners[playden::Store::kGog] = gog->install_runner();
+        if (epic) install_runners[playden::Store::kEpic] = epic->install_runner();
         installs = std::make_unique<playden::steam::InstallService>(std::move(install_runners),
                                                                     playden::steam::DiscoverInstallVolumes(candidates));
         // Moving installed games between drives (--extra-volume): no PS5 title follows on the Mac.

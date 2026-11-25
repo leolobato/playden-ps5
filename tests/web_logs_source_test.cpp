@@ -155,6 +155,14 @@ int main() {
          "?access_token=<redacted>&refresh_token=<redacted> next"},
         {"ACCESS_TOKEN=x;",
          "ACCESS_TOKEN=<redacted>;"},
+        {"PW_WINE64 chain=1 exe=Z:\\game.exe args=-AUTH_LOGIN=unused -AUTH_PASSWORD=0a1b2c3d4e5f60718293a4b5c6d7e8f9 -AUTH_TYPE=exchangecode -epicusername=\"Leo Player\" -epicuserid=0f8fad5bd9cb469fa16570867728950e -epiclocale=en",
+         "PW_WINE64 chain=1 exe=Z:\\game.exe args=-AUTH_LOGIN=unused -AUTH_PASSWORD=<redacted> -AUTH_TYPE=exchangecode -epicusername=<redacted> -epicuserid=<redacted> -epiclocale=en"},
+        {"cmdline L\"\\\"Z:\\\\game.exe\\\" -AUTH_PASSWORD=0a1b2c3d4e5f60718293a4b5c6d7e8f9 -epicusername=\\\"Leo Player\\\" -epicuserid=0f8fad5bd9cb469fa16570867728950e\\\"",
+         "cmdline L\"\\\"Z:\\\\game.exe\\\" -AUTH_PASSWORD=<redacted> -epicusername=<redacted> -epicuserid=<redacted>\\\""},
+        {"grant_type=exchange_code&exchange_code=SyntheticExchangeCode0123456789&token_type=eg1",
+         "grant_type=exchange_code&exchange_code=<redacted>&token_type=eg1"},
+        {"header eg1~eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIwZjhmYWQ1YiJ9.sig end",
+         "header eg1~<redacted> end"},
     };
     const char* const kCredentialKept[] = {
         "exit code=1",

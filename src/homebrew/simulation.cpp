@@ -706,7 +706,7 @@ constexpr const char* uninstall_batch_body_deleted = "Their files, PS5 titles an
 std::string kept_name(const State& state, const LiveKeptBottle& kept) {
     if (!kept.name.empty()) return kept.name;
     if (const auto* game = find_game(state, kept.game_id); game && !game->title.empty()) return game->title;
-    return "Steam app " + ToKey(kept.game_id);
+    return UnnamedGameTitle(kept.game_id);
 }
 
 // How the compatibility list names a status: "Works", "Partial", "Broken" or "Refused".
@@ -2517,7 +2517,7 @@ void Simulation::ask_manage_uninstall() {
         any_cloud = any_cloud || Traits(id.store).cloud_saves;
         all_steam = all_steam && id.store == Store::kSteam;
         const auto* game = find_game(state_, id);
-        names.push_back(game && !game->title.empty() ? game->title : "Steam app " + ToKey(id));
+        names.push_back(game && !game->title.empty() ? game->title : UnnamedGameTitle(id));
         if (const auto* installation = find_installation(state_, id)) bytes += installation->installed_bytes;
         const auto runtime_game = state_.runtime_games.find(id);
         any_title = any_title || (runtime_game != state_.runtime_games.end() && runtime_game->second.has_title);
@@ -2973,7 +2973,7 @@ void Simulation::build_manage_games_view() {
         const auto* installation = find_installation(state_, id);
         const auto update = updates ? check.games.find(id) : check.games.end();
         auto& item = row("manage-toggle-" + ToKey(id), RowKind::Toggle,
-                         game && !game->title.empty() ? game->title : "Steam app " + ToKey(id), "manage-toggle-" + ToKey(id));
+                         game && !game->title.empty() ? game->title : UnnamedGameTitle(id), "manage-toggle-" + ToKey(id));
         item.game_id = id;
         item.selected = tab.selected.contains(id);
         const std::uint64_t size = installation ? installation->installed_bytes : 0;
@@ -11542,7 +11542,7 @@ void Simulation::rebuild_view() {
             std::string name = game ? game->title : std::string();
             if (name.empty())
                 for (const auto& kept : state_.kept_bottles) if (kept.game_id == id) name = kept_name(state_, kept);
-            auto& item = row("save-" + ToKey(id), RowKind::Action, name.empty() ? "Steam app " + ToKey(id) : name, "save-open");
+            auto& item = row("save-" + ToKey(id), RowKind::Action, name.empty() ? UnnamedGameTitle(id) : name, "save-open");
             item.game_id = id;
             item.subtitle = facts.reason;
             item.value = facts.label;
@@ -11630,7 +11630,7 @@ void Simulation::rebuild_view() {
         for (const auto& item : state_.kept_bottles) if (item.game_id == id) kept = &item;
         const bool here = std::any_of(state_.installations.begin(), state_.installations.end(),
                                       [id](const Installation& item) { return item.game_id == id; });
-        view_.title = game ? game->title : kept ? kept_name(state_, *kept) : "Steam app " + ToKey(id);
+        view_.title = game ? game->title : kept ? kept_name(state_, *kept) : UnnamedGameTitle(id);
         const auto found = state_.cloud.find(id);
         const auto* cloud = found == state_.cloud.end() ? nullptr : &found->second;
         const auto facts = save_facts(cloud, here);
@@ -13191,7 +13191,7 @@ std::vector<GameId> Simulation::save_games(bool filtered) const {
         std::string name = game ? game->title : std::string();
         if (name.empty())
             for (const auto& kept : state_.kept_bottles) if (kept.game_id == id) name = kept_name(state_, kept);
-        if (name.empty()) name = "Steam app " + ToKey(id);
+        if (name.empty()) name = UnnamedGameTitle(id);
         if (filtered && state_.navigation.saves_filter != 0) {
             const auto cloud = state_.cloud.find(id);
             const bool installed = std::any_of(state_.installations.begin(), state_.installations.end(),

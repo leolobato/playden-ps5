@@ -19,6 +19,7 @@
 #include "epic/session_store.h"
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstdint>
 #include <functional>
@@ -125,6 +126,10 @@ class Session {
   Session& operator=(const Session&) = delete;
 
   RestoreOutcome Restore(const std::atomic<bool>& cancel);
+  // Waits until the saved session has been looked at: the first Restore ended (whatever it found), or a sign-in or
+  // sign-out settled the session first. True when settled; false on `cancel` or after `timeout`. Work that starts with
+  // Playden (a queued download) waits here so a session still being restored isn't taken for a sign-out.
+  bool WaitSettled(const std::atomic<bool>& cancel, std::chrono::milliseconds timeout);
 
   std::uint64_t BeginSignIn();
   void EndSignIn(std::uint64_t epoch);
@@ -146,6 +151,8 @@ class Session {
   void SetRevokedListener(std::function<void(std::uint64_t)> listener);
 
  private:
+  RestoreOutcome RestoreSession(const std::atomic<bool>& cancel);
+  void Settle();
   class Lines;
   void WipeLocked();
   void EnsureClientConfigLoaded(const std::atomic<bool>& cancel, Lines& lines);
@@ -168,6 +175,7 @@ class Session {
   bool config_fetched_remote_ = false;
 
   bool signed_in_ = false;
+  bool settled_ = false;  // see WaitSettled; guarded by mutex_, announced on refreshed_
   std::string refresh_token_;
   std::int64_t refresh_expires_at_ = 0;
   std::uint64_t disk_generation_ = 0;

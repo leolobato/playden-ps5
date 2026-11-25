@@ -65,6 +65,9 @@ bool operator<(const GameId& left, const GameId& right);
 // Row and file key: Steam "440", GOG "gog-<id>", Epic "epic-<id>", Local "local-<uuid>". ParseKey accepts only those
 // four forms, with canonical values.
 std::string ToKey(const GameId& id);
+// A game's name until its store says it ("Steam app 220", "Epic game", "GOG game", "Imported game"): a Steam app ID
+// names a Steam game on its own; another store's key is no name.
+std::string UnnamedGameTitle(const GameId& id);
 std::optional<GameId> ParseKey(std::string_view key);
 
 // Derived identifiers, [a-z0-9-] and at most 64 bytes. GOG's, Epic's and Local's install ID is their key.

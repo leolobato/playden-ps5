@@ -280,6 +280,33 @@ void Session::EnsureClientConfigLoaded(const std::atomic<bool>& cancel, Lines& l
 }
 
 RestoreOutcome Session::Restore(const std::atomic<bool>& cancel) {
+  auto outcome = RestoreSession(cancel);
+  Settle();
+  return outcome;
+}
+
+void Session::Settle() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    settled_ = true;
+  }
+  refreshed_.notify_all();
+}
+
+bool Session::WaitSettled(const std::atomic<bool>& cancel, std::chrono::milliseconds timeout) {
+  const auto until = std::chrono::steady_clock::now() + timeout;
+  std::unique_lock<std::mutex> lock(mutex_);
+  while (!settled_) {
+    if (cancel.load()) return false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now >= until) return false;
+    // Wakes for a settle, and at least every 100 ms to see the cancel flag.
+    refreshed_.wait_for(lock, std::min<std::chrono::steady_clock::duration>(until - now, std::chrono::milliseconds(100)));
+  }
+  return true;
+}
+
+RestoreOutcome Session::RestoreSession(const std::atomic<bool>& cancel) {
   Lines lines(log_);
   RestoreOutcome outcome;
   std::uint64_t generation = 0;
@@ -548,6 +575,7 @@ DevicePollOutcome Session::PollDeviceSignIn(std::string_view device_code, std::u
     identity_.account_id = polled.tokens.account_id;
     identity_.account_key = key;
     signed_in_ = true;
+    settled_ = true;
     epoch_ = 0;
     outcome.generation = ++generation_;
     outcome.display_name = polled.tokens.display_name;
@@ -751,6 +779,7 @@ SaveResult Session::SignOut() {
   ++generation_;
   epoch_ = 0;
   WipeLocked();
+  settled_ = true;
   refreshed_.notify_all();
   auto cleared = store_.Clear();
   lines.Add(cleared.ok ? Line("sign-out", "ok") : "sign-out result=failed reason=" + cleared.reason);

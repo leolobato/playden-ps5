@@ -7,6 +7,7 @@
 #include "homebrew/simulation.hpp"
 #include "stores/epic.h"
 #include "stores/epic_details.h"
+#include "stores/epic_install.h"
 #include "stores/epic_library.h"
 #include "stores/registry.h"
 
@@ -35,6 +36,12 @@ EpicServices::EpicServices(EpicWiringConfig config) : config_(std::move(config))
   session_ = std::make_unique<epic::Session>(*store_, transport(), std::move(session_opts));
 
   cache_ = std::make_unique<LibraryCache>(*config_.library_storage, "library-epic-");
+
+  const std::string install_logs = config_.install_log_directory.empty() ? logs : config_.install_log_directory;
+  install_runner_ = std::make_unique<stores::EpicInstallRunner>(
+      *session_, transport, config_.content_language, config_.launcher_exe_path,
+      [install_logs](const std::string& line) { app::AppendLogLine(install_logs, "install.log", line); },
+      config_.free_bytes);
 
   stores::EpicAccount::Options account_opts;
   account_opts.log = epic_log;
@@ -67,7 +74,10 @@ void EpicServices::Register(stores::Registry& registry, Simulation& model) {
   if (owned_library_) registry.Add(std::move(owned_library_));
   if (owned_details_) registry.Add(std::unique_ptr<stores::DetailsSource>(std::move(owned_details_)));
   model.SetEpicStoreEnabled(true);
+  model.SetStoreInstalls(Store::kEpic, true);
 }
+
+installs::InstallRunner* EpicServices::install_runner() const { return install_runner_.get(); }
 
 void EpicServices::SetStaySignedIn(bool stay) {
   account_->SetPersist(stay, [logs = config_.log_directory](const epic::SaveResult& moved) {
