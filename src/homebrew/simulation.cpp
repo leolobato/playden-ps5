@@ -9758,7 +9758,8 @@ void Simulation::rebuild_view() {
                     if (settings_values.launch && settings_values.launch->id == rt::kProgramEntryId)
                         item.subtitle = "From the game folder: " + settings_values.launch->executable + ".";
                     else if (rt::ProgramInsteadOfSteamDefault(RecipeFor(settings_game), settings_values.launch))
-                        item.subtitle = "Found in the game's files: Steam's default program only starts the game.";
+                        item.subtitle = "Found in the game's files: " + std::string(Traits(settings_game.store).name) +
+                                        "'s default program only starts the game.";
                     else if (!settings_values.launch) item.subtitle = "Pick the game's program from its folder.";
                 }
                 else if (id.rfind("button.", 0) == 0) item.value = binding_label(value.value);
@@ -11343,8 +11344,9 @@ void Simulation::rebuild_view() {
                 rt::EffectiveSettings values;
                 if (EffectiveSettingsFor(game->id, &values))
                     if (const auto program = rt::ProgramInsteadOfSteamDefault(RecipeFor(game->id), values.launch)) {
-                        hint = "Starts " + program->substr(program->rfind('/') + 1) +
-                               " because Steam's default program only starts the game. You can change it in Game settings.";
+                        hint = "Starts " + program->substr(program->rfind('/') + 1) + " because " +
+                               std::string(Traits(game->id.store).name) +
+                               "'s default program only starts the game. You can change it in Game settings.";
                         program_note = true;
                     }
             }

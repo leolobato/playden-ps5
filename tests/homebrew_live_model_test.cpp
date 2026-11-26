@@ -1883,6 +1883,54 @@ void live_my_presets_from_game(const std::filesystem::path& base) {
 
 // Steam's default only starts the game, so Playden starts a program found in the game's files: the game page says which
 // and where to change it, and the note goes once the player picks Steam's option.
+// The same note for an Epic game names Epic's default program, not Steam's.
+void live_names_program_found_instead_of_epic_default(const std::filesystem::path& base) {
+    using playden::homebrew::TitleActivity;
+    std::filesystem::create_directories(base);
+    auto model = make_live(base);
+    model.SetGameSettingsFile(base / "epic-swap-settings.json");
+    model.SetSettingsData({{"playden-default", "Playden default", "Most games", "", {}}}, {});
+    model.SetEpicStoreEnabled(true);
+    AccountUpdate account;
+    account.store = playden::Store::kEpic;
+    account.authentication = AuthState::SignedIn;
+    account.id = "account";
+    account.display_name = "Owner";
+    model.UpdateAccount(account);
+    const playden::GameId epic{playden::Store::kEpic, "ad210330aa424a0f843d501ca26f8488"};
+    playden::GameSummary game;
+    game.id = epic;
+    game.title = "Fallout";
+    playden::homebrew::LibraryUpdate update;
+    update.source = playden::Store::kEpic;
+    update.games = {game};
+    update.cache_available = true;
+    update.retrieved_at = 100;
+    check(model.UpdateLibrary(std::move(update)), "epic swap: library delivered");
+    model.UpdateInstalls({}, {{epic, 1024, "internal", true}});
+    playden::runtime::GameRecipe recipe;
+    recipe.id = playden::GeneratedRecipeId(epic);
+    recipe.version = 2;
+    recipe.game = epic;
+    recipe.app_id = 4026531886u;
+    recipe.name = game.title;
+    recipe.launch_entries = {{"game", "falloutwHR.exe", "Fallout 1 English/falloutwHR.exe", "", ""},
+                             {"launch-1", "Fallout", "Launcher.exe", "", ""}};
+    model.SetGeneratedRecipes({recipe});
+    playden::homebrew::LiveRuntimeGame runtime;
+    runtime.game_id = epic;
+    runtime.status = "Ready";
+    runtime.ready = runtime.prepared = runtime.has_title = runtime.can_play = true;
+    runtime.launch_entry_id = "game";
+    runtime.activity = TitleActivity::Stopped;
+    model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, {runtime});
+    check(model.action("details:" + playden::ToKey(epic)), "epic swap: open details");
+    const auto* hint = find_row(model, "details-hint");
+    check(hint && hint->title == "Starts falloutwHR.exe because Epic's default program only starts the game. "
+                                 "You can change it in Game settings.",
+          "epic swap: the note names Epic's default program");
+}
+
 void live_names_program_found_instead_of_steam_default(const std::filesystem::path& base) {
     using playden::homebrew::GameId;
     using playden::homebrew::TitleActivity;
@@ -5120,6 +5168,7 @@ int main() {
     live_my_presets_from_game(base / "my-presets-from-game");
     live_my_presets_sheets(base / "my-presets-sheets");
     live_names_program_found_instead_of_steam_default(base);
+    live_names_program_found_instead_of_epic_default(base / "epic-swap");
     live_runs_setup_program_once(base);
     live_imported_game_steam_app_id(base);
     live_linked_long_recipe_id(base / "linked");
