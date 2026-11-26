@@ -489,6 +489,9 @@ struct EffectiveSettings {
   // [launcher] chain_hops for a game started through a launcher: the recipe's, when the title's runtime reads it
   // (KitCapabilities::launcher_chain_hops); 0 writes nothing.
   int launcher_chain_hops = 0;
+  // Whether the title's runtime reads chain_hops at all: an Epic profile then asks for one hop (epic-launch.exe starts
+  // the game, and nothing the game starts restarts the title) unless the recipe names its own.
+  bool launcher_chain_hops_available = false;
   // The player's names for layouts (their layout templates), by ControllerLayoutNameKey: the switch notice names the
   // game's own controls by them. Built-in templates are named without it.
   std::map<std::string, std::string> layout_names;

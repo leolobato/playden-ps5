@@ -336,6 +336,41 @@ void TestRenderProsperoProfileForEpic() {
   CHECK(profile.text.find("arguments =") == std::string::npos);
   CHECK(profile.text.find("\n[launcher]\n") != std::string::npos);
   CHECK(profile.text.find("chain = off") == std::string::npos);
+  // A runtime kit without launcher-chain-hops: the chain records every program, as before.
+  CHECK(profile.text.find("chain_hops") == std::string::npos);
+
+  // With it, an Epic profile asks for one hop: epic-launch.exe starts the game, and a crash reporter the game starts
+  // doesn't restart the title when the game ends. A recipe's own value wins.
+  {
+    KitCapabilities hops_kit = kit;
+    hops_kit.launcher_chain_hops = true;
+    EffectiveSettings hop_settings;
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {}, hops_kit, &hop_settings, &err));
+    ProsperoProfile hop_profile;
+    CHECK(RenderProsperoProfile(recipe, hop_settings, target, &hop_profile, &why));
+    const auto launcher = hop_profile.text.find("\n[launcher]\n");
+    CHECK(launcher != std::string::npos);
+    CHECK(hop_profile.text.find("\nchain_hops = 1\n", launcher) != std::string::npos);
+    auto own = recipe;
+    own.launcher_chain_hops = 2;
+    CHECK(BuildEffectiveSettings(own, nullptr, {}, hops_kit, &hop_settings, &err));
+    CHECK(RenderProsperoProfile(own, hop_settings, target, &hop_profile, &why));
+    CHECK(hop_profile.text.find("\nchain_hops = 2\n") != std::string::npos);
+    // Touchpad hold on Switch to Mouse writes its own [launcher] lines: the hop limit stays in them.
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {{"touchpad_hold", "mouse"}}, hops_kit, &hop_settings, &err));
+    CHECK(RenderProsperoProfile(recipe, hop_settings, target, &hop_profile, &why));
+    CHECK(hop_profile.text.find("\n[launcher]\nchain_hops = 1\nlabel = Mouse\n") != std::string::npos);
+    CHECK(hop_profile.text.find("chain = off") == std::string::npos);
+    CHECK(BuildEffectiveSettings(own, nullptr, {{"touchpad_hold", "mouse"}}, hops_kit, &hop_settings, &err));
+    CHECK(RenderProsperoProfile(own, hop_settings, target, &hop_profile, &why));
+    CHECK(hop_profile.text.find("\n[launcher]\nchain_hops = 2\nlabel = Mouse\n") != std::string::npos);
+    // Not an Epic profile: nothing unless the recipe asks (game_settings test).
+    ProfileTarget plain = target;
+    plain.epic_launcher_executable.clear();
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {}, hops_kit, &hop_settings, &err));
+    CHECK(RenderProsperoProfile(recipe, hop_settings, plain, &hop_profile, &why));
+    CHECK(hop_profile.text.find("chain_hops") == std::string::npos);
+  }
 
   // Publication contract regression check: plan.registry[0] must bind to profile.app.executable basename
   // (epic-launch.exe, kept on default Windows 10 for WinHttp TLS), never HorizonChase.exe.

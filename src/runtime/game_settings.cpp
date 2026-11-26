@@ -1493,6 +1493,7 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   out.helper_launcher_identity = kit.helper_launcher_identity;
   out.helper_launcher_identity_needs_update = kit.helper_launcher_identity_needs_update;
   out.launcher_chain_hops = kit.launcher_chain_hops ? recipe.launcher_chain_hops : 0;
+  out.launcher_chain_hops_available = kit.launcher_chain_hops;
 
   // A controller preset (runtime/input/<name>.input) brings its own mode, pointer stick and speed. Rows set less
   // deliberately than the preset show the preset's values, so the sheet tells the truth and Pointer speed can be tuned.
@@ -2124,6 +2125,11 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   const bool user_launcher_section = StartsThroughLauncher(settings);
   const bool touchpad_section = !user_launcher_section && touchpad_hold.available && touchpad_hold.value == "mouse";
   const bool launcher_section = user_launcher_section || (epic_launcher_section && !touchpad_section);
+  // Epic: one hop (epic-launch.exe -> the game), so a crash reporter the game starts doesn't restart the title when the
+  // game ends. A launcher the player turned on, or the recipe's own value, keeps what it asks for.
+  const int chain_hops = settings.launcher_chain_hops > 0 ? settings.launcher_chain_hops
+                         : (epic_launcher_section && !user_launcher_section && settings.launcher_chain_hops_available) ? 1
+                                                                                                                         : 0;
   if (launcher_section) {
     const auto label = [](const char* id, const std::string& choice) {
       for (const auto& option : FindSetting(id)->choices)
@@ -2134,7 +2140,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
         settings.values.at("launcher_controller_preset").available ? value("launcher_controller_preset") : std::string("mouse");
     const auto& rows = ControllerPresetInputs().at(launcher_preset);
     text += "\n[launcher]\nlabel = " + label("launcher_controller_preset", launcher_preset) + "\n";
-    if (settings.launcher_chain_hops > 0) text += "chain_hops = " + std::to_string(settings.launcher_chain_hops) + "\n";
+    if (chain_hops > 0) text += "chain_hops = " + std::to_string(chain_hops) + "\n";
     text += "game_label = " + game_controls_label() + "\n";
     text += "mode = " + rows.at("controller") + "\nmouse = " + rows.at("pointer_stick") + "\n";
     if (rows.count("pointer_speed")) text += "mouse_speed = " + rows.at("pointer_speed") + "\n";
@@ -2149,7 +2155,10 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   std::string held_mode;
   const bool held_map = touchpad_section && held_row.available && !held_row.value.empty() &&
                         ParseControllerLayout(held_row.value, &held_layout, nullptr) && !held_layout.empty();
-  const char* chain_line = epic_launcher_section ? "" : "chain = off\n";
+  // Epic's chain stays on, with its hop limit.
+  const std::string chain_line = !epic_launcher_section ? std::string("chain = off\n")
+                                 : chain_hops > 0       ? "chain_hops = " + std::to_string(chain_hops) + "\n"
+                                                        : std::string();
   if (held_map) {
     // Named by the template it was copied from (its stored mode), played in the mode the game can take.
     const auto stored = OptionalValue(settings, "touchpad_hold_controller").available ? value("touchpad_hold_controller")
@@ -2163,7 +2172,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
     else
       for (const auto& item : ControllerLayoutTemplates())
         if (item.text == canonical && item.mode == stored) held_label = item.name;
-    text += std::string("\n[launcher]\n") + chain_line + "label = " + held_label + "\n";
+    text += "\n[launcher]\n" + chain_line + "label = " + held_label + "\n";
     text += "game_label = " + game_controls_label() + "\n";
     text += "map = 1\nmode = " + mode + "\n";
     for (const auto& line : ControllerLayoutLines(held_layout)) text += line + "\n";
@@ -2385,7 +2394,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   features.long_arguments = settings.long_profile || arguments.size() > kProsperoMaxArgumentBytes;
   features.launcher_section = launcher_section || touchpad_section;
   features.launcher_chain_off = touchpad_section && !epic_launcher_section;
-  features.launcher_chain_hops = launcher_section && settings.launcher_chain_hops > 0;
+  features.launcher_chain_hops = (launcher_section || (touchpad_section && epic_launcher_section)) && chain_hops > 0;
   features.helper_section = helper_section || launcher_helper;
   features.steam_section = steam_section;
   if (!CheckProsperoProfile(text, &why, features)) return fail("generated profile is invalid: " + why);
