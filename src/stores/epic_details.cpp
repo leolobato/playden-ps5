@@ -4,6 +4,12 @@
 #include "epic/api.h"
 #include "epic/manifest.h"
 #include "epic/path_rules.h"
+#include "epic/update_diff.h"
+
+#include <sys/stat.h>
+
+#include <cerrno>
+#include <cstdio>
 
 #include <algorithm>
 #include <string_view>
@@ -79,6 +85,10 @@ EpicDetailsSource::EpicDetailsSource(epic::Session& session, std::function<epic:
 
 EpicDetailsSource::~EpicDetailsSource() { Shutdown(); }
 
+void EpicDetailsSource::SetInstalled(InstalledLookup installed) { installed_ = std::move(installed); }
+
+void EpicDetailsSource::SetInstallRoot(RootLookup root) { install_root_ = std::move(root); }
+
 void EpicDetailsSource::Log(const std::string& line) const {
   if (log_) log_(line);
 }
@@ -101,6 +111,13 @@ void EpicDetailsSource::ResetLocked(std::uint64_t generation) {
   pending_.clear();
   requested_.clear();
   events_.clear();
+  check_ = {};
+  check_pending_.clear();
+  check_waiting_.clear();
+  ++check_serial_;
+  measure_pending_.clear();
+  measure_requested_.clear();
+  measured_.clear();
 }
 
 void EpicDetailsSource::Invalidate(std::uint64_t generation) {
@@ -134,24 +151,103 @@ void EpicDetailsSource::Queue(const GameId& id, std::uint64_t generation, bool f
   requested_.insert(id);
   if (first) pending_.push_front(id);
   else pending_.push_back(id);
-  wake_.notify_one();
+  wake_.notify_all();
+}
+
+bool EpicDetailsSource::CheckRoomLocked() const {
+  const auto waiting = std::count_if(events_.begin(), events_.end(), [](const Event& event) { return event.check != 0; });
+  return static_cast<std::size_t>(waiting) < kMaximumEvents;
+}
+
+void EpicDetailsSource::PushLocked(GameDetails details, std::uint64_t check) {
+  // kMaximumEvents pages' answers waiting: the oldest goes (its page asks again). A check's answers are never dropped
+  // and never push a page's out: the worker takes no more of the check while kMaximumEvents of them wait.
+  if (check == 0) {
+    const auto pages = std::count_if(events_.begin(), events_.end(), [](const Event& event) { return event.check == 0; });
+    if (static_cast<std::size_t>(pages) >= kMaximumEvents) {
+      const auto page =
+          std::find_if(events_.begin(), events_.end(), [](const Event& event) { return event.check == 0; });
+      requested_.erase(page->details.id);
+      events_.erase(page);
+    }
+  }
+  events_.push_back({std::move(details), check});
 }
 
 std::vector<GameDetails> EpicDetailsSource::Pump(std::size_t maximum) {
-  std::lock_guard<std::mutex> lock(mutex_);
   std::vector<GameDetails> out;
-  const std::size_t count = std::min(maximum, events_.size());
-  out.reserve(count);
-  for (std::size_t i = 0; i < count; ++i) {
-    out.push_back(std::move(events_.front()));
-    events_.pop_front();
+  bool taken = false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    while (!events_.empty() && out.size() < maximum) {
+      auto& event = events_.front();
+      if (event.details.account_generation == generation_) {
+        // The check counts a game once its answer is handed out, so its progress never runs ahead of the answers.
+        if (event.check != 0 && event.check == check_serial_ && check_waiting_.erase(event.details.id)) {
+          ++check_.answered;
+          if (event.details.failed) ++check_.failed;
+        }
+        out.push_back(std::move(event.details));
+      }
+      events_.pop_front();
+      taken = true;
+    }
   }
+  // Room for the check's next answers.
+  if (taken) wake_.notify_all();
   return out;
 }
 
-void EpicDetailsSource::PushLocked(GameDetails details) {
-  if (events_.size() >= kMaximumEvents) events_.pop_front();
-  events_.push_back(std::move(details));
+bool EpicDetailsSource::CheckInstalled(const std::vector<GameId>& ids, std::uint64_t generation) {
+  if (generation == 0) return false;
+  std::deque<GameId> games;
+  std::set<GameId> seen;
+  for (const auto& id : ids)
+    if (id.store == Store::kEpic && id.valid() && seen.insert(id).second) games.push_back(id);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || !started_ || generation < generation_) return false;
+    if (generation != generation_) ResetLocked(generation);
+    if (check_.total && !check_.done()) return false;
+    if (games.empty()) return false;
+    check_ = {};
+    check_waiting_.clear();
+    ++check_serial_;
+    check_.account_generation = generation;
+    check_.total = games.size();
+    check_pending_ = std::move(games);
+  }
+  wake_.notify_all();
+  return true;
+}
+
+steam::InstalledCheck EpicDetailsSource::CheckProgress() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return check_;
+}
+
+bool EpicDetailsSource::Measure(const steam::SizeRequest& request, std::uint64_t generation) {
+  if (!request.update || request.id.store != Store::kEpic || !request.id.valid() || generation == 0) return false;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || !started_ || generation < generation_) return false;
+    if (generation != generation_) ResetLocked(generation);
+    if (measure_requested_.count(request)) return true;
+    if (measure_pending_.size() >= kMaximumPending) return false;
+    measure_requested_.insert(request);
+    measure_pending_.push_back(request);
+  }
+  wake_.notify_all();
+  return true;
+}
+
+std::vector<steam::MeasuredSize> EpicDetailsSource::PumpMeasured() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<steam::MeasuredSize> result;
+  for (auto& size : measured_)
+    if (size.account_generation == generation_) result.push_back(std::move(size));
+  measured_.clear();
+  return result;
 }
 
 void EpicDetailsSource::Shutdown() {
@@ -161,6 +257,8 @@ void EpicDetailsSource::Shutdown() {
     stopping_ = true;
     if (active_cancel_) active_cancel_->store(true);
     pending_.clear();
+    check_pending_.clear();
+    measure_pending_.clear();
     events_.clear();
   }
   wake_.notify_all();
@@ -169,42 +267,73 @@ void EpicDetailsSource::Shutdown() {
   joined_ = true;
 }
 
+void EpicDetailsSource::EnsureTransport() {
+  if (transport_made_) return;
+  transport_ = make_transport_ ? make_transport_() : epic::Transport{};
+  if (!transport_) {
+    transport_ = [](const steam::HttpRequest&, const std::atomic<bool>&) {
+      steam::HttpResponse r;
+      r.error = steam::HttpError::kInitializationFailed;
+      return r;
+    };
+  }
+  transport_made_ = true;
+}
+
 void EpicDetailsSource::Run() {
   for (;;) {
+    enum class Job { kPage, kCheck, kMeasure };
+    Job job = Job::kPage;
     GameId id;
-    std::uint64_t generation = 0;
-    std::shared_ptr<std::atomic<bool>> cancel;
+    steam::SizeRequest size;
+    std::uint64_t generation = 0, check = 0;
+    auto cancel = std::make_shared<std::atomic<bool>>(false);
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      wake_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+      wake_.wait(lock, [this] {
+        return stopping_ || !pending_.empty() || (!check_pending_.empty() && CheckRoomLocked()) ||
+               !measure_pending_.empty();
+      });
       if (stopping_) return;
-      if (pending_.empty()) continue;
-      id = pending_.front();
-      pending_.pop_front();
+      // Pages first, then the installed check, then updates' sizes.
+      if (!pending_.empty()) {
+        id = pending_.front();
+        pending_.pop_front();
+      } else if (!check_pending_.empty() && CheckRoomLocked()) {
+        job = Job::kCheck;
+        id = check_pending_.front();
+        check_pending_.pop_front();
+        ++check_.asked;
+        check_waiting_.insert(id);
+        requested_.insert(id);
+        check = check_serial_;
+      } else {
+        job = Job::kMeasure;
+        size = measure_pending_.front();
+        measure_pending_.pop_front();
+      }
       generation = generation_;
-      cancel = std::make_shared<std::atomic<bool>>(false);
       active_cancel_ = cancel;
     }
-
-    if (!transport_made_) {
-      transport_ = make_transport_ ? make_transport_() : epic::Transport{};
-      if (!transport_) {
-        transport_ = [](const steam::HttpRequest&, const std::atomic<bool>&) {
-          steam::HttpResponse r;
-          r.error = steam::HttpError::kInitializationFailed;
-          return r;
-        };
-      }
-      transport_made_ = true;
+    EnsureTransport();
+    if (job == Job::kMeasure) {
+      auto measured = MeasureUpdate(size, generation, *cancel);
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (active_cancel_ == cancel) active_cancel_.reset();
+      if (stopping_) return;
+      if (cancel->load() || generation != generation_) continue;
+      measure_requested_.erase(size);
+      measured_.push_back(std::move(measured));
+      continue;
     }
-
     GameDetails details = Fetch(id, generation, *cancel);
     std::lock_guard<std::mutex> lock(mutex_);
-    active_cancel_.reset();
-    if (!stopping_ && generation == generation_ && !cancel->load()) {
-      if (details.failed) requested_.erase(id);
-      PushLocked(std::move(details));
-    }
+    if (active_cancel_ == cancel) active_cancel_.reset();
+    if (stopping_) return;
+    // Invalidate, or a newer sign-in, came meanwhile: the answer is dropped.
+    if (cancel->load() || generation != generation_) continue;
+    if (details.failed) requested_.erase(id);
+    PushLocked(std::move(details), check);
   }
 }
 
@@ -237,42 +366,58 @@ bool EpicDetailsSource::EnsureOwnedAssets(std::string_view access_token, std::ui
   return true;
 }
 
+bool EpicDetailsSource::Ready(const std::atomic<bool>& cancel, epic::AccessToken* token, epic::ApiStatus* status) {
+  *token = session_.Token(cancel);
+  if (token->status != epic::AccessToken::Status::kOk) {
+    *status = token->status == epic::AccessToken::Status::kNetwork ? epic::ApiStatus::kNetwork
+                                                                    : epic::ApiStatus::kUnauthorized;
+    return false;
+  }
+  *status = epic::ApiStatus::kNetwork;
+  if (!EnsureOwnedAssets(token->token, token->generation, cancel, status) &&
+      *status == epic::ApiStatus::kUnauthorized) {
+    session_.InvalidateAccessToken(token->generation, token->token);
+    token->Wipe();
+    *token = session_.Token(cancel);
+    if (token->status == epic::AccessToken::Status::kOk) EnsureOwnedAssets(token->token, token->generation, cancel, status);
+  }
+  return *status == epic::ApiStatus::kOk;
+}
+
 GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation, const std::atomic<bool>& cancel) {
   GameDetails out;
   out.id = id;
   out.account_generation = generation;
-
-  auto token = session_.Token(cancel);
-  if (token.status != epic::AccessToken::Status::kOk) {
-    out.failed = true;
-    Log("details result=no_token");
+  // An installed game: whether Epic's live build is still the one it holds.
+  const auto record = installed_ ? installed_(id) : std::nullopt;
+  const auto no_update = [&] {
+    if (record) Log("details update result=none");
+  };
+  const auto not_installable = [&](const char* reason, const char* kind) {
+    out.available = true;
+    out.windows_installable = false;
+    out.reason = reason;
+    Log(std::string("details result=") + kind);
+    no_update();
     return out;
-  }
+  };
 
+  epic::AccessToken token;
   epic::ApiStatus assets_status = epic::ApiStatus::kNetwork;
-  if (!EnsureOwnedAssets(token.token, token.generation, cancel, &assets_status) &&
-      assets_status == epic::ApiStatus::kUnauthorized) {
-    session_.InvalidateAccessToken(token.generation, token.token);
-    token = session_.Token(cancel);
-    if (token.status == epic::AccessToken::Status::kOk) {
-      EnsureOwnedAssets(token.token, token.generation, cancel, &assets_status);
-    }
-  }
-  if (assets_status != epic::ApiStatus::kOk) {
+  if (!Ready(cancel, &token, &assets_status)) {
+    const bool no_token = token.status != epic::AccessToken::Status::kOk;
+    token.Wipe();
     out.failed = true;
-    Log("details result=assets_failed");
+    Log(no_token ? "details result=no_token" : "details result=assets_failed");
     return out;
   }
 
   const auto found_asset = assets_by_catalog_.find(id.value);
   if (found_asset == assets_by_catalog_.end()) {
-    out.available = true;
-    out.windows_installable = false;
-    out.reason = kNoWindowsReason;
-    Log("details result=no_windows");
-    return out;
+    token.Wipe();
+    return not_installable(kNoWindowsReason, "no_windows");
   }
-  const auto& asset = found_asset->second;
+  const auto asset = found_asset->second;
 
   std::optional<epic::CatalogItem> catalog;
   if (auto cached = catalog_cache_.Load(asset.namespace_id, asset.catalog_item_id)) {
@@ -287,12 +432,10 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
       catalog_cache_.Save(epic::CachedCatalogItem{0, fetched.item});
       catalog = std::move(fetched.item);
     } else if (fetched.status == epic::ApiStatus::kNotFound) {
-      out.available = true;
-      out.windows_installable = false;
-      out.reason = kNoWindowsReason;
-      Log("details result=catalog_missing");
-      return out;
+      token.Wipe();
+      return not_installable(kNoWindowsReason, "catalog_missing");
     } else {
+      token.Wipe();
       out.failed = true;
       Log("details result=catalog_failed");
       return out;
@@ -300,30 +443,21 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
   }
 
   if (!catalog->third_party_store.empty()) {
-    out.available = true;
-    out.windows_installable = false;
-    out.reason = kPartnerLauncherReason;
-    Log("details result=partner_launcher");
-    return out;
+    token.Wipe();
+    return not_installable(kPartnerLauncherReason, "partner_launcher");
   }
   if (catalog->requires_ownership_token) {
-    out.available = true;
-    out.windows_installable = false;
-    out.reason = kOwnershipTokenUnsupportedReason;
-    Log("details result=ownership_token_unsupported");
-    return out;
+    token.Wipe();
+    return not_installable(kOwnershipTokenUnsupportedReason, "ownership_token_unsupported");
   }
 
   auto cfg = session_.config();
   auto loc = epic::FetchManifestLocation(transport_, cfg, asset.namespace_id, asset.catalog_item_id, asset.app_name,
                                          token.token, cancel);
+  token.Wipe();
   if (loc.status == epic::ApiStatus::kNotFound) {
     cfg.Wipe();
-    out.available = true;
-    out.windows_installable = false;
-    out.reason = kNoWindowsReason;
-    Log("details result=manifest_missing");
-    return out;
+    return not_installable(kNoWindowsReason, "manifest_missing");
   }
   if (loc.status != epic::ApiStatus::kOk) {
     cfg.Wipe();
@@ -331,6 +465,7 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     Log("details result=manifest_loc_failed");
     return out;
   }
+  latest_builds_[id.value] = loc.location.build_version + "\n" + loc.location.sha1;
 
   auto raw = epic::DownloadVerifiedManifest(transport_, cfg, loc.location, cancel);
   cfg.Wipe();
@@ -344,6 +479,7 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
   epic::Manifest manifest;
   const auto parsed = epic::ParseManifest(raw.bytes.data(), raw.bytes.size(), loc.location.secrets, &manifest);
   loc.location.WipeSecrets();
+  raw.bytes = {};
   if (parsed != epic::ManifestStatus::kOk) {
     out.failed = true;
     Log("details result=manifest_parse_failed");
@@ -352,11 +488,7 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
 
   std::string launch_exe;
   if (!NormalizeRelativeLaunchExe(manifest.meta.launch_exe, &launch_exe)) {
-    out.available = true;
-    out.windows_installable = false;
-    out.reason = kNoWindowsReason;
-    Log("details result=no_launch_exe");
-    return out;
+    return not_installable(kNoWindowsReason, "no_launch_exe");
   }
 
   const auto sizes = epic::MeasureManifestSelection(manifest);
@@ -370,7 +502,134 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
   launch.arguments = JoinArguments(manifest.meta.launch_command, catalog->additional_command_line);
   out.launches.push_back(std::move(launch));
   Log("details result=ok");
+  if (record) {
+    // Builds are opaque: another build version or another manifest is an update.
+    const char* update = "none";
+    if (record->epic) {
+      update = "current";
+      if (loc.location.build_version != record->epic->build_version || loc.location.sha1 != record->epic->manifest_sha1) {
+        out.update.newer = true;
+        out.update.target = epic::UpdateTarget(loc.location.build_version, loc.location.sha1);
+        update = "newer";
+      }
+    }
+    Log(std::string("details update result=") + update);
+  }
   return out;
+}
+
+steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& request, std::uint64_t generation,
+                                                     const std::atomic<bool>& cancel) {
+  steam::MeasuredSize result;
+  result.request = request;
+  result.account_generation = generation;
+  std::uint64_t changed = 0, removed = 0;
+  const auto answer = [&](const char* kind, const char* why, bool cached = false) {
+    char line[160];
+    std::snprintf(line, sizeof(line), "details size result=%s changed=%llu removed=%llu%s%s%s", kind,
+                  static_cast<unsigned long long>(changed), static_cast<unsigned long long>(removed),
+                  why ? " why=" : "", why ? why : "", cached ? " cached=1" : "");
+    Log(line);
+    return result;
+  };
+  const auto record = installed_ ? installed_(request.id) : std::nullopt;
+  if (!record || !record->epic) return answer("skipped", "no_record");
+  const auto root = install_root_ ? install_root_(request.id) : std::nullopt;
+  if (!root || root->empty() || root->front() != '/') return answer("skipped", "no_root");
+  {
+    // An update under way: its own staging says what changes, and the installed plan may be on its way out.
+    const auto state = *root + "/" + installs::kUpdateDirName + "/" + installs::kUpdateStateName;
+    struct stat info {};
+    if (::lstat(state.c_str(), &info) == 0 || errno != ENOENT) return answer("skipped", "updating");
+  }
+
+  // Measured before: the folder, the installed build and the one Epic last named for the game decide.
+  if (measured_generation_ != generation) {
+    measured_updates_.clear();
+    measured_generation_ = generation;
+  }
+  const auto installed_build = record->epic->build_version + "\n" + record->epic->manifest_sha1;
+  const auto key = [&](const std::string& latest) { return *root + "\n" + installed_build + "\n" + latest; };
+  const auto remember = [&](const std::string& latest) {
+    measured_updates_[key(latest)] = {result.download_bytes, result.staged_bytes, result.install_bytes, result.target,
+                                      changed, removed};
+  };
+  if (const auto latest = latest_builds_.find(request.id.value); latest != latest_builds_.end()) {
+    if (const auto known = measured_updates_.find(key(latest->second)); known != measured_updates_.end()) {
+      result.measured = true;
+      result.download_bytes = known->second.download_bytes;
+      result.staged_bytes = known->second.staged_bytes;
+      result.install_bytes = known->second.install_bytes;
+      result.target = known->second.target;
+      changed = known->second.changed;
+      removed = known->second.removed;
+      return answer("measured", nullptr, true);
+    }
+  }
+
+  epic::AccessToken token;
+  epic::ApiStatus status = epic::ApiStatus::kNetwork;
+  if (!Ready(cancel, &token, &status)) {
+    token.Wipe();
+    result.failed = true;
+    return answer("failed", status == epic::ApiStatus::kNetwork ? "network" : "signed_out");
+  }
+  const auto found_asset = assets_by_catalog_.find(request.id.value);
+  if (found_asset == assets_by_catalog_.end()) {
+    token.Wipe();
+    return answer("skipped", "not_owned");
+  }
+  const auto asset = found_asset->second;
+  auto cfg = session_.config();
+  auto loc = epic::FetchManifestLocation(transport_, cfg, asset.namespace_id, asset.catalog_item_id, asset.app_name,
+                                         token.token, cancel);
+  token.Wipe();
+  if (loc.status != epic::ApiStatus::kOk) {
+    cfg.Wipe();
+    if (loc.status == epic::ApiStatus::kNotFound) return answer("skipped", "no_build");
+    result.failed = true;
+    return answer("failed", cancel.load() ? "canceled" : "network");
+  }
+  const auto latest = loc.location.build_version + "\n" + loc.location.sha1;
+  latest_builds_[request.id.value] = latest;
+  result.target = epic::UpdateTarget(loc.location.build_version, loc.location.sha1);
+  if (loc.location.build_version == record->epic->build_version && loc.location.sha1 == record->epic->manifest_sha1) {
+    // The installed build is the live one: nothing to download.
+    cfg.Wipe();
+    loc.location.WipeSecrets();
+    result.measured = true;
+    result.install_bytes = record->install_bytes;
+    remember(latest);
+    return answer("measured", "current");
+  }
+  auto raw = epic::DownloadVerifiedManifest(transport_, cfg, loc.location, cancel);
+  cfg.Wipe();
+  if (raw.status != epic::ApiStatus::kOk) {
+    loc.location.WipeSecrets();
+    result.failed = true;
+    return answer("failed", cancel.load() ? "canceled" : "network");
+  }
+  epic::Manifest manifest;
+  const auto parsed = epic::ParseManifest(raw.bytes.data(), raw.bytes.size(), loc.location.secrets, &manifest);
+  loc.location.WipeSecrets();
+  raw.bytes = {};
+  if (parsed != epic::ManifestStatus::kOk) return answer("skipped", "damaged");
+  // Without a readable installed plan this is an estimate (every file counted): hashing a whole game here would hold
+  // every Epic page for minutes. Staging, on the install worker, hashes.
+  const epic::InstalledFiles installed(*root, /*hash_without_plan=*/false);
+  const auto measure = epic::MeasureUpdate(manifest, installed, cancel);
+  if (measure.canceled || cancel.load()) {
+    result.failed = true;
+    return answer("failed", "canceled");
+  }
+  changed = measure.changed;
+  removed = measure.removed;
+  result.measured = true;
+  result.download_bytes = measure.download_bytes;
+  result.staged_bytes = measure.staged_bytes;
+  result.install_bytes = measure.install_bytes;
+  remember(latest);
+  return answer("measured", nullptr);
 }
 
 }  // namespace playden::stores

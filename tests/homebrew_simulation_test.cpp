@@ -5576,6 +5576,33 @@ void gog_game_installs() {
 
 // A GOG-only player's updates: GOG's saved check lists its installed game in Manage Updates, and the game's page
 // offers Update… once GOG's details answer with one.
+// A newer build whose files are all the same (only its version or manifest changed): the Update sheet says nothing
+// downloads, not "Downloads , only the files that changed."
+void update_sheet_zero_bytes() {
+    const auto game = GameId::Gog(1000000001);
+    constexpr std::uint64_t kAccount = 0x8000000000000abcull;
+    Simulation live({}, {}, ModelMode::Live);
+    live.SetWallClock(1700000000);
+    live.SetGogStoreEnabled(true);
+    live.SetStoreInstalls(Store::kGog, true);
+    live.UpdateVolumes({{"internal", "Console storage", true, 825'000'000'000ull, 512'000'000'000ull}}, "internal");
+    live.UpdateAccount(gog(AuthState::SignedIn, "Synthetic GOG"));
+    check(live.UpdateLibrary(gog_library({{1000000001, "GOG one"}})), "GOG's game loads");
+    live.UpdateInstalls({}, {{game, 1'000'000'000ull, "internal", true}});
+    live.BeginUpdateCheckLoad(Store::kGog, kAccount);
+    playden::SavedUpdateCheck saved;
+    saved.checked_at = 1700000000 - 3600;
+    saved.games[game] = {true, false, 0, 0, 7, true};
+    live.ApplyUpdateCheck(Store::kGog, kAccount, saved);
+    check(live.action("details:" + playden::ToKey(game)), "the page opens");
+    live.UpdateAppDetails(game, 700'000'000ull, 1'200'000'000ull, true, {}, {}, {}, GameUpdate{true, false, 0, 0, 7, false});
+    choose(live, "details-update");
+    const auto& subtitle = live.view().subtitle;
+    check(subtitle.find("Nothing to download.") != std::string::npos &&
+              subtitle.find("Downloads ,") == std::string::npos,
+          "a zero-byte update says nothing downloads");
+}
+
 void gog_updates() {
     const auto game = GameId::Gog(1000000001);
     constexpr std::uint64_t kAccount = 0x8000000000000abcull;
@@ -5638,6 +5665,7 @@ void gog_updates() {
     check(subtitle.find("Steam") == std::string::npos, "the sheet names no Steam");
     const auto* confirm = row(live, "update-confirm");
     check(confirm && confirm->enabled && confirm->value == "400 MB", "Download and install, with the size");
+    // A newer build whose files are all the same (only its version changed): nothing to download, said so, not a blank.
     choose(live, "update-confirm");
     const auto requests = live.TakeInstallRequests();
     check(requests.size() == 1 && requests.front().kind == InstallRequestKind::Update && requests.front().game_id == game,
@@ -6006,6 +6034,7 @@ int main(int argc, char** argv) {
     gog_view::gog_game_installs();
     gog_view::steam_only_places();
     gog_view::gog_updates();
+    gog_view::update_sheet_zero_bytes();
     gog_view::gog_manage_dlc();
     clean();
     gog_view::gog_scenarios(fixtures);

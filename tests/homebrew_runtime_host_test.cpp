@@ -11498,6 +11498,97 @@ void EpicLaunchConfigFollowsThePublication() {
   host.Shutdown();
 }
 
+// An Epic game updated while Ready (its install record names a new build, and the update left its files-changed
+// marker) is set up again before it next starts: the next preparation rewrites C:\playden\epic-launch.txt from the
+// new record (its deployment ID, and the program a new build names), and the marker goes.
+void EpicUpdateRewritesLaunchConfig() {
+  using playden::GameId;
+  const auto epic = GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+  Fixture fixture;
+  GamesMove move;
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(playden::runtime::kKitLauncherMode);
+  unsigned uuids = 0;
+  auto config = MoveConfig(fixture, kit, &uuids, move);
+  const std::string console_root = "/data/playden-games/epic-0f8fad5bd9cb469fa16570867728950e";
+  const auto root = fixture.root / fs::path(console_root).relative_path();
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(root / "Game.exe", pe, 0644);
+  playden::installs::EpicRecord record;
+  record.build_version = "1.0";
+  record.manifest_sha1 = std::string(40, 'a');
+  record.namespace_id = "tulip";
+  record.catalog_item_id = "0f8fad5bd9cb469fa16570867728950e";
+  record.app_name = "Delores";
+  record.deployment_id = "dep_one";
+  Write(root / playden::installs::kInstallRecordName,
+        playden::installs::FormatEpicInstallRecord(epic, 4096, 1, "english", record, {{"Game.exe", "", "", "Delores"}}),
+        0644);
+  CHECK(chmod(root.c_str(), 0777) == 0);
+
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  const auto number = *host.RuntimeNumberFor(epic);
+  RuntimePrepareRequest request{number, console_root, "internal", "Delores (Epic)"};
+  request.game = epic;
+  request.launches = {{"", "Delores", "Game.exe", "", ""}};
+  const auto prepare = [&] {
+    host.Prepare(request);
+    const auto done = WaitFor(host, [number](const RuntimeSnapshot& s) {
+      return !s.preparing_app && (s.refusals.count(number) ||
+                                  (!s.installs.empty() && s.installs[0].state == PreparationState::kReady &&
+                                   !s.installs[0].files_changed));
+    }, 60);
+    if (done.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(number).c_str());
+    CHECK(!done.refusals.count(number) && done.installs.size() == 1);
+    return done;
+  };
+  const auto ready = prepare();
+  const auto prefix = fixture.root / "data/playden/games" / ready.installs[0].install_id / "library/prefixes/game";
+  const auto launch_config = prefix / "drive_c/playden/epic-launch.txt";
+  CHECK(Read(launch_config).find("deployment_id=dep_one\n") != std::string::npos);
+
+  // The update: a new build with a new deployment, the same program, and the marker the apply leaves.
+  record.build_version = "2.0";
+  record.manifest_sha1 = std::string(40, 'b');
+  record.deployment_id = "dep_two";
+  Write(root / playden::installs::kInstallRecordName,
+        playden::installs::FormatEpicInstallRecord(epic, 4096, 1, "english", record, {{"Game.exe", "", "", "Delores"}}),
+        0644);
+  Write(root / playden::installs::kFilesChangedName, "v1\n", 0666);
+  host.RecheckInstalls();
+  CHECK(WaitFor(host, [](const RuntimeSnapshot& s) { return !s.installs.empty() && s.installs[0].files_changed; }, 30)
+            .installs[0].files_changed);
+  prepare();
+  CHECK(Read(launch_config).find("deployment_id=dep_two\n") != std::string::npos);
+  CHECK(!fs::exists(root / playden::installs::kFilesChangedName));
+  CHECK(move.Logged("files changed app=" + std::to_string(number)));
+
+  // A build whose program moved: the record names the new one, which the next preparation starts.
+  Write(root / "Bin/Game2.exe", pe, 0644);
+  record.build_version = "3.0";
+  record.manifest_sha1 = std::string(40, 'c');
+  Write(root / playden::installs::kInstallRecordName,
+        playden::installs::FormatEpicInstallRecord(epic, 4096, 2, "english", record,
+                                                   {{"Bin/Game2.exe", "Bin", "", "Delores"}}),
+        0644);
+  Write(root / playden::installs::kFilesChangedName, "v1\n", 0666);
+  host.RecheckInstalls();
+  CHECK(WaitFor(host, [](const RuntimeSnapshot& s) { return !s.installs.empty() && s.installs[0].files_changed; }, 30)
+            .installs[0].files_changed);
+  request.launches = {{"", "Delores", "Bin/Game2.exe", "Bin", ""}};
+  prepare();
+  {
+    const auto text = Read(launch_config);
+    CHECK(text.find("executable_rel=Bin\\Game2.exe\n") != std::string::npos ||
+          text.find("executable_rel=Bin/Game2.exe\n") != std::string::npos);
+  }
+  host.Shutdown();
+}
+
 // Pause all in Queue (#880) holds a GOG game too: a finished GOG install asked to prepare while paused waits in the
 // queue without running a GOG step (its goggame-<id>.script's setIni) or writing a record, and Resume all prepares it
 // to Ready from its install record's programs.
@@ -13998,6 +14089,7 @@ int main(int argc, char** argv) {
   ImportedGameGetsFolderArt();
   GogScriptSetsIniAtEachStart();
   EpicLaunchConfigFollowsThePublication();
+  EpicUpdateRewritesLaunchConfig();
   PausedQueueHoldsGogPreparation();
   GogScriptSetsRegistryAtEachStart();
   GogRedistInstallsAtPlay();

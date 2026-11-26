@@ -103,6 +103,8 @@ bool WriteAllFd(int fd, std::string_view data) {
   return true;
 }
 
+}  // namespace
+
 bool SyncParentDir(const std::string& file_path) {
   const auto slash = file_path.rfind('/');
   if (slash == std::string::npos || slash == 0) return true;
@@ -113,8 +115,6 @@ bool SyncParentDir(const std::string& file_path) {
   ::close(fd);
   return ok;
 }
-
-}  // namespace
 
 PlanLayout InstallLayout(const std::string& root) {
   PlanLayout l;
@@ -328,6 +328,42 @@ bool ReadPlan(const std::string& plan_path, PlanHeader* header, std::vector<Plan
     }
   }
   return !reader.failed();
+}
+
+bool ReadPlanFiles(const std::string& plan_path, PlanHeader* header,
+                   const std::function<void(const std::string& path, std::uint64_t size, const Sha1Digest& sha1)>& file) {
+  PlanHeader local;
+  if (!header) header = &local;
+  HeapLineReader reader(plan_path);
+  if (!reader.open()) return false;
+  std::string line;
+  bool complete = false;
+  if (!reader.Next(&line, &complete) || !complete || !ParseHeaderLine(line, header)) return false;
+  std::uint64_t parts_left = 0;
+  while (reader.Next(&line, &complete)) {
+    if (!complete || line.empty()) return false;
+    if (parts_left > 0) {
+      if (line[0] != 'P' || line.size() < 2 || line[1] != '\t') return false;
+      --parts_left;
+      continue;
+    }
+    const auto f = SplitTabs(line);
+    if (f.empty()) return false;
+    if (f[0] == "D") {
+      if (f.size() != 2) return false;
+      continue;
+    }
+    if (f[0] != "F" || f.size() != 8) return false;
+    const auto norm = NormalizePath(f[1]);
+    if (!norm || *norm != f[1]) return false;
+    std::uint64_t size = 0;
+    Sha1Digest sha1{};
+    if (!ParseU64(f[2], &size) || !ParseSha1Digest(f[3], &sha1) || !ParseU64(f[5], &parts_left) ||
+        parts_left > kMaxPartsPerFile)
+      return false;
+    if (file) file(*norm, size, sha1);
+  }
+  return parts_left == 0 && !reader.failed();
 }
 
 bool WriteFileListAtomically(const std::string& file_list_path, const std::vector<PlanEntry>& entries,

@@ -7,6 +7,7 @@
 #include "epic/http.h"
 #include "epic/session.h"
 #include "epic/session_store.h"
+#include "installs/install_record.h"
 #include "library/cache.h"
 #include "library/collections_cache.h"
 #include "platform/storage.h"
@@ -47,6 +48,11 @@ struct EpicWiringConfig {
   std::function<std::string()> content_language;
   std::function<std::optional<std::uint64_t>(const std::string&)> free_bytes;
   std::function<std::map<std::string, epic::InstalledAssetBinding>()> installed_bindings;
+  // An installed Epic game's record (none: not installed) and folder, for its update and the update's size; passed to
+  // the details source (EpicDetailsSource::SetInstalled, SetInstallRoot). Called on its worker, which the controller's
+  // Shutdown joins before the install service stops.
+  std::function<std::optional<installs::InstalledRecord>(const GameId&)> installed_record;
+  std::function<std::optional<std::string>(const GameId&)> install_root;
   // Tests: each call makes one transport (session, library, then details on its worker).
   std::function<epic::Transport()> transport;
   std::function<std::int64_t()> now_seconds;

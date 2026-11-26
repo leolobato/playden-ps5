@@ -797,6 +797,21 @@ int main(int argc, char** argv) {
                 }
                 return out;
             };
+            // Installed Epic games' records and folders, for their updates, as GOG's details source has them.
+            epic_config.installed_record = [&installs](const playden::GameId& id) -> std::optional<playden::installs::InstalledRecord> {
+                if (!installs) return std::nullopt;
+                const auto snapshot = installs->Snapshot();
+                for (const auto& game : snapshot.installed)
+                    if (game.id == id && game.available) return game.record;
+                return std::nullopt;
+            };
+            epic_config.install_root = [&installs](const playden::GameId& id) -> std::optional<std::string> {
+                if (!installs) return std::nullopt;
+                const auto snapshot = installs->Snapshot();
+                for (const auto& game : snapshot.installed)
+                    if (game.id == id && game.available) return game.root;
+                return std::nullopt;
+            };
             epic = playden::homebrew::MakeEpicServices(std::move(epic_config));
         }
         // Without the GOG store there are no GOG tags: a saved GOG tag view falls back at once instead of waiting.

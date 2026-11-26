@@ -33,6 +33,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -652,6 +653,135 @@ int main(int argc, char** argv) {
     CHECK(rec && rec->epic && rec->epic->build_version == "2.0.0");
     CHECK(runner.Remove(mid_dir.string()).empty());
     CHECK(!fs::exists(mid_dir));
+  }
+
+  // 5b. The same, from a partial install an older Playden planned (a plan this one can't read): its build is unknown,
+  //     so the files it placed go before the new build installs, and none of them stays behind untracked.
+  {
+    const fs::path old_dir = vol_internal / "old-plan";
+    std::atomic<bool> cancel_mid{false};
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.chunk_gets = 0;
+      stub.cancel_after_chunk_gets = 1;
+      stub.cancel_to_trigger = &cancel_mid;
+    }
+    stores::EpicInstallRunner::Tuning serial = tuning;
+    serial.parallel = 1;
+    runner.SetTuning(serial);
+    CHECK(runner.Install(GameId::Epic(kCatalogId), old_dir.string(), {}, cancel_mid, {}, {}).canceled);
+    runner.SetTuning(tuning);
+    const auto layout = epic::InstallLayout(old_dir.string());
+    {
+      std::string plan_text;
+      for (const auto byte : ReadAllBytes(layout.plan)) plan_text.push_back(static_cast<char>(byte));
+      const auto at = plan_text.find("epic-plan\tv2\t");
+      CHECK(at == 0);
+      plan_text.replace(at, 13, "epic-plan\tv1\t");
+      std::FILE* plan = std::fopen(layout.plan.c_str(), "wb");
+      CHECK(plan != nullptr);
+      std::fwrite(plan_text.data(), 1, plan_text.size(), plan);
+      std::fclose(plan);
+      std::FILE* list = std::fopen(layout.file_list.c_str(), "ab");
+      CHECK(list != nullptr);
+      std::fputs("d\tOnly\nf\tOnly/Old.bin\n", list);
+      std::fclose(list);
+      fs::create_directories(old_dir / "Only");
+      std::FILE* old_file = std::fopen((old_dir / "Only/Old.bin").c_str(), "wb");
+      CHECK(old_file != nullptr);
+      std::fputs("the old build's", old_file);
+      std::fclose(old_file);
+    }
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.cancel_after_chunk_gets = 0;
+      stub.cancel_to_trigger = nullptr;
+      stub.active_build = MakeSyntheticBuild("3.0.0", 78);
+    }
+    CHECK(runner.Install(GameId::Epic(kCatalogId), old_dir.string(), {}, no_cancel, {}, {}).ok);
+    for (const auto& [rel, expected_bytes] : stub.active_build.expected_files) {
+      CHECK(ReadAllBytes(old_dir / rel) == expected_bytes);
+    }
+    CHECK(!fs::exists(old_dir / "Only/Old.bin") && !fs::exists(old_dir / "Only"));
+    CHECK(runner.Remove(old_dir.string()).empty());
+  }
+
+  // 5c. That clean-up removes only what the list names whole and inside the game's folder: a torn last line (a shorter
+  //     path) and a file under a linked folder stay; and a damaged plan whose header names another game removes nothing.
+  {
+    const auto partial = [&](const fs::path& dir) {
+      std::atomic<bool> cancel_mid{false};
+      {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        stub.chunk_gets = 0;
+        stub.cancel_after_chunk_gets = 1;
+        stub.cancel_to_trigger = &cancel_mid;
+      }
+      stores::EpicInstallRunner::Tuning serial = tuning;
+      serial.parallel = 1;
+      runner.SetTuning(serial);
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, cancel_mid, {}, {}).canceled);
+      runner.SetTuning(tuning);
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.cancel_after_chunk_gets = 0;
+      stub.cancel_to_trigger = nullptr;
+    };
+    const auto rewrite_plan = [](const std::string& path, const std::function<void(std::string*)>& edit) {
+      std::string text;
+      for (const auto byte : ReadAllBytes(path)) text.push_back(static_cast<char>(byte));
+      edit(&text);
+      std::FILE* plan = std::fopen(path.c_str(), "wb");
+      CHECK(plan != nullptr);
+      std::fwrite(text.data(), 1, text.size(), plan);
+      std::fclose(plan);
+    };
+    const auto append = [](const std::string& path, const char* text) {
+      std::FILE* list = std::fopen(path.c_str(), "ab");
+      CHECK(list != nullptr);
+      std::fputs(text, list);
+      std::fclose(list);
+    };
+    const auto write = [](const fs::path& path, const char* text) {
+      fs::create_directories(path.parent_path());
+      std::FILE* file = std::fopen(path.c_str(), "wb");
+      CHECK(file != nullptr);
+      std::fputs(text, file);
+      std::fclose(file);
+    };
+
+    const fs::path torn_dir = vol_internal / "old-plan-torn";
+    const fs::path other_game = vol_internal / "another-game";
+    partial(torn_dir);
+    {
+      const auto layout = epic::InstallLayout(torn_dir.string());
+      rewrite_plan(layout.plan, [](std::string* text) { text->replace(0, 13, "epic-plan\tv1\t"); });
+      append(layout.file_list, "d\tLinked\nf\tLinked/victim.bin\nf\tKept/Short.bin");  // cut short of .part
+      write(other_game / "victim.bin", "another game's");
+      fs::create_directory_symlink(other_game, torn_dir / "Linked");
+      write(torn_dir / "Kept/Short.bin", "a player's");
+    }
+    CHECK(runner.Install(GameId::Epic(kCatalogId), torn_dir.string(), {}, no_cancel, {}, {}).ok);
+    CHECK(fs::exists(other_game / "victim.bin"));
+    CHECK(fs::exists(torn_dir / "Kept/Short.bin"));
+    fs::remove(torn_dir / "Linked");
+    CHECK(runner.Remove(torn_dir.string()).empty());
+
+    const fs::path named_dir = vol_internal / "old-plan-other-game";
+    partial(named_dir);
+    {
+      const auto layout = epic::InstallLayout(named_dir.string());
+      rewrite_plan(layout.plan, [](std::string* text) {
+        const auto at = text->find(kCatalogId);
+        CHECK(at != std::string::npos && at < text->find('\n'));
+        text->replace(at, std::strlen(kCatalogId), std::string(std::strlen(kCatalogId), 'f'));
+        *text += "damaged\n";
+      });
+      append(layout.file_list, "f\tMine.bin\n");
+      write(named_dir / "Mine.bin", "not this game's to remove");
+    }
+    CHECK(runner.Install(GameId::Epic(kCatalogId), named_dir.string(), {}, no_cancel, {}, {}).ok);
+    CHECK(fs::exists(named_dir / "Mine.bin"));
+    CHECK(runner.Remove(named_dir.string()).empty());
   }
 
   // 6. InstallService integration: sign-out waiting -> RetryWaiting, Move to USB volume, and Uninstall!

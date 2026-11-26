@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -25,6 +26,19 @@ inline constexpr char kUpdateDirName[] = ".playden-update";
 inline constexpr char kFileListName[] = ".playden-files";
 inline constexpr char kPlanPath[] = ".playden-epic/plan";
 inline constexpr char kJournalPath[] = ".playden-download/epic-journal";
+// The install record the runner writes (installs::kInstallRecordName): an update needs one in the game's folder.
+inline constexpr char kInstallRecordName[] = ".playden-install.json";
+// An update's work folder's names, the Steam and GOG installers' (in .playden-update/), which
+// steam::DiscardManagedUpdate, RemoveManagedInstall, the move and the scan read:
+// - staging/<path>: each staged file, at the path the new plan places it;
+// - staged: one path per line, the new plan's files that differ from the installed ones (written once);
+// - old: a copy of the live .playden-files when staging began; paths: both versions' paths (file list format);
+// - files: the new build's file list (UpdateLayout's file_list).
+inline constexpr char kUpdateStagingName[] = "staging";
+inline constexpr char kUpdateStagedName[] = "staged";
+inline constexpr char kUpdateOldName[] = "old";
+inline constexpr char kUpdateFilesName[] = "files";
+inline constexpr char kUpdatePathsName[] = "paths";
 inline constexpr std::size_t kMaxPlanLineBytes = 64 * 1024;
 inline constexpr std::uint64_t kMaxPartsPerFile = 1u << 20;
 
@@ -90,7 +104,14 @@ std::string FormatEntryText(const PlanEntry& entry);
 
 bool WritePlanAtomically(const PlanLayout& layout, const PlanHeader& header, const std::vector<PlanEntry>& entries);
 bool ReadPlan(const std::string& plan_path, PlanHeader* header, std::vector<PlanEntry>* entries);
+// Reads a plan's files without their parts (an update compares the installed build's files by path, size and SHA-1,
+// so the old plan's parts never sit in memory beside the new plan's): `file` gets each file entry, directories are
+// skipped. False when the plan is missing, damaged or of another version.
+bool ReadPlanFiles(const std::string& plan_path, PlanHeader* header,
+                   const std::function<void(const std::string& path, std::uint64_t size, const Sha1Digest& sha1)>& file);
 std::optional<PlanHeader> ReadPlanHeader(const std::string& plan_path);
+// fsyncs the folder holding `file_path`, so a rename into it is on the drive before what comes after.
+bool SyncParentDir(const std::string& file_path);
 
 // Writes `.playden-files` ("d\t<path>\n", "f\t<path>\n") atomically via `.playden-files.tmp` + fsync + rename.
 bool WriteFileListAtomically(const std::string& file_list_path, const std::vector<PlanEntry>& entries,

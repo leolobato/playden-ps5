@@ -1330,6 +1330,21 @@ int main() {
             }
             return out;
         };
+        // Installed Epic games' records and folders, for their updates, through the same pointer as GOG's.
+        epic_config.installed_record = [&gog_installs](const playden::GameId& id) -> std::optional<playden::installs::InstalledRecord> {
+            if (!gog_installs) return std::nullopt;
+            const auto snapshot = gog_installs->Snapshot();
+            for (const auto& game : snapshot.installed)
+                if (game.id == id && game.available) return game.record;
+            return std::nullopt;
+        };
+        epic_config.install_root = [&gog_installs](const playden::GameId& id) -> std::optional<std::string> {
+            if (!gog_installs) return std::nullopt;
+            const auto snapshot = gog_installs->Snapshot();
+            for (const auto& game : snapshot.installed)
+                if (game.id == id && game.available) return game.root;
+            return std::nullopt;
+        };
         const auto epic = playden::homebrew::MakeEpicServices(std::move(epic_config));
         // Workshop items (#856) go into the game's bottle; none until the runtime host knows the game's installs.
         const auto workshop_bottle = [host = runtime_host.get()](std::uint32_t app) -> std::optional<std::string> {

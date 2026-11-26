@@ -5,6 +5,22 @@
 // Plans once into .playden-epic/plan (secret-free), fetches each unique referenced chunk once across bounded workers,
 // writes slices into target files, verifies whole-file SHA-1 + byte size before committing to .playden-download/epic-journal,
 // and refreshes ManifestLocation on CDN 401/403 link expiry. Never persists or logs CDN tokens or AES keys.
+//
+// With Target::update it stages an update of the game installed at <root> instead (stores/epic_update.h puts it in
+// place), and never changes the installed game:
+// - <root> must already be a real folder holding the install record: a game whose drive is gone fails with kStorage
+//   and nothing is made where it was;
+// - the live build is planned into UpdateLayout (.playden-update/epic/plan, its manifest in .playden-update/epic/
+//   manifests, its file list .playden-update/files), seeded from the installed .playden-files so paths keep the
+//   spelling the drive has, and reused while Epic still names that build. Another build named since drops what was
+//   staged for the old one and plans again;
+// - before the first chunk: old (a copy of the live .playden-files), paths (both versions' paths) and staged last (the
+//   new plan's files epic/update_diff.h calls changed, one path per line). Once staged exists it is never computed
+//   again, so a game file the player edits in the middle of an update doesn't change what is staged;
+// - only the staged files are downloaded, into .playden-update/staging/<path>, with .playden-update/epic-journal as
+//   their journal (keyed by the new plan's index): unchanged files cost nothing. The space check, progress and
+//   download_bytes count the staged files only (held is 0). Nothing staged is kNone at once.
+// kCanceled, kSignedOut and kNetwork keep the journal and the staging folder for the next run.
 
 #include "epic/chunk_fetch.h"
 #include "epic/client_config.h"
@@ -56,6 +72,8 @@ class EpicInstaller {
     std::vector<std::string> selected_tags;
     // Phase 6 enables ownership-token games; Phase 3 keeps this false so install refuses before downloading.
     bool allow_ownership_token = false;
+    // Stage an update of the game installed at `root` (see the top of this file) instead of installing.
+    bool update = false;
   };
 
   struct Progress {
@@ -99,6 +117,12 @@ class EpicInstaller {
     std::string prereq_name;
     std::string prereq_path;
     std::string prereq_args;
+    // An update's (Target::update): the staged list's files, their sizes, the installed files the new build lacks,
+    // and the disk files hashed for want of an installed plan.
+    std::uint64_t staged_files = 0;
+    std::uint64_t staged_bytes = 0;
+    std::uint64_t removed_files = 0;
+    std::uint64_t hashed_files = 0;
     struct Stats {
       int corrupt_retries = 0;
       int stalls = 0;

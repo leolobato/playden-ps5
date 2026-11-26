@@ -2,8 +2,10 @@
 #include "epic/installer.h"
 
 #include "epic/api.h"
+#include "epic/line_reader.h"
 #include "epic/manifest.h"
 #include "epic/path_rules.h"
+#include "epic/update_diff.h"
 #include "library/store.h"
 #include "platform/owned_heap.h"
 #include "platform/secret.h"
@@ -21,6 +23,7 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -151,14 +154,16 @@ class Logger {
   const std::function<void(const std::string&)>& log_;
 };
 
+// A new file at `tmp` for an atomic write: whatever had the name goes first (a link of either kind is only unlinked,
+// never written through: O_TRUNC on a hard link would empty the file it shares), then O_EXCL makes a fresh one.
+int OpenFreshTemp(const std::string& tmp) {
+  if (::unlink(tmp.c_str()) != 0 && errno != ENOENT) return -1;
+  return ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0666);
+}
+
 bool SaveBytesAtomically(const std::string& path, const std::uint8_t* data, std::size_t size, Error* out_err) {
   const std::string tmp = path + ".tmp";
-  struct stat st {};
-  if (::lstat(tmp.c_str(), &st) == 0 && S_ISLNK(st.st_mode)) {
-    *out_err = Error::kStorage;
-    return false;
-  }
-  const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+  const int fd = OpenFreshTemp(tmp);
   if (fd < 0) {
     *out_err = WriteErrorFromErrno(errno);
     return false;
@@ -190,12 +195,17 @@ bool SaveBytesAtomically(const std::string& path, const std::uint8_t* data, std:
     *out_err = WriteErrorFromErrno(saved_err);
     return false;
   }
+  // The rename is on the drive before anything written after it (an update's "staged" after its "old").
+  if (!SyncParentDir(path)) {
+    *out_err = Error::kStorage;
+    return false;
+  }
   *out_err = Error::kNone;
   return true;
 }
 
 std::optional<Bytes> ReadFileBytesBounded(const std::string& path, std::size_t max_bytes) {
-  const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return std::nullopt;
   struct stat st {};
   if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
@@ -222,38 +232,41 @@ std::optional<Bytes> ReadFileBytesBounded(const std::string& path, std::size_t m
 
 void SeedPathsFromFileList(const std::string& list_path, PathSet* paths) {
   if (list_path.empty()) return;
-  const auto raw = ReadFileBytesBounded(list_path, 16 * 1024 * 1024);
-  if (!raw) return;
-  const std::string_view text(reinterpret_cast<const char*>(raw->data()), raw->size());
-  std::size_t at = 0;
-  while (at < text.size()) {
-    const auto nl = text.find('\n', at);
-    const auto end = nl == std::string_view::npos ? text.size() : nl;
-    std::string_view line = text.substr(at, end - at);
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    at = nl == std::string_view::npos ? text.size() : nl + 1;
+  LineReader reader(list_path);
+  std::string line;
+  bool complete = false;
+  while (reader.Next(&line, &complete)) {
+    if (!complete && line.size() > kMaxListLineBytes) continue;
     if (line.size() > 2 && (line[0] == 'd' || line[0] == 'f') && line[1] == '\t') {
-      const auto rel = line.substr(2);
+      const auto rel = std::string_view(line).substr(2);
       if (!IsReservedName(rel.substr(0, rel.find('/')))) paths->Seed(rel, line[0] == 'd');
     }
   }
 }
 
+// Whether every folder from `root` down to `rel`'s parent is a real folder (lstat): nothing is removed through a link,
+// which could lead into another game.
+bool RealFoldersBelow(const std::string& root, std::string_view rel) {
+  struct stat st {};
+  if (::lstat(root.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+  for (std::size_t slash = rel.find('/'); slash != std::string_view::npos; slash = rel.find('/', slash + 1)) {
+    const std::string folder = Join(root, std::string(rel.substr(0, slash)));
+    if (::lstat(folder.c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+  }
+  return true;
+}
+
+// The files and folders the list names, as an earlier plan of this game placed them. Only whole lines count (a torn
+// last line could name a shorter path that is someone else's), and never through a linked folder.
 void RemovePlacedFilesFromOldPlan(const std::string& root, const std::string& file_list_path) {
-  const auto raw = ReadFileBytesBounded(file_list_path, 16 * 1024 * 1024);
-  if (!raw) return;
-  const std::string_view text(reinterpret_cast<const char*>(raw->data()), raw->size());
+  LineReader reader(file_list_path);
   std::vector<std::string> dirs;
-  std::size_t at = 0;
-  while (at < text.size()) {
-    const auto nl = text.find('\n', at);
-    const auto end = nl == std::string_view::npos ? text.size() : nl;
-    std::string_view line = text.substr(at, end - at);
-    if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
-    at = nl == std::string_view::npos ? text.size() : nl + 1;
-    if (line.size() <= 2 || line[1] != '\t') continue;
-    const auto norm = NormalizePath(line.substr(2));
-    if (!norm) continue;
+  std::string line;
+  bool complete = false;
+  while (reader.Next(&line, &complete)) {
+    if (!complete || line.size() <= 2 || line[1] != '\t') continue;
+    const auto norm = NormalizePath(std::string_view(line).substr(2));
+    if (!norm || !RealFoldersBelow(root, *norm)) continue;
     const std::string full = Join(root, *norm);
     struct stat st {};
     if (::lstat(full.c_str(), &st) != 0) continue;
@@ -264,11 +277,240 @@ void RemovePlacedFilesFromOldPlan(const std::string& root, const std::string& fi
     }
   }
   std::sort(dirs.begin(), dirs.end(), [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
-  for (const auto& d : dirs) (void)::rmdir(d.c_str());
+  for (const auto& d : dirs) {
+    struct stat st {};
+    if (::lstat(d.c_str(), &st) == 0 && S_ISDIR(st.st_mode) && RealFoldersBelow(root, d.substr(root.size() + 1)))
+      (void)::rmdir(d.c_str());
+  }
+}
+
+bool IsRegularFile(const std::string& path) {
+  struct stat st {};
+  return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// The non-empty complete lines of a text file, for an update's lists; false when it can't be read.
+bool ReadLines(const std::string& path, std::vector<std::string>* lines) {
+  LineReader reader(path);
+  if (!reader.open()) return false;
+  std::string line;
+  bool complete = false;
+  while (reader.Next(&line, &complete)) {
+    if (complete && !line.empty()) lines->push_back(line);  // a torn last line is left out
+  }
+  return !reader.failed();
+}
+
+bool SaveTextAtomically(const std::string& path, const std::string& text, Error* out_err) {
+  return SaveBytesAtomically(path, reinterpret_cast<const std::uint8_t*>(text.data()), text.size(), out_err);
+}
+
+// Copies a regular file (never through a link) to `path` as SaveBytesAtomically writes it, a piece at a time: a long
+// file list is never held whole.
+bool CopyFileAtomically(const std::string& from, const std::string& path, Error* out_err) {
+  const int in = ::open(from.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  struct stat st {};
+  if (in < 0 || ::fstat(in, &st) != 0 || !S_ISREG(st.st_mode)) {
+    if (in >= 0) ::close(in);
+    *out_err = Error::kStorage;
+    return false;
+  }
+  const std::string tmp = path + ".tmp";
+  const int out = OpenFreshTemp(tmp);
+  if (out < 0) {
+    ::close(in);
+    *out_err = WriteErrorFromErrno(errno);
+    return false;
+  }
+  std::unique_ptr<std::uint8_t[]> buffer(new std::uint8_t[64 * 1024]);
+  bool ok = true;
+  int saved_err = 0;
+  bool read_failed = false;
+  for (;;) {
+    const ssize_t got = ::read(in, buffer.get(), 64 * 1024);
+    if (got < 0 && errno == EINTR) continue;
+    if (got < 0) {
+      ok = false;
+      read_failed = true;
+      break;
+    }
+    if (got == 0) break;
+    for (std::size_t off = 0; ok && off < static_cast<std::size_t>(got);) {
+      const ssize_t n = ::write(out, buffer.get() + off, static_cast<std::size_t>(got) - off);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0) {
+        ok = false;
+        saved_err = errno;
+      } else {
+        off += static_cast<std::size_t>(n);
+      }
+    }
+    if (!ok) break;
+  }
+  ::close(in);
+  if (ok && ::fsync(out) != 0) {
+    ok = false;
+    saved_err = errno;
+  }
+  if (::close(out) != 0 && ok) {
+    ok = false;
+    saved_err = errno;
+  }
+  if (!ok || ::rename(tmp.c_str(), path.c_str()) != 0) {
+    if (ok) saved_err = errno;
+    ::unlink(tmp.c_str());
+    *out_err = read_failed ? Error::kStorage : WriteErrorFromErrno(saved_err);
+    return false;
+  }
+  // The rename is on the drive before anything written after it (an update's "staged" after its "old").
+  if (!SyncParentDir(path)) {
+    *out_err = Error::kStorage;
+    return false;
+  }
+  *out_err = Error::kNone;
+  return true;
+}
+
+// Each file-list line ("f\t<path>", "d\t<path>") of `lists` (a list that isn't there adds nothing; a torn last line is
+// left out), once, written to `path` as SaveBytesAtomically writes it. Two passes over the lists, so only 16 bytes per
+// line are held (a hash and its place), never the lines: a game of 500,000 files has a million of them. Two different
+// lines with one 64-bit hash would keep only the first; an uninstall's walk still removes a file its list leaves out.
+bool SaveListUnionAtomically(const std::vector<std::string>& lists, const std::string& path, Error* out_err) {
+  const auto is_entry = [](const std::string& line) {
+    return line.size() > 2 && (line[0] == 'f' || line[0] == 'd') && line[1] == '\t';
+  };
+  // Calls `take` with each entry line of every list in order; false when a list that is there can't be read.
+  const auto each_line = [&lists, &is_entry](const auto& take) {
+    std::string line;
+    bool complete = false;
+    for (const auto& list : lists) {
+      if (!IsRegularFile(list)) continue;
+      LineReader reader(list);
+      if (!reader.open()) return false;
+      while (reader.Next(&line, &complete))
+        if (complete && is_entry(line)) take(line);
+      if (reader.failed()) return false;
+    }
+    return true;
+  };
+  const auto hash = [](const std::string& line) {
+    std::uint64_t h = 1469598103934665603ull;  // FNV-1a
+    for (const unsigned char c : line) h = (h ^ c) * 1099511628211ull;
+    return h;
+  };
+  std::vector<bool> keep;
+  std::uint64_t digest = 0;  // every line's hash, summed: the second pass must see the same lines
+  {
+    std::vector<std::pair<std::uint64_t, std::size_t>> seen;
+    if (!each_line([&](const std::string& line) {
+          seen.emplace_back(hash(line), seen.size());
+          digest += seen.back().first;
+        })) {
+      *out_err = Error::kStorage;
+      return false;
+    }
+    std::sort(seen.begin(), seen.end());
+    keep.assign(seen.size(), false);
+    for (std::size_t i = 0; i < seen.size(); ++i)
+      if (i == 0 || seen[i].first != seen[i - 1].first) keep[seen[i].second] = true;
+  }
+  const std::string tmp = path + ".tmp";
+  const int fd = OpenFreshTemp(tmp);
+  if (fd < 0) {
+    *out_err = WriteErrorFromErrno(errno);
+    return false;
+  }
+  std::string pending;
+  int saved_err = 0;
+  bool write_ok = true;
+  const auto flush = [&]() {
+    for (std::size_t off = 0; write_ok && off < pending.size();) {
+      const ssize_t n = ::write(fd, pending.data() + off, pending.size() - off);
+      if (n < 0 && errno == EINTR) continue;
+      if (n < 0) {
+        write_ok = false;
+        saved_err = errno;
+      } else {
+        off += static_cast<std::size_t>(n);
+      }
+    }
+    pending.clear();
+  };
+  std::size_t index = 0;
+  std::uint64_t second_digest = 0;
+  bool read_ok = each_line([&](const std::string& line) {
+    second_digest += hash(line);
+    if (index < keep.size() && keep[index]) {
+      pending += line;
+      pending += '\n';
+      if (pending.size() >= 64 * 1024) flush();
+    }
+    ++index;
+  });
+  // A list that changed between the passes (an edit over FTP) would pair the first pass's choices with other lines:
+  // the job fails and the next run writes the list again.
+  read_ok = read_ok && index == keep.size() && second_digest == digest;
+  flush();
+  bool ok = read_ok && write_ok;
+  if (ok && ::fsync(fd) != 0) {
+    ok = false;
+    saved_err = errno;
+  }
+  if (::close(fd) != 0 && ok) {
+    ok = false;
+    saved_err = errno;
+  }
+  if (!ok || ::rename(tmp.c_str(), path.c_str()) != 0) {
+    if (ok) saved_err = errno;
+    ::unlink(tmp.c_str());
+    *out_err = read_ok ? WriteErrorFromErrno(saved_err) : Error::kStorage;
+    return false;
+  }
+  // The rename is on the drive before anything written after it (an update's "staged" after its "old").
+  if (!SyncParentDir(path)) {
+    *out_err = Error::kStorage;
+    return false;
+  }
+  *out_err = Error::kNone;
+  return true;
+}
+
+// The files an update staged so far, by the staged list (the console's readdir is unreliable), then their folders;
+// the list, the journal and the update's plan go too, so the next run plans and stages afresh. The installed game is
+// never touched.
+void DropStagedUpdate(const std::string& work, const PlanLayout& layout) {
+  const std::string staging = Join(work, kUpdateStagingName);
+  // Whether the staging folder and every folder above <staging>/<path> are real folders (lstat): nothing is removed
+  // through a link, which could lead into another game.
+  const auto real_folders = [&staging](const std::string& path) {
+    struct stat info {};
+    for (auto folder = path; ; folder = ParentRelative(folder)) {
+      const auto full = folder.empty() ? staging : Join(staging, folder);
+      if (::lstat(full.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return false;
+      if (folder.empty()) return true;
+    }
+  };
+  std::vector<std::string> staged;
+  if (ReadLines(Join(work, kUpdateStagedName), &staged)) {
+    std::vector<std::string> folders;
+    for (const auto& path : staged) {
+      const auto norm = NormalizePath(path);
+      if (!norm || *norm != path || !real_folders(ParentRelative(path))) continue;
+      (void)::unlink(Join(staging, path).c_str());
+      for (auto parent = ParentRelative(path); !parent.empty(); parent = ParentRelative(parent)) folders.push_back(parent);
+    }
+    std::sort(folders.begin(), folders.end(),
+              [](const std::string& a, const std::string& b) { return a.size() > b.size(); });
+    for (const auto& folder : folders)
+      if (real_folders(ParentRelative(folder))) (void)::rmdir(Join(staging, folder).c_str());
+  }
+  (void)::unlink(Join(work, kUpdateStagedName).c_str());
+  (void)::unlink(layout.journal.c_str());
+  (void)::unlink(layout.plan.c_str());
 }
 
 bool VerifyFinishedFile(const std::string& path, std::uint64_t expected_size, const Sha1Digest& expected_sha1) {
-  const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  const int fd = ::open(path.c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
   if (fd < 0) return false;
   struct stat st {};
   if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
@@ -632,10 +874,27 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       return;
     }
 
-    // Create <root>/.playden-download first so RemoveManagedInstall always recognizes partial installs.
-    const PlanLayout layout = InstallLayout(target.root);
-    if (!MakeRoot(target.root) || !MakeDirectory(Join(target.root, kDownloadDirName)) ||
-        !MakeDirectory(Join(target.root, kEpicDirName)) || !MakeDirectory(layout.manifest_dir)) {
+    const bool update = target.update;
+    const char* const job_kind = update ? "update" : "install";
+    const PlanLayout layout = update ? UpdateLayout(target.root) : InstallLayout(target.root);
+    const std::string work = Join(target.root, kUpdateDirName);
+    // Where the downloaded files go: the game's folder, or for an update its staging folder beside the game.
+    const std::string write_root = update ? Join(work, kUpdateStagingName) : target.root;
+    if (update) {
+      // The installed game's folder is never made here: a drive that is gone fails, and nothing is made in its place.
+      if (!IsRealDirectory(target.root) || !IsRegularFile(Join(target.root, kInstallRecordName))) {
+        out.error = Error::kStorage;
+        log("epic update step=plan result=no_game");
+        return;
+      }
+      if (!MakeDirectory(work) || !MakeDirectory(Join(work, "epic")) || !MakeDirectory(layout.manifest_dir) ||
+          !MakeDirectory(write_root)) {
+        out.error = WriteErrorFromErrno(errno);
+        return;
+      }
+    } else if (!MakeRoot(target.root) || !MakeDirectory(Join(target.root, kDownloadDirName)) ||
+               !MakeDirectory(Join(target.root, kEpicDirName)) || !MakeDirectory(layout.manifest_dir)) {
+      // <root>/.playden-download first so RemoveManagedInstall always recognizes partial installs.
       out.error = WriteErrorFromErrno(errno);
       return;
     }
@@ -729,13 +988,13 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     if (!catalog.third_party_store.empty()) {
       tok.Wipe();
       out.error = Error::kPartnerLauncher;
-      log("epic install step=plan result=partner_launcher");
+      log("epic %s step=plan result=partner_launcher", job_kind);
       return;
     }
     if (catalog.requires_ownership_token && !target.allow_ownership_token) {
       tok.Wipe();
       out.error = Error::kOwnershipTokenUnsupported;
-      log("epic install step=plan result=ownership_token_unsupported");
+      log("epic %s step=plan result=ownership_token_unsupported", job_kind);
       return;
     }
 
@@ -776,18 +1035,31 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     {
       struct stat pst {};
       if (::lstat(layout.plan.c_str(), &pst) == 0) {
-        if (ReadPlan(layout.plan, &header, &entries) && header.catalog_item_id == asset.catalog_item_id) {
+        const bool plan_read = ReadPlan(layout.plan, &header, &entries);
+        if (plan_read && header.catalog_item_id == asset.catalog_item_id) {
           if (header.manifest_sha1 == location.sha1 && header.build_version == location.build_version) {
             have_reusable_plan = true;
           } else {
-            log("epic install step=plan result=build_changed");
-            RemovePlacedFilesFromOldPlan(target.root, layout.file_list);
+            log("epic %s step=plan result=build_changed", job_kind);
+            // An update's staged files go, never the installed game's.
+            if (update) DropStagedUpdate(work, layout);
+            else RemovePlacedFilesFromOldPlan(target.root, layout.file_list);
             (void)::unlink(layout.journal.c_str());
             (void)::unlink(layout.plan.c_str());
             header = PlanHeader{};
             entries.clear();
           }
         } else {
+          if (update) DropStagedUpdate(work, layout);
+          // A plan that doesn't read (an older Playden's format, or damaged) is of an unknown build: what it placed
+          // goes, or a file only that build had would stay behind, absent from the new file list. A readable plan of
+          // another game is never this one's to remove.
+          else if (!plan_read) {
+            // Only when nothing says it is another game's: a header that still reads names its game.
+            const auto old_header = ReadPlanHeader(layout.plan);
+            if (!old_header || old_header->catalog_item_id == asset.catalog_item_id)
+              RemovePlacedFilesFromOldPlan(target.root, layout.file_list);
+          }
           (void)::unlink(layout.journal.c_str());
           (void)::unlink(layout.plan.c_str());
           header = PlanHeader{};
@@ -830,7 +1102,13 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     if (!have_reusable_plan) {
       const auto selected =
           SelectManifestFileIndices(manifest, target.use_selected_tags ? &target.selected_tags : nullptr);
-      if (!BuildPlanEntriesFromManifest(manifest, selected, asset.catalog_item_id, target.seed_list, &entries,
+      // An update keeps the spelling the installed files have on the drive.
+      const std::string seed_list = update ? Join(target.root, kFileListName) : target.seed_list;
+      if (update) {
+        // A staged list names the files of the plan it was made from.
+        (void)::unlink(Join(work, kUpdateStagedName).c_str());
+      }
+      if (!BuildPlanEntriesFromManifest(manifest, selected, asset.catalog_item_id, seed_list, &entries,
                                         &resolved_paths)) {
         out.error = Error::kProtocol;
         return;
@@ -850,21 +1128,21 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
         out.error = WriteErrorFromErrno(errno);
         return;
       }
-      log("epic install step=plan result=created files=%zu download=%llu install=%llu", file_count,
+      log("epic %s step=plan result=created files=%zu download=%llu install=%llu", job_kind, file_count,
           static_cast<unsigned long long>(header.total_download_bytes),
           static_cast<unsigned long long>(header.total_install_bytes));
     } else {
       for (std::size_t i = 0; i < entries.size(); ++i) {
         (void)resolved_paths.Add(entries[i].path, entries[i].directory, /*is_symlink=*/false, i);
       }
-      log("epic install step=plan result=resumed entries=%zu", entries.size());
+      log("epic %s step=plan result=resumed entries=%zu", job_kind, entries.size());
     }
 
     // Resolve launch executable and optional manifest prerequisite against placed files.
     auto resolved_exe = resolved_paths.ResolveFile(manifest.meta.launch_exe);
     if (!resolved_exe) {
       out.error = Error::kNoBuild;
-      log("epic install step=plan result=no_launch_exe");
+      log("epic %s step=plan result=no_launch_exe", job_kind);
       return;
     }
 
@@ -892,6 +1170,71 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     // 100 GB game's manifest is tens of MB of the console's 128 MiB app heap).
     manifest = Manifest{};
     resolved_paths = PathSet{};
+
+    // An update downloads only the files that changed (epic/update_diff.h); an install, every file.
+    std::vector<bool> wanted(entries.size(), true);
+    if (update) {
+      const std::string staged_path = Join(work, kUpdateStagedName);
+      if (!IsRegularFile(staged_path)) {
+        // old, paths, then staged last: once staged exists the lists are complete and it is the update's.
+        Error save_err = Error::kNone;
+        {
+          const std::string live_list = Join(target.root, kFileListName);
+          const bool copied = IsRegularFile(live_list)
+                                  ? CopyFileAtomically(live_list, Join(work, kUpdateOldName), &save_err)
+                                  : SaveTextAtomically(Join(work, kUpdateOldName), std::string(), &save_err);
+          if (!copied) {
+            out.error = save_err;
+            return;
+          }
+        }
+        if (!SaveListUnionAtomically({Join(work, kUpdatePathsName), Join(work, kUpdateOldName), layout.file_list},
+                                     Join(work, kUpdatePathsName), &save_err)) {
+          out.error = save_err;
+          return;
+        }
+        const InstalledFiles installed(target.root);
+        std::unordered_set<std::string> kept;
+        std::string staged_text;
+        for (const auto& entry : entries) {
+          if (cancel.load()) {
+            out.error = Error::kCanceled;
+            return;
+          }
+          if (entry.directory) continue;
+          kept.insert(FoldCase(entry.path));
+          if (!installed.Unchanged(entry.path, entry.size, entry.sha1)) staged_text += entry.path + "\n";
+        }
+        out.removed_files = installed.Removed(kept);
+        out.hashed_files = installed.hashed();
+        if (!SaveTextAtomically(staged_path, staged_text, &save_err)) {
+          out.error = save_err;
+          return;
+        }
+        log("epic update step=diff result=ok removed=%llu hashed=%llu plan=%d",
+            static_cast<unsigned long long>(out.removed_files), static_cast<unsigned long long>(out.hashed_files),
+            installed.from_plan() ? 1 : 0);
+      }
+      std::vector<std::string> staged_lines;
+      if (!ReadLines(staged_path, &staged_lines)) {
+        out.error = Error::kStorage;
+        return;
+      }
+      std::unordered_set<std::string> staged(std::make_move_iterator(staged_lines.begin()),
+                                             std::make_move_iterator(staged_lines.end()));
+      staged_lines = {};
+      std::unordered_set<Guid, GuidHash> counted;
+      out.download_bytes = 0;
+      for (std::size_t i = 0; i < entries.size(); ++i) {
+        wanted[i] = !entries[i].directory && staged.count(entries[i].path) > 0;
+        if (!wanted[i]) continue;
+        ++out.staged_files;
+        out.staged_bytes += entries[i].size;
+        for (const auto& part : entries[i].parts)
+          if (counted.insert(part.chunk_guid).second) out.download_bytes += part.compressed_size;
+      }
+    }
+
     const auto heap_bytes = hooks_.heap_bytes ? hooks_.heap_bytes : std::function<std::optional<std::size_t>()>(
                                                                         [] { return platform::OwnedHeapLiveBytes(); });
     const std::optional<std::size_t> plan_heap = heap_bytes();
@@ -905,19 +1248,20 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     if (plan_heap) {
       std::size_t parts = 0;
       for (const auto& entry : entries) parts += entry.parts.size();
-      log("epic install step=plan heap=%zu entries=%zu parts=%zu", *plan_heap, entries.size(), parts);
+      log("epic %s step=plan heap=%zu entries=%zu parts=%zu", job_kind, *plan_heap, entries.size(), parts);
     }
 
     // 5. Read verified-file journal and confirm each verified file is still intact on disk by lstat size.
     std::vector<bool> verified = ReadVerifiedFileJournal(layout.journal, entries);
     for (std::size_t i = 0; i < entries.size(); ++i) {
-      if (entries[i].directory) {
+      // Folders, and an update's unchanged files: nothing to download.
+      if (entries[i].directory || !wanted[i]) {
         verified[i] = true;
         continue;
       }
       if (!verified[i]) continue;
       struct stat st {};
-      const std::string full = Join(target.root, entries[i].path);
+      const std::string full = Join(write_root, entries[i].path);
       if (::lstat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
           static_cast<std::uint64_t>(st.st_size) != entries[i].size) {
         verified[i] = false;
@@ -925,11 +1269,14 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     }
 
     std::uint64_t held_install_bytes = 0;
+    std::uint64_t held_when_done = 0;  // every file this job writes, once written
     std::uint64_t remaining_install_bytes = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
       if (entries[i].directory) continue;
+      if (!update || wanted[i]) held_when_done += entries[i].size;
       if (verified[i]) {
-        held_install_bytes += entries[i].size;
+        // An update holds the files it staged; its unchanged files are the installed game's, outside its estimate.
+        if (!update || wanted[i]) held_install_bytes += entries[i].size;
         continue;
       }
       // A partly written copy is truncated and rewritten in place, so the space it already takes counts as free:
@@ -937,7 +1284,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       // the blocks it holds, not its length.
       std::uint64_t on_disk = 0;
       struct stat st {};
-      if (::lstat(Join(target.root, entries[i].path).c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
+      if (::lstat(Join(write_root, entries[i].path).c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
           st.st_blocks > 0) {
         on_disk = std::min<std::uint64_t>({static_cast<std::uint64_t>(st.st_size),
                                            static_cast<std::uint64_t>(st.st_blocks) * 512u, entries[i].size});
@@ -949,16 +1296,19 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       const std::uint64_t free_space = hooks_.free_bytes(target.root);
       if (free_space < remaining_install_bytes || free_space - remaining_install_bytes < kEpicSpaceMargin) {
         out.error = Error::kNoSpace;
-        log("epic install step=space result=no_space free=%llu need=%llu",
+        log("epic %s step=space result=no_space free=%llu need=%llu", job_kind,
             static_cast<unsigned long long>(free_space),
             static_cast<unsigned long long>(remaining_install_bytes + kEpicSpaceMargin));
         return;
       }
     }
 
-    // Create all directories in the plan (checking lstat so symlinks are refused).
-    for (const auto& entry : entries) {
-      if (!MakeFolders(target.root, entry.path, entry.directory)) {
+    // Create all directories in the plan (checking lstat so symlinks are refused); an update's staging folder gets only
+    // the folders its staged files need.
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      const auto& entry = entries[i];
+      if (update && (entry.directory || !wanted[i])) continue;
+      if (!MakeFolders(write_root, entry.path, entry.directory)) {
         out.error = WriteErrorFromErrno(errno);
         return;
       }
@@ -992,7 +1342,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     // Finish 0-byte unverified files immediately.
     for (std::size_t i = 0; i < entries.size(); ++i) {
       if (entries[i].directory || verified[i] || !entries[i].parts.empty() || entries[i].size != 0) continue;
-      const std::string full = Join(target.root, entries[i].path);
+      const std::string full = Join(write_root, entries[i].path);
       struct stat st {};
       if (::lstat(full.c_str(), &st) == 0 && !S_ISREG(st.st_mode)) {
         out.error = Error::kStorage;
@@ -1081,7 +1431,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       }
     } secrets_wiper{active_base_urls, active_secrets};
 
-    TargetFilePool file_pool(target.root, entries);
+    TargetFilePool file_pool(write_root, entries);
 
     for (int pass = 0; pass < 2; ++pass) {
       // Build unique-chunk work queue for all currently unverified files.
@@ -1201,7 +1551,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
               // instead of waiting for Epic without end. The chunk's path names no account or key.
               case ChunkFetchResult::Kind::kMissing:
               case ChunkFetchResult::Kind::kExpired:
-                log("epic install step=download result=chunk_unavailable kind=%s status=%ld chunk=%s",
+                log("epic %s step=download result=chunk_unavailable kind=%s status=%ld chunk=%s", job_kind,
                     ChunkFetchKindName(fetched.kind), fetched.http_status, spec.rel_path.c_str());
                 record_error(Error::kChunkUnavailable);
                 break;
@@ -1245,7 +1595,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
               record_error(sync_err);
               return;
             }
-            const std::string full = Join(target.root, entries[fi].path);
+            const std::string full = Join(write_root, entries[fi].path);
             if (!VerifyFinishedFile(full, entries[fi].size, entries[fi].sha1)) {
               std::lock_guard<std::mutex> lock(state_mu);
               corrupt_files.push_back(fi);
@@ -1309,11 +1659,11 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       }
       if (pass == 1) {
         out.error = Error::kCorrupt;
-        log("epic install step=verify result=corrupt files=%zu", corrupt_files.size());
+        log("epic %s step=verify result=corrupt files=%zu", job_kind, corrupt_files.size());
         return;
       }
       out.stats.redone_files += static_cast<int>(corrupt_files.size());
-      log("epic install step=verify result=redo files=%zu", corrupt_files.size());
+      log("epic %s step=verify result=redo files=%zu", job_kind, corrupt_files.size());
     }
 
     // Final check that every file in the plan is verified.
@@ -1323,13 +1673,14 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
         return;
       }
     }
-    if (progress) progress(Progress{out.download_bytes, out.download_bytes, held_install_bytes});
+    // Written in full: an update that waits for the game to close holds all it staged, which free space already counts.
+    if (progress) progress(Progress{out.download_bytes, out.download_bytes, held_when_done});
     out.error = Error::kNone;
-    log("epic install step=download result=ok files=%zu corrupt_retries=%d stalls=%d links=%d redone=%d", out.files,
+    log("epic %s step=download result=ok files=%zu corrupt_retries=%d stalls=%d links=%d redone=%d", job_kind, out.files,
         out.stats.corrupt_retries, out.stats.stalls, out.stats.link_fetches, out.stats.redone_files);
     if (const auto end_heap = heap_bytes()) {
       sample_heap();
-      log("epic install step=download heap=%zu peak=%zu", *end_heap, peak_heap.load());
+      log("epic %s step=download heap=%zu peak=%zu", job_kind, *end_heap, peak_heap.load());
     }
   });
 

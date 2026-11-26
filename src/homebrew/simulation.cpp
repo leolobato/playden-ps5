@@ -8773,9 +8773,10 @@ void Simulation::rebuild_view() {
             view_.subtitle += game && game->update.newer && dlc ? ", with the game's update. " : ". ";
             view_.subtitle += "On " + check.volume_label + ". ";
             if (check.free_bytes) view_.subtitle += format_bytes(*check.free_bytes) + " free. ";
-            view_.subtitle += check.download_bytes
-                ? "Downloads " + format_bytes(*check.download_bytes) + ", only the files that changed. "
-                : "Its size is checked when the download starts. ";
+            view_.subtitle += !check.download_bytes ? std::string("Its size is checked when the download starts. ")
+                              : *check.download_bytes == 0
+                                  ? std::string("Nothing to download. ")
+                                  : "Downloads " + format_bytes(*check.download_bytes) + ", only the files that changed. ";
             view_.subtitle += check.allowed ? std::string("You can play until the update puts its files in place.")
                                             : check.reason + ".";
         }

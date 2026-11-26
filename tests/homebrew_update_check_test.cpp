@@ -3,7 +3,8 @@
 // account's licenses, ends as "Couldn't check" when no refresh comes, and a game page answered before then
 // leaves the saved list alone. GOG's runs beside it on its own sign-in, with real saved-check files: GOG only,
 // both stores, Steam's sign-out, a restart, GOG's sign-out, a new GOG sign-in mid-check, sizes through GOG's
-// details source, and a finished GOG update asking GOG again. Synthetic accounts only.
+// details source, and a finished GOG update asking GOG again. Epic's the same way for an Epic-only account (Steam
+// signed out, no GOG): its check, its size and its own file. Synthetic accounts only.
 #include "app/persistence_service.h"
 #include "app/preferences.h"
 #include "fake_library_source.h"
@@ -293,8 +294,9 @@ const GameId kGogGame = GameId::Gog(1900000001);
 // GOG's account: its restore answers as the test says; later sign-ins and sign-outs come when the test raises them.
 class ScriptedGogAccount final : public stores::StoreAccount {
  public:
-  explicit ScriptedGogAccount(stores::AccountEventKind restore) : restore_(restore) {}
-  Store store() const override { return Store::kGog; }
+  explicit ScriptedGogAccount(stores::AccountEventKind restore, Store store = Store::kGog)
+      : restore_(restore), store_(store) {}
+  Store store() const override { return store_; }
   std::uint64_t RestoreSession() override {
     std::lock_guard lock(mutex_);
     Queue(restore_, ++next_);
@@ -317,7 +319,7 @@ class ScriptedGogAccount final : public stores::StoreAccount {
  private:
   void Queue(stores::AccountEventKind kind, std::uint64_t request) {
     stores::AccountEvent event;
-    event.store = Store::kGog;
+    event.store = store_;
     event.kind = kind;
     event.request_id = request;
     event.generation = ++generation_;
@@ -328,6 +330,7 @@ class ScriptedGogAccount final : public stores::StoreAccount {
     events_.push_back(std::move(event));
   }
   stores::AccountEventKind restore_;
+  Store store_;
   std::mutex mutex_;
   std::vector<stores::AccountEvent> events_;
   std::uint64_t next_ = 0;
@@ -337,6 +340,7 @@ class ScriptedGogAccount final : public stores::StoreAccount {
 // GOG's details: answers and sizes queued by the test; checks, measures and refreshes recorded.
 class ScriptedGogDetails final : public stores::DetailsSource {
  public:
+  explicit ScriptedGogDetails(GameId game = kGogGame) : game_(std::move(game)) {}
   std::mutex mutex;
   std::vector<stores::GameDetails> answers;
   std::vector<std::vector<GameId>> checks;
@@ -345,7 +349,7 @@ class ScriptedGogDetails final : public stores::DetailsSource {
   std::vector<steam::SizeRequest> measures;
   std::vector<steam::MeasuredSize> sizes;
   std::vector<GameId> refreshed;
-  Store store() const override { return Store::kGog; }
+  Store store() const override { return game_.store; }
   void Request(const GameId&, std::uint64_t) override {}
   void Refresh(const GameId& id, std::uint64_t, bool) override {
     std::lock_guard lock(mutex);
@@ -384,7 +388,7 @@ class ScriptedGogDetails final : public stores::DetailsSource {
   void Answer(std::uint64_t generation, bool newer, std::uint64_t target = 7) {
     std::lock_guard lock(mutex);
     stores::GameDetails details;
-    details.id = kGogGame;
+    details.id = game_;
     details.account_generation = generation;
     details.available = true;
     details.windows_installable = true;
@@ -396,7 +400,7 @@ class ScriptedGogDetails final : public stores::DetailsSource {
   void Size(std::uint64_t generation, std::uint64_t target, std::uint64_t download) {
     std::lock_guard lock(mutex);
     steam::MeasuredSize size;
-    size.request = {kGogGame, {}, {}, true};
+    size.request = {game_, {}, {}, true};
     size.account_generation = generation;
     size.measured = true;
     size.target = target;
@@ -416,6 +420,9 @@ class ScriptedGogDetails final : public stores::DetailsSource {
     std::lock_guard lock(mutex);
     return static_cast<std::size_t>(std::count(refreshed.begin(), refreshed.end(), id));
   }
+
+ private:
+  GameId game_;
 };
 
 // GOG's install runner: an update waits until the test lets it finish (or it is canceled), then succeeds.
@@ -694,6 +701,88 @@ void FinishedGogUpdateAsksGogAgain() {
   }
 }
 
+// An Epic-only account (Steam signed out, no GOG): Check for updates runs on Epic; the Epic game with a newer build is
+// listed, its size arrives through Epic's details source, an update job runs through Epic's install runner, and Epic's
+// own file keeps the check.
+void EpicOnlyChecksEpic() {
+  const GameId epic_game = GameId::Epic("0f8fad5bd9cb469fa16570867728950e");
+  Disk disk;
+  installs::EpicRecord record;
+  record.build_version = "1.0";
+  record.manifest_sha1 = std::string(40, 'a');
+  record.namespace_id = "tulip";
+  record.catalog_item_id = epic_game.value;
+  record.app_name = "Delores";
+  const auto epic_root = disk.games / ("epic-" + epic_game.value);
+  Write(epic_root / installs::kInstallRecordName,
+        installs::FormatEpicInstallRecord(epic_game, 4096, 1, "english", record, {{"Game.exe", "", "", "Delores"}}));
+  Write(disk.games / ".playden-games", "epic-" + epic_game.value + "\tinternal\t4096\n");
+  UpdateCheckStore epic_updates(*disk.storage, "updates-epic-");
+
+  Simulation model{{}, {}, ModelMode::Live};
+  Sessions sessions;
+  sessions.session.reset();
+  Auth auth;
+  stores::Registry registry;
+  model.SetEpicStoreEnabled(true);
+  model.SetStoreInstalls(Store::kEpic, true);
+  registry.Add(std::make_unique<stores::SteamAccount>(auth, sessions));
+  registry.Add(std::make_unique<test::FakeLibrarySource>(Store::kSteam));
+  registry.Add(std::make_unique<ScriptedDetails>());
+  auto account = std::make_unique<ScriptedGogAccount>(stores::AccountEventKind::kSignedIn, Store::kEpic);
+  registry.Add(std::unique_ptr<stores::StoreAccount>(std::move(account)));
+  auto library = std::make_unique<test::FakeLibrarySource>(Store::kEpic);
+  GameSummary delores;
+  delores.id = epic_game;
+  delores.title = "Delores";
+  library->games = {delores};
+  registry.Add(std::move(library));
+  auto details_owned = std::make_unique<ScriptedGogDetails>(epic_game);
+  auto* details = details_owned.get();
+  registry.Add(std::unique_ptr<stores::DetailsSource>(std::move(details_owned)));
+  app::PersistenceService persistence(*disk.preferences, *disk.organization, disk.steam_updates.get());
+  persistence.SetUpdateChecks(Store::kEpic, &epic_updates);
+  NoDownloads steam_downloads;
+  GogUpdates epic_downloads;
+  installs::InstallService installs(
+      installs::InstallService::Runners{{Store::kSteam, &steam_downloads}, {Store::kEpic, &epic_downloads}},
+      std::vector<installs::InstallVolume>{{"internal", "Console storage", disk.games.string(), true}});
+  Controller controller(model, registry, &persistence, &installs);
+  const auto until = [&](auto done) {
+    const auto deadline = std::chrono::steady_clock::now() + 4s;
+    while (!done()) {
+      controller.Tick();
+      CHECK(std::chrono::steady_clock::now() < deadline);
+      std::this_thread::sleep_for(1ms);
+    }
+  };
+  const auto& check = model.state().update_check;
+  until([&] { return check.stores.count(Store::kEpic) && check.loaded && model.state().installations.size() == 1; });
+  CHECK(!check.stores.count(Store::kSteam) && !check.stores.count(Store::kGog));
+  const auto generation = controller.StoreGeneration(Store::kEpic);
+  CHECK(model.action("update-check"));
+  until([&] { return details->Checks() == 1; });
+  CHECK(details->checks.front() == std::vector<GameId>{epic_game} && details->check_generations.front() == generation);
+  details->Answer(generation, true, 9);
+  until([&] { return !model.state().update_check.checking; });
+  CHECK(!check.failed && check.games.count(epic_game) && check.games.at(epic_game).target == 9);
+  until([&] { return details->Measures() == 1; });
+  CHECK(details->measures.front().id == epic_game && details->measures.front().update);
+  details->Size(generation, 9, 250'000'000);
+  until([&] { return check.games.at(epic_game).sized; });
+  CHECK(check.games.at(epic_game).download_bytes == 250'000'000);
+  // The scripted account signs in with the same synthetic key as GOG's; the file is Epic's own.
+  until([&] { return disk.Has("updates-epic-" + std::to_string(kGogKey) + ".v2"); });
+  CHECK(!disk.Has(kGogFile) && !disk.Has(kSteamFile));
+  // The update runs through Epic's runner, and Epic is asked about the game again once it finished.
+  CHECK(installs.Update(epic_game, {}).empty());
+  until([&] { return epic_downloads.Started() == 1; });
+  epic_downloads.Release();
+  until([&] { return details->Refreshes(epic_game) == 1; });
+  controller.Shutdown();
+  installs.Shutdown();
+}
+
 }  // namespace
 
 int main() {
@@ -705,6 +794,7 @@ int main() {
   BothStoresSideBySide();
   GogSignInMidCheckFails();
   FinishedGogUpdateAsksGogAgain();
+  EpicOnlyChecksEpic();
   std::puts("update check controller tests passed");
   return 0;
 }

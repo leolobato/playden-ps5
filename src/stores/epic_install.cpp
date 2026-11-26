@@ -2,6 +2,7 @@
 #include "stores/epic_install.h"
 
 #include "installs/install_record.h"
+#include "stores/epic_update.h"
 #include "runtime/epic_launch.h"
 #include "steam/backend/depot_installer.h"
 #include "steam/install_volumes.h"
@@ -25,6 +26,7 @@ using Error = epic::EpicInstaller::Outcome::Error;
 using installs::InstallStep;
 
 constexpr const char* kCantDownload = "This game can't be downloaded.";
+constexpr const char* kCantUpdate = "This game can't be updated.";
 
 bool RunOnStack(std::size_t stack, const std::function<void()>& work) {
   pthread_attr_t attr;
@@ -124,6 +126,50 @@ bool RemoveDownloadFolder(const std::string& root) {
     if (std::remove(path.c_str()) != 0 && errno != ENOENT) return false;
   }
   return ::rmdir(folder.c_str()) == 0 || errno == ENOENT;
+}
+
+bool IsRealFolder(const std::string& path) {
+  struct stat st {};
+  return ::lstat(path.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+bool IsRegularFile(const std::string& path) {
+  struct stat st {};
+  return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
+}
+
+// The install record of a finished download: the build, its size, file count and launch from `outcome`, the language
+// given, and for an update the installed record's DLC and install tags (`kept`).
+std::string RecordText(const GameId& id, const epic::EpicInstaller::Outcome& outcome, const std::string& language,
+                       const installs::EpicRecord* kept) {
+  installs::EpicRecord epic_rec;
+  if (kept) {
+    epic_rec.selected_dlc = kept->selected_dlc;
+    epic_rec.excluded_dlc = kept->excluded_dlc;
+    epic_rec.install_tags = kept->install_tags;
+  }
+  epic_rec.build_version = outcome.build_version;
+  epic_rec.manifest_sha1 = outcome.manifest_sha1;
+  epic_rec.namespace_id = outcome.namespace_id;
+  epic_rec.catalog_item_id = outcome.catalog_item_id;
+  epic_rec.app_name = outcome.app_name;
+  epic_rec.deployment_id = outcome.deployment_id;
+  epic_rec.installed_account_id = outcome.installed_account_id;
+  epic_rec.can_run_offline = outcome.can_run_offline;
+  epic_rec.ownership_token = outcome.ownership_token;
+  epic_rec.prereq_name = outcome.prereq_name;
+  epic_rec.prereq_path = outcome.prereq_path;
+  epic_rec.prereq_args = outcome.prereq_args;
+
+  std::vector<installs::RecordedLaunch> launches;
+  if (!outcome.launch_exe.empty()) {
+    installs::RecordedLaunch primary;
+    primary.executable = outcome.launch_exe;
+    primary.working_directory = outcome.launch_working_dir;
+    primary.arguments = outcome.launch_arguments;
+    launches.push_back(std::move(primary));
+  }
+  return installs::FormatEpicInstallRecord(id, outcome.install_bytes, outcome.files, language, epic_rec, launches);
 }
 
 }  // namespace
@@ -294,31 +340,7 @@ installs::InstallRunner::Result EpicInstallRunner::Finish(const GameId& id, cons
     }
   }
 
-  installs::EpicRecord epic_rec;
-  epic_rec.build_version = outcome.build_version;
-  epic_rec.manifest_sha1 = outcome.manifest_sha1;
-  epic_rec.namespace_id = outcome.namespace_id;
-  epic_rec.catalog_item_id = outcome.catalog_item_id;
-  epic_rec.app_name = outcome.app_name;
-  epic_rec.deployment_id = outcome.deployment_id;
-  epic_rec.installed_account_id = outcome.installed_account_id;
-  epic_rec.can_run_offline = outcome.can_run_offline;
-  epic_rec.ownership_token = outcome.ownership_token;
-  epic_rec.prereq_name = outcome.prereq_name;
-  epic_rec.prereq_path = outcome.prereq_path;
-  epic_rec.prereq_args = outcome.prereq_args;
-
-  std::vector<installs::RecordedLaunch> launches;
-  if (!outcome.launch_exe.empty()) {
-    installs::RecordedLaunch primary;
-    primary.executable = outcome.launch_exe;
-    primary.working_directory = outcome.launch_working_dir;
-    primary.arguments = outcome.launch_arguments;
-    launches.push_back(std::move(primary));
-  }
-
-  const std::string record_json =
-      installs::FormatEpicInstallRecord(id, outcome.install_bytes, outcome.files, steam_language, epic_rec, launches);
+  const std::string record_json = RecordText(id, outcome, steam_language, nullptr);
   if (!WriteSynced(root, root + "/" + installs::kInstallRecordName, record_json)) {
     Log(game + " step=record result=failed");
     result.failure = InstallerFailure(Error::kStorage);
@@ -332,6 +354,197 @@ installs::InstallRunner::Result EpicInstallRunner::Finish(const GameId& id, cons
   result.ok = true;
   result.install_bytes = outcome.install_bytes;
   return result;
+}
+
+installs::InstallRunner::Result EpicInstallRunner::Update(
+    const GameId& id, const std::string& root, const installs::InstallOptions& options, const std::atomic<bool>& cancel,
+    const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
+    const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply) {
+  (void)options;
+  Result result;
+  if (id.store != Store::kEpic || !id.valid() || root.empty() || root.front() != '/') {
+    result.failure = kCantUpdate;
+    return result;
+  }
+  {
+    std::lock_guard<std::mutex> lock(endpoint_mutex_);
+    endpoint_.clear();
+  }
+  if (!RunOnStack(epic::kPlannerStackBytes, [&] { result = RunUpdate(id, root, cancel, progress, step, may_apply); })) {
+    Log("epic update game=" + ToKey(id) + " step=plan result=no_thread");
+    result = Result{};
+    result.failure = InstallerFailure(Error::kNetwork);
+  }
+  return result;
+}
+
+installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
+    const GameId& id, const std::string& root, const std::atomic<bool>& cancel,
+    const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
+    const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply) {
+  Result result;
+  const std::string game = "epic update game=" + ToKey(id);
+  const auto waiting_for_game = [&] {
+    Log(game + " step=apply result=game_running");
+    Result waiting;
+    waiting.retry_later = true;
+    waiting.waiting = kWaitingForGame;
+    return waiting;
+  };
+  // The game's folder is gone (its drive unplugged): nothing is made where it was, and the game stays as it is.
+  if (!IsRealFolder(root)) {
+    Log(game + " step=plan result=no_folder");
+    result.failure = InstallerFailure(Error::kStorage);
+    return result;
+  }
+
+  // (a) Putting its files in place already: it finishes without a session or the network, once the game is closed.
+  const auto state = installs::ReadUpdateState(root);
+  if (state && state->phase != installs::UpdatePhase::kStaging) {
+    if (may_apply && !may_apply()) return waiting_for_game();
+    if (step) step(InstallStep::kApplying);
+    return Apply(id, root, cancel);
+  }
+
+  // (b) Staging: the installed build's record, a session, then the changed files beside the game.
+  const auto record = installs::ReadInstallRecord(root + "/" + installs::kInstallRecordName);
+  if (!record || !record->epic) {
+    Log(game + " step=plan result=no_record");
+    result.failure = kCantUpdate;
+    return result;
+  }
+  if (record->epic->ownership_token && !tuning_.allow_ownership_token) {
+    Log(game + " step=plan result=ownership_token_unsupported");
+    result.failure = kOwnershipTokenUnsupported;
+    return result;
+  }
+  std::string language = record->language;
+  if (language.empty()) language = "english";
+
+  const std::string work = root + "/" + installs::kUpdateDirName;
+  const std::string state_path = work + "/" + installs::kUpdateStateName;
+  const std::string record_path = work + "/" + kEpicUpdateRecordName;
+  installs::UpdateState staging_state;
+  staging_state.phase = installs::UpdatePhase::kStaging;
+  staging_state.language = language;
+  // Everything staged already (the game was running when it finished): putting it in place needs no session.
+  if (EpicUpdateStaged(root)) {
+    Log(game + " step=stage result=ready");
+  } else {
+    if (!SessionReady(cancel, game, &result)) return result;
+    if ((::mkdir(work.c_str(), 0777) != 0 && errno != EEXIST) || !IsRealFolder(work)) {
+      Log(game + " step=plan result=storage");
+      result.failure = InstallerFailure(Error::kStorage);
+      return result;
+    }
+    if (!installs::ReadUpdateState(root) && !WriteSynced(work, state_path, installs::FormatUpdateState(staging_state))) {
+      Log(game + " step=plan result=storage");
+      result.failure = InstallerFailure(Error::kStorage);
+      return result;
+    }
+    // The record says a staging finished: gone before this one, written again only once it has.
+    if (std::remove(record_path.c_str()) == 0) {
+      SyncFolder(work);
+    } else if (errno != ENOENT) {
+      Log(game + " step=plan result=storage");
+      result.failure = InstallerFailure(Error::kStorage);
+      return result;
+    }
+    // Without an installed plan that reads, the first staging hashes the game's files before anything downloads.
+    const bool checking = !IsRegularFile(work + "/" + epic::kUpdateStagedName) &&
+                          !epic::ReadPlanHeader(root + "/" + epic::kPlanPath).has_value();
+    std::atomic<bool> downloading{!checking};
+    if (step) step(checking ? InstallStep::kCheckingFiles : InstallStep::kDownloading);
+
+    epic::EpicInstaller::Target target;
+    target.catalog_item_id = id.value;
+    target.root = root;
+    target.update = true;
+    target.allow_ownership_token = tuning_.allow_ownership_token;
+    auto installer = MakeInstaller();
+    const auto outcome = installer.Run(target, cancel, [&](const epic::EpicInstaller::Progress& p) {
+      if (!downloading.exchange(true) && step) step(InstallStep::kDownloading);
+      if (progress) progress(p.done, p.total, p.held);
+    });
+    {
+      char line[224];
+      std::snprintf(line, sizeof(line),
+                    " step=stage result=%s files=%zu changed=%llu removed=%llu hashed=%llu bytes=%llu",
+                    outcome.error == Error::kNone ? "ok" : "stopped", outcome.files,
+                    static_cast<unsigned long long>(outcome.staged_files),
+                    static_cast<unsigned long long>(outcome.removed_files),
+                    static_cast<unsigned long long>(outcome.hashed_files),
+                    static_cast<unsigned long long>(outcome.download_bytes));
+      Log(game + line);
+    }
+    if (Stopped(outcome.error, cancel, &result)) return result;
+
+    // (c) The new record, before the phase leaves staging: an apply that is interrupted finishes from it.
+    const bool written = WriteSynced(work, record_path, RecordText(id, outcome, language, &*record->epic));
+    Log(game + " step=record result=" + (written ? "ok" : "failed") + " files=" + std::to_string(outcome.files) +
+        " bytes=" + std::to_string(outcome.install_bytes));
+    if (!written) {
+      result.failure = InstallerFailure(Error::kStorage);
+      return result;
+    }
+  }
+
+  // Every folder the new build needs can be made: once replacing starts the update can only finish, and something the
+  // game wrote where a folder goes would stop it there with the game locked.
+  if (!EpicUpdateFoldersClear(root)) {
+    Log(game + " step=apply result=blocked");
+    result.failure = InstallerFailure(Error::kStorage);
+    return result;
+  }
+  // (d) From here the game's files change: not while it runs.
+  if (may_apply && !may_apply()) return waiting_for_game();
+  // (e) Replacing, then the files in place.
+  auto replacing = staging_state;
+  if (const auto saved = installs::ReadUpdateState(root)) replacing = *saved;
+  replacing.phase = installs::UpdatePhase::kReplacing;
+  if (!WriteSynced(work, state_path, installs::FormatUpdateState(replacing))) {
+    Log(game + " step=apply result=storage");
+    result.failure = InstallerFailure(Error::kStorage);
+    return result;
+  }
+  if (step) step(InstallStep::kApplying);
+  return Apply(id, root, cancel);
+}
+
+installs::InstallRunner::Result EpicInstallRunner::Apply(const GameId& id, const std::string& root,
+                                                         const std::atomic<bool>& cancel) {
+  Result result;
+  const std::string game = "epic update game=" + ToKey(id);
+  const auto applied = ApplyEpicUpdate(root, cancel);
+  const char* outcome = applied.error == Error::kNone       ? "ok"
+                        : applied.error == Error::kCanceled ? "canceled"
+                        : applied.error == Error::kProtocol ? "protocol"
+                                                            : "storage";
+  Log(game + " step=apply result=" + outcome + " replaced=" + std::to_string(applied.replaced) +
+      " deleted=" + std::to_string(applied.deleted) + " skipped=" + std::to_string(applied.skipped));
+  switch (applied.error) {
+    case Error::kNone:
+      Log(game + " step=finish result=ok bytes=" + std::to_string(applied.install_bytes));
+      result.ok = true;
+      result.install_bytes = applied.install_bytes;
+      return result;
+    case Error::kCanceled:
+      result.canceled = true;
+      return result;
+    case Error::kProtocol:
+      result.failure = kCantUpdate;
+      return result;
+    default:
+      result.failure = InstallerFailure(Error::kStorage);
+      return result;
+  }
+}
+
+std::string EpicInstallRunner::DiscardUpdate(const std::string& root) {
+  std::string failure;
+  const bool discarded = DiscardEpicUpdate(root, &failure);
+  Log(std::string("epic update-discard result=") + (discarded ? "ok" : "failed"));
+  return discarded ? std::string() : (failure.empty() ? "The update's files could not be deleted." : failure);
 }
 
 std::string EpicInstallRunner::Remove(const std::string& root) {
