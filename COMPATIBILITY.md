@@ -1,6 +1,6 @@
 # Compatibility
 
-Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-11-27.
+Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-11-28.
 
 > [!NOTE]
 > Games were checked on runtime kit **0.10**, the first stable kit, unless the Kit column names a newer one.
@@ -764,6 +764,7 @@ their reports.
 | [Stray Gods: The Roleplaying Musical](https://store.steampowered.com/app/1920780) | ✅ Works | 0.17 | — | Default settings, DualSense. ([#393](https://github.com/leolobato/playden-ps5/issues/393)) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221920780%22) |
 | [Street Fighter V](https://store.steampowered.com/app/310950) | ✅ Works | 0.28 | — | Default settings. (player reports, firmware 13.60) | [2](https://github.com/leolobato/playden-ps5/issues?q=%22310950%22) |
 | [Street Fighter X Tekken](https://store.steampowered.com/app/209120) | ✅ Works | 0.25 | — | Default settings. (player reports, firmware 11.20) | [2](https://github.com/leolobato/playden-ps5/issues?q=%22209120%22) |
+| [Streets of Rage 4](https://store.steampowered.com/app/985890) | ✅ Works | 0.37 | — · OpenGL · 64-bit | Default settings: the menu and stage 1 with the controller. Needs runtime kit 0.37 or newer; on 0.36 and older it closes at start because setting its console window title fails. ([#1399](https://github.com/leolobato/playden-ps5/issues/1399), firmware 13.60) |
 | [Stumble Guys](https://store.steampowered.com/app/1677740) | ✅ Works | 0.28 | — | Community recipe: Game's own Steam files. (player reports, firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221677740%22) |
 | [Subnautica](https://store.steampowered.com/app/264710) | ✅ Works | 0.20 | Unity · 64-bit | Default settings, DualSense. ([#337](https://github.com/leolobato/playden-ps5/issues/337), firmware 13.60) |
 | [Subnautica: Below Zero](https://store.steampowered.com/app/848450) | ✅ Works | 0.18 | Unity · D3D11 · DXVK · 64-bit | Default settings, DualSense. Loading into the game took about 4 minutes from an exFAT USB drive. ([#566](https://github.com/leolobato/playden-ps5/issues/566), firmware 13.60) | [2](https://github.com/leolobato/playden-ps5/issues?q=%22848450%22) |
