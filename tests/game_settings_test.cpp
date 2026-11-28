@@ -3137,8 +3137,8 @@ int main(int argc, char** argv) {
   std::vector<SettingsPreset> loaded_presets;
   std::vector<GameRecipe> loaded_recipes;
   CHECK(LoadSettingsData((source / "runtime").string(), &loaded_presets, &loaded_recipes, &reason));
-  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 13 && loaded_recipes.front().app_id == 220 &&
-        loaded_recipes.back().id == "steam-1174180-rdr2-v1");
+  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 14 && loaded_recipes.front().app_id == 220 &&
+        loaded_recipes.back().id == "steam-1056960-youngblood-v1");
   CHECK(!LoadSettingsData((source / "missing").string(), &loaded_presets, &loaded_recipes, &reason));
   // FINAL FANTASY VII REBIRTH (#1297): Steam starts it with -dx11, which stops with a fatal error, and with -dx12 it asks
   // D3D12CreateDevice for feature level 12_2. Its recipe starts -dx12 on vkd3d-proton at 12_2; every other vkd3d-proton
@@ -3319,6 +3319,26 @@ int main(int argc, char** argv) {
     // The player can turn it off.
     CHECK(rdr2 && BuildEffectiveSettings(*rdr2, nullptr, {{"subpage_fixes", "off"}}, rdr2_kit, &rdr2_settings, &error));
     CHECK(Value(rdr2_settings, "subpage_fixes") == "off");
+    // Wolfenstein: Youngblood's own amd_ags_x64.dll stops it with AMD's "Driver issue: Required 17.10.2, Detected
+    // 0.0.0" box, which the controller can't close (#1403). Its recipe uses the runtime kit's AMD GPU Services, locked.
+    // Otherwise it is the recipe Playden generates for the game: its programs keep their ids, so a copy set up before
+    // still finds the Program it saved.
+    const auto* youngblood = shipped(1056960);
+    CHECK(youngblood && youngblood->launch_entries.size() == 2 &&
+          youngblood->launch_entries[0].executable == "Youngblood_x64vk.exe" &&
+          youngblood->launch_entries[0].id == "launch-1" && youngblood->launch_entries[1].id == "launch-2" &&
+          youngblood->launch_entries[1].arguments == "+com_safemode 1 +r_allowComputePresent 0" &&
+          youngblood->graphics == "auto" && youngblood->dll_overrides.empty());
+    EffectiveSettings youngblood_settings;
+    CHECK(youngblood && BuildEffectiveSettings(*youngblood, nullptr, {}, ags_kit, &youngblood_settings, &error));
+    CHECK(Value(youngblood_settings, "amd_gpu_services") == "runtime" &&
+          youngblood_settings.values.at("amd_gpu_services").locked &&
+          Value(youngblood_settings, "steam_features") == "emulate" &&
+          ProfileDllOverrides(*youngblood, youngblood_settings).find(kAmdAgsBuiltinOverride) != std::string::npos);
+    CHECK(youngblood &&
+          BuildEffectiveSettings(*youngblood, nullptr, {{"launch_option", "launch-1"}, {"amd_gpu_services", "game"}},
+                                 ags_kit, &youngblood_settings, &error));
+    CHECK(Value(youngblood_settings, "amd_gpu_services") == "runtime");
   }
 
   // ApplyGameSettings writes the profile and a Playden dxvk.conf, removes it when nothing is

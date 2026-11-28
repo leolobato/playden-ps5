@@ -1,0 +1,21 @@
+{
+  "recipe_id": "steam-1056960-youngblood-v1",
+  "recipe_version": 1,
+  "app_id": 1056960,
+  "name": "Wolfenstein: Youngblood",
+  "launch_entries": [
+    {"id": "launch-1", "label": "Wolfenstein: Youngblood", "executable": "Youngblood_x64vk.exe"},
+    {"id": "launch-2", "label": "Wolfenstein: Youngblood (Safe Mode)", "executable": "Youngblood_x64vk.exe",
+     "arguments": "+com_safemode 1 +r_allowComputePresent 0"}
+  ],
+  "architecture": "pe64",
+  "runtime": "wine-wow64",
+  "prefix": "game",
+  "graphics": "auto",
+  "detected": "vulkan,shared-section graphics=auto",
+  "defaults": {
+    "steam_features": "emulate",
+    "amd_gpu_services": "runtime"
+  },
+  "locked": ["amd_gpu_services"]
+}
