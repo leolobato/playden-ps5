@@ -173,6 +173,10 @@ struct SettingChoice {
   // The picker shows this as a heading over the choice when the one before it has another (Resolution's 4:3 sizes);
   // empty: no heading.
   std::string heading;
+  // The first Playden release that reads this value, for a value added to a row from 0.13.0 on; empty for the values
+  // older ones already read. An older Playden refuses a recipe whose value it doesn't know, as it does an unknown row,
+  // so SettingsSinceJson lists these too.
+  std::string since;
 };
 
 struct SettingDefinition {
@@ -198,7 +202,8 @@ const std::vector<SettingDefinition>& SettingsCatalogue();
 const SettingDefinition* FindSetting(std::string_view id);
 
 // settings-since.json for the recipes repository: {"format_version": 1, "settings": {"<id>": "<since>", ...}}, every
-// row a recipe may name (the catalogue and the retired rows, which read as ""), sorted by id. docs/settings-since.json
+// row a recipe may name (the catalogue and the retired rows, which read as ""), sorted by id, then "choices":
+// {"<id>": {"<value>": "<since>", ...}, ...}, the values added to a row after it shipped. docs/settings-since.json
 // holds a copy that a test keeps equal to it.
 std::string SettingsSinceJson();
 

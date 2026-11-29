@@ -270,16 +270,19 @@ are mostly older nightlies.
 
 ### Minimum Playden version (min_playden)
 
-An older Playden refuses a recipe that names a setting it doesn't know. To keep that from showing up as a recipe that
-silently goes missing, each setting row records the first Playden release that reads it (`since` in
-`src/runtime/game_settings.cpp`), and the recipes release lists the newest one a recipe needs in `index.json`:
+An older Playden refuses a recipe that names a setting it doesn't know, or sets a value it doesn't know. To keep that
+from showing up as a recipe that silently goes missing, each setting row records the first Playden release that reads
+it (`since` in `src/runtime/game_settings.cpp`), and so does each value added to a row after the row shipped (the
+choice's own `since`). The recipes release lists the newest one a recipe needs in `index.json`:
 
 - `docs/settings-since.json` lists every setting id a recipe may name with its `since`. An empty `since` means the row
   was there when tracking began (0.12.0); a few of those are newer than some older builds (`microphone` came in
   0.12.0-beta.2), which still refuse a recipe that names them. `community_recipe_check --settings-since` prints the
   file, and the `game_settings` test fails when the file and the code differ, or when a row added since has no `since`.
+  Its `choices` object lists the values added since, per setting id: `"resolution": {"1152x864": "0.13.0", ...}`. Every
+  value from before that tracking (began during 0.13.0) is left out.
 - The recipes repository keeps a copy. Its release script gives each `index.json` entry a `min_playden`: the newest
-  `since` among the rows in the recipe's `defaults`, or nothing. Authors never set it, and the recipe file doesn't
+  `since` among the rows in the recipe's `defaults` and the values it sets them to, or nothing. Authors never set it, and the recipe file doesn't
   change, so its revision stays the same.
 - A Playden that knows the field doesn't offer a recipe whose `min_playden` is newer than itself (or isn't a version),
   and logs `needs Playden <version> or newer`. It still downloads and keeps the file, so the same release offers the
@@ -287,9 +290,9 @@ silently goes missing, each setting row records the first Playden release that r
   0.13.0. A game whose recipes all need a newer Playden is left out of search.
 - Builds from before the field ignore it and refuse the file when they read it, as they always did.
 
-A new setting row gets `since` set to the release it will ship in (the version in `CMakeLists.txt`), then
-`docs/settings-since.json` is regenerated and copied to the recipes repository. A new value for an existing row is
-not covered: an older Playden refuses it as well, so it needs the same care as before.
+A new setting row, or a new value for an existing row, gets `since` set to the release it will ship in (the version in
+`CMakeLists.txt`), then `docs/settings-since.json` is regenerated and copied to the recipes repository. A value of a
+row that has its own `since` needs none until the row has shipped.
 
 ## Games
 

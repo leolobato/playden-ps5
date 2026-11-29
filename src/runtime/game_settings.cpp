@@ -132,9 +132,9 @@ std::vector<SettingDefinition> BuildCatalogue() {
                          {"2560x1440", "2560×1440", "Sharper image. May drop below 60 fps."},
                          {"3840x2160", "3840×2160", "The TV's own size. For light games; heavy ones run slowly."},
                          // After the widescreen sizes, so the default's neighbours stay the same.
-                         {"1024x768", "1024×768", "For older games that expect a 4:3 screen.", "4:3 · for older games"},
-                         {"1152x864", "1152×864", "For older games that expect a 4:3 screen.", "4:3 · for older games"},
-                         {"1280x960", "1280×960", "For older games that expect a 4:3 screen.", "4:3 · for older games"}},
+                         {"1024x768", "1024×768", "For older games that expect a 4:3 screen.", "4:3 · for older games", "0.13.0"},
+                         {"1152x864", "1152×864", "For older games that expect a 4:3 screen.", "4:3 · for older games", "0.13.0"},
+                         {"1280x960", "1280×960", "For older games that expect a 4:3 screen.", "4:3 · for older games", "0.13.0"}},
                         "1920x1080"));
   list.push_back(Choice("refresh", "Refresh rate",
                         "How often the TV shows a new frame. Some older games run too fast at 120 Hz: if so, set it "
@@ -928,6 +928,23 @@ std::string SettingsSinceJson() {
   const char* separator = "\n";
   for (const auto& [id, since] : rows) {
     text += separator + std::string("    \"") + json::escape(id) + "\": \"" + json::escape(since) + "\"";
+    separator = ",\n";
+  }
+  // Values added to a row after it shipped: a recipe that sets one needs that release too.
+  std::map<std::string, std::map<std::string, std::string>> choices;
+  for (const auto& definition : SettingsCatalogue())
+    for (const auto& choice : definition.choices)
+      if (!choice.since.empty()) choices[definition.id][choice.value] = choice.since;
+  text += "\n  },\n  \"choices\": {";
+  separator = "\n";
+  for (const auto& [id, values] : choices) {
+    text += separator + std::string("    \"") + json::escape(id) + "\": {";
+    const char* inner = "\n";
+    for (const auto& [value, since] : values) {
+      text += inner + std::string("      \"") + json::escape(value) + "\": \"" + json::escape(since) + "\"";
+      inner = ",\n";
+    }
+    text += "\n    }";
     separator = ",\n";
   }
   return text + "\n  }\n}\n";

@@ -81,5 +81,12 @@
     "wheel_stick": "",
     "window_view": "",
     "windows_version": ""
+  },
+  "choices": {
+    "resolution": {
+      "1024x768": "0.13.0",
+      "1152x864": "0.13.0",
+      "1280x960": "0.13.0"
+    }
   }
 }

@@ -100,6 +100,45 @@ int main(int argc, char** argv) {
                                        definition.since.back() != '.' && definition.since.find("..") == std::string::npos));
   }
   CHECK(SettingsSinceJson().find("\"opengl_thread\": \"\"") != std::string::npos);
+  // The values each row offered when values got `since` (during 0.13.0, before the 4:3 resolutions). A value added
+  // since must name the release it ships in, or an older Playden would be offered a recipe whose value it refuses. A
+  // row added since is covered by its own `since`.
+  const std::map<std::string, std::string> values_before_since = {
+      {"start_through_launcher", "off on"}, {"launcher_controller_preset", "mouse gamepad arrows"},
+      {"steam_features", "emulate online game steamclient"}, {"steam_sign_in", "play kept"},
+      {"game_invites", "ask join show off"}, {"resolution", "1280x720 1920x1080 2560x1440 3840x2160"},
+      {"refresh", "60 120"}, {"frame_limit", "off 120 60 40 30"}, {"framegen", "off 2 3 4"}, {"vsync", "game on off"},
+      {"performance_overlay", "off on"}, {"overlay_detail", "fps frametimes full"},
+      {"scaling", "fit integer stretch"}, {"window_view", "window desktop"},
+      {"controller", "xinput playstation keyboard"}, {"controller_preset", "none gamepad mouse arrows"},
+      {"touchpad_hold", "off mouse"}, {"touchpad_hold_controller", "xinput playstation keyboard"},
+      {"pointer_stick", "none left_stick right_stick"}, {"pointer_speed", "600 900 1200 1800 2400"},
+      {"rumble", "100 75 50 25 0"}, {"volume", "100 75 50 25 0"}, {"microphone", "on off"},
+      {"start_check", "stop try"}, {"graphics", "auto gdi dxvk opengl"}, {"d3d12", "wine vkd3d-proton"},
+      {"d3d12_feature_level", "11_1 12_0 12_1 12_2"}, {"pixel_shader_waves", "wave32 wave64"},
+      {"frame_latency", "game 1 2 3"}, {"reported_gpu", "game amd nvidia intel"},
+      {"amd_gpu_services", "game runtime"}, {"reported_vram", "game 2048 4096"},
+      {"steam_library_path", "steam playden"}, {"steam_network", "online offline"}, {"steam_input", "auto on off"},
+      {"windows_version", "win10 win81 win7 winxp"}, {"text_scale", "96 120 144"},
+      {"locale", "en-US en-GB de-DE fr-FR es-ES it-IT pt-BR pl-PL ru-RU ja-JP ko-KR zh-CN zh-TW"},
+      {"system_locale", "en-US ja-JP zh-CN zh-TW ko-KR ru-RU pl-PL"}, {"cpu_topology", "kit 4 8"},
+      {"address_space", "kit 4gb"}, {"cpu", "native translator"}, {"network_adapters", "kit off"},
+      {"subpage_fixes", "off on"}, {"logging", "normal verbose input"}, {"architecture", "pe32 pe64"}};
+  for (const auto& definition : SettingsCatalogue()) {
+    const auto before = values_before_since.find(definition.id);
+    if (before == values_before_since.end()) continue;
+    for (const auto& choice : definition.choices) {
+      const bool known = (" " + before->second + " ").find(" " + choice.value + " ") != std::string::npos;
+      if (!known && choice.since.empty())
+        std::fprintf(stderr, "setting %s value %s needs since (the release it ships in)\n", definition.id.c_str(),
+                     choice.value.c_str());
+      CHECK(known || !choice.since.empty());
+      CHECK(choice.since.empty() || !known);
+    }
+  }
+  CHECK(SettingsSinceJson().find("\"choices\": {\n    \"resolution\": {\n      \"1024x768\": \"0.13.0\",\n"
+                                 "      \"1152x864\": \"0.13.0\",\n      \"1280x960\": \"0.13.0\"\n    }\n  }") !=
+        std::string::npos);
 
   GameRecipe hl2;
   CHECK(ParseGameRecipe(ReadText(source / "runtime/recipes/steam-220-hl2-v1.json"), &hl2, &reason));
