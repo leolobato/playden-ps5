@@ -9807,6 +9807,12 @@ void Simulation::rebuild_view() {
                 }
             } else if (settings_ready && action_key == "change-settings") {
                 item.subtitle = "Every setting, by section.";
+            } else if (settings_ready && !modal.setting_id.empty() && action_key.rfind("heading-choice-", 0) == 0) {
+                // A group of a setting's choices, named by its first choice's heading.
+                item.kind = RowKind::Separator;
+                item.action.clear();
+                item.enabled = false;
+                item.title = rt::FindSetting(modal.setting_id)->choices[std::stoul(action_key.substr(15))].heading;
             } else if (SheetDecoration(action_key)) {
                 // Names the rows below it, or (a divider) only sets them apart; never focused (move skips it).
                 item.kind = RowKind::Separator;
@@ -19019,6 +19025,10 @@ void Simulation::open_setting(const std::string& id) {
                 in_folder(recipe.launch_entries[index].executable))
                 continue;
             if (!launch && !rt::SettingChoiceOffered(id, definition->choices[index].value)) continue;
+            // A heading over the choices that start a group (Resolution's 4:3 sizes).
+            if (!launch && !definition->choices[index].heading.empty() &&
+                (index == 0 || definition->choices[index - 1].heading != definition->choices[index].heading))
+                actions.push_back("heading-choice-" + std::to_string(index));
             const auto& choice = launch ? recipe.launch_entries[index].id : definition->choices[index].value;
             if (choice == rt::ChosenValue(value) ||
                 (picked && BottlePath(recipe.launch_entries[index].executable) == BottlePath(values.launch->executable)))

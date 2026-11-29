@@ -468,10 +468,44 @@ void t08_nested_settings_restore_openers(const std::filesystem::path& fixtures,
     check(find_row(simulation, "setting-frame_limit") && !find_row(simulation, "setting-frame_limit")->enabled,
           "T08 dxvk.conf rows are listed but disabled until the kit reads dxvk.conf");
     activate(simulation, "setting-resolution");
+    {
+        // The 4:3 sizes come after the widescreen ones, under one heading the focus passes over.
+        std::vector<std::string> keys;
+        std::string heading;
+        for (const auto& row : simulation.view().rows) {
+            keys.push_back(row.key);
+            if (row.key == "heading-choice-4") heading = row.kind == playden::homebrew::RowKind::Separator && !row.enabled ? row.title : "";
+        }
+        check(keys.size() >= 8 && std::vector<std::string>(keys.begin(), keys.begin() + 8) ==
+                                      std::vector<std::string>{"choice-0", "choice-1", "choice-2", "choice-3",
+                                                               "heading-choice-4", "choice-4", "choice-5", "choice-6"},
+              "T08 Resolution lists the 4:3 sizes after the widescreen ones");
+        check(heading == "4:3 \u00b7 for older games", "T08 a heading names the 4:3 sizes");
+        check(!simulation.action("focus:heading-choice-4"), "T08 the heading takes no focus");
+    }
     activate(simulation, "choice-2");
     check(simulation.state().navigation.focus_key == "setting-resolution", "T08 picker restores its opener");
     check(simulation.state().game_settings.at(SteamId(900001)).overrides.at("resolution") == "2560x1440", "T08 picker saves the override");
     check(find_row(simulation, "setting-resolution")->modified, "T08 changed row is marked");
+    {
+        // Down from 3840×2160 passes over the 4:3 heading; the saved 4:3 size is focused on reopening; Triangle resets it.
+        activate(simulation, "setting-resolution");
+        simulation.action("down");
+        simulation.action("down");
+        check(simulation.state().navigation.focus_key == "choice-4", "T08 Down passes over the 4:3 heading");
+        simulation.action("cross");
+        check(simulation.state().game_settings.at(SteamId(900001)).overrides.at("resolution") == "1024x768",
+              "T08 a 4:3 size below the heading is saved");
+        activate(simulation, "setting-resolution");
+        check(simulation.state().navigation.focus_key == "choice-4", "T08 reopening focuses the saved 4:3 size");
+        simulation.action("circle");
+        simulation.action("focus:setting-resolution");
+        simulation.action("triangle");
+        check(!simulation.state().game_settings.at(SteamId(900001)).overrides.count("resolution"),
+              "T08 Triangle resets a 4:3 size");
+        activate(simulation, "setting-resolution");
+        activate(simulation, "choice-2");
+    }
     check(find_row(simulation, "preset-picker")->value == "Custom \u00b7 from Playden default", "T08 preset reads Custom after a change");
     activate(simulation, "setting-extra_arguments");
     simulation.text("--fixture");

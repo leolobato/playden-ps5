@@ -170,6 +170,9 @@ struct SettingChoice {
   std::string value;
   std::string label;
   std::string explanation;
+  // The picker shows this as a heading over the choice when the one before it has another (Resolution's 4:3 sizes);
+  // empty: no heading.
+  std::string heading;
 };
 
 struct SettingDefinition {
