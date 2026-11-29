@@ -217,8 +217,8 @@
   "sqlite3": {
     "version": "3.53.1",
     "source_id": "c88b22011a54b4f6fbd149e9f8e4de77658c",
-    "source_repository": "https://github.com/notmaj0r/CheatRunner.git",
-    "source_revision": "59dcb9efaba71af00dc29d6cfe35da7d1ea43651",
+    "url": "https://sqlite.org/2026/sqlite-amalgamation-3530100.zip",
+    "archive_sha256": "36ad6e7f38540a3b21a2ac36340833f0a9e426bc1c752751c3ba669466827eae",
     "files": {
       "sqlite3.c": "9ac97192c93a6d9671d2ea667ba14e3c8fe3719a171afc5827c9d86d0278fc14",
       "sqlite3.h": "16d6e2f265fb13ece42329da39a865d4c540045b444d16b4bf9f7e1a7e39408f"
