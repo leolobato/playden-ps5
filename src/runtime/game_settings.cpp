@@ -3758,7 +3758,7 @@ std::vector<GameProgram> ListGamePrograms(const std::string& install_root, const
       program.steam_stub_detail = probe.steam_stub_detail;
       program.console_program = probe.console_program;
       // The player sees which SteamStub form it is ("3.1 x86 with flags 0x4"), so a report names it.
-      if (probe.steam_stub && !probe.steam_stub_supported && !probe.steam_stub_detail.empty() &&
+      if (probe.steam_stub && !probe.steam_stub_supported && !probe.steam_ceg && !probe.steam_stub_detail.empty() &&
           !program.refusal.empty() && program.refusal.back() == '.')
         program.refusal.insert(program.refusal.size() - 1, " (SteamStub " + probe.steam_stub_detail + ")");
     }

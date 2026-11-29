@@ -79,6 +79,7 @@ struct Section {
   std::uint32_t size = 0;
   std::uint32_t raw = 0;
   std::uint32_t raw_size = 0;  // bytes the file holds for it (SizeOfRawData)
+  std::uint32_t virtual_size = 0;  // bytes the image maps for it (VirtualSize), 0 when the linker left it out
   std::uint32_t flags = 0;
 };
 
@@ -90,6 +91,8 @@ struct PeFacts {
   bool valid = false;
   bool clr = false;
   std::string entry_section;
+  std::uint32_t entry_raw = 0;       // the entry point's section: its file offset...
+  std::uint32_t entry_raw_size = 0;  // ...and the bytes the file holds for it, within what the image maps
   // A writable section shared between processes that doesn't fill whole console pages.
   bool unaligned_shared = false;
   bool pe64 = false;                 // PE32+ (x64), otherwise PE32 (x86)
@@ -140,6 +143,7 @@ PeFacts ReadPe(const std::string& path, bool delay_imports = false) {
     section.size = std::max(U32(row + 8), U32(row + 16));
     section.raw = U32(row + 20);
     section.raw_size = U32(row + 16);
+    section.virtual_size = U32(row + 8);
     section.flags = U32(row + 36);
     const auto mapped = (U32(row + 8) + 0xfffu) & ~0xfffu;
     if ((section.flags & kSharedWritable) == kSharedWritable &&
@@ -155,7 +159,12 @@ PeFacts ReadPe(const std::string& path, bool delay_imports = false) {
     return std::nullopt;
   };
   for (const auto& section : list)
-    if (entry >= section.address && entry - section.address < section.size) facts.entry_section = section.name;
+    if (entry >= section.address && entry - section.address < section.size) {
+      facts.entry_section = section.name;
+      facts.entry_raw = section.raw;
+      // Only the part the image maps: the file may pad the section with zeros past it.
+      facts.entry_raw_size = section.virtual_size ? std::min(section.raw_size, section.virtual_size) : section.raw_size;
+    }
   // Watcom's startup jumps over its banner, so a program linked with other section names (NFS3's Modern Patch has
   // .code and .data) still carries "WATCOM C/C++32 Run-Time system" a few bytes after its entry point.
   // Only the entry section's own file bytes count: past them is another section, or memory the file doesn't hold.
@@ -287,8 +296,12 @@ constexpr const char* kInstallerWords[] = {"redist", "dxsetup", "uninst", "prere
 // Unreal Engine 5 names Nanite's console variables (as UTF-16, scanned in lower case); Unreal 4 has no Nanite.
 constexpr char kUnreal5Mark[] = "r\0.\0n\0a\0n\0i\0t\0e\0";
 
+// Steam's DRM handshake with the client, lower case as the scan sees it: the depot's CEG programs open this mapping at
+// their entry point and wait 30 s for Steam to answer (DeathSpank, Aliens vs. Predator).
+constexpr std::string_view kSteamDrmIpcMark = "steam_drm_ipc";
+
 void ScanNames(const std::string& path, std::set<std::string>* apis, std::string* engine = nullptr,
-               bool* unreal5 = nullptr) {
+               bool* unreal5 = nullptr, bool* steam_drm_ipc = nullptr) {
   Program program(path);
   std::vector<std::string> needles;
   std::vector<const char*> found_as;
@@ -318,10 +331,33 @@ void ScanNames(const std::string& path, std::set<std::string>* apis, std::string
       for (const auto& [mark, name] : kEngineMarks)
         if (text.find(mark) != std::string_view::npos) *engine = name;
     if (unreal5 && !*unreal5 && text.find(unreal5_mark) != std::string_view::npos) *unreal5 = true;
+    if (steam_drm_ipc && !*steam_drm_ipc && text.find(kSteamDrmIpcMark) != std::string_view::npos) *steam_drm_ipc = true;
     offset += count;
     kept = std::min(kOverlap, size);
     std::memmove(buffer.data(), buffer.data() + size - kept, kept);
   }
+}
+
+// Whole 4 KB pages of the file's bytes for a section (from its start, as the image lays it out) that are all zero.
+// Stops counting at limit. A page the file holds only part of doesn't count.
+std::size_t ZeroPages(const std::string& path, std::uint32_t raw, std::uint32_t raw_size, std::size_t limit) {
+  constexpr std::size_t kPage = 0x1000;
+  constexpr std::size_t kChunk = 64 * kPage;
+  Program program(path);
+  std::vector<unsigned char> buffer(kChunk);  // heap: console worker stacks are small
+  const std::uint64_t end = std::min<std::uint64_t>(raw_size - raw_size % kPage, kProbeScanBytes);
+  std::size_t zero = 0;
+  for (std::uint64_t at = 0; at < end && zero < limit;) {
+    const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(kChunk, end - at));
+    // A file cut short still counts the whole pages it holds.
+    const auto got = program.ReadSome(raw + at, buffer.data(), want);
+    for (std::size_t page = 0; page + kPage <= got && zero < limit; page += kPage)
+      if (std::all_of(buffer.begin() + page, buffer.begin() + page + kPage, [](unsigned char value) { return !value; }))
+        ++zero;
+    if (got < want) break;
+    at += want;
+  }
+  return zero;
 }
 
 // The major version of the Unity that built a game, from the start of its data folder's first serialized file
@@ -917,7 +953,12 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
   for (const auto& [name, directory] : here)
     if (!directory && EndsWith(Lower(name), ".dll")) AddImports(ReadPe((root / folder / name).string()), &probe.apis);
   std::string marked_engine;
-  ScanNames((root / executable).string(), &probe.apis, &marked_engine, &probe.unreal5);
+  bool steam_drm_ipc = false;
+  ScanNames((root / executable).string(), &probe.apis, &marked_engine, &probe.unreal5, &steam_drm_ipc);
+  // Only a program with Steam's handshake is read for zero-filled pages: a CEG program Steam completed has none.
+  if (steam_drm_ipc && program.entry_raw_size)
+    probe.steam_ceg = ZeroPages((root / executable).string(), program.entry_raw, program.entry_raw_size,
+                                kSteamCegZeroPages) >= kSteamCegZeroPages;
 
   if (marked_engine.empty() && lower_file == "scummvm.exe") {
     // ScummVM (Myst: Masterpiece Edition and other packaged releases) draws with OpenGL through SDL, which loads
@@ -1033,7 +1074,10 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
     soft = "This game's program needs a shared memory section the PS5 can't map yet.";
   else if (probe.dotnet && !runtime.wine_mono)
     soft = "This game needs .NET, which Playden's runtime kit doesn't include yet.";
-  if (probe.steam_stub && !probe.steam_stub_supported) {
+  if (probe.steam_ceg) {
+    // Not a Wine or kit gap: the missing code comes only from the Steam client, for the account (#864, DeathSpank).
+    out.refusal = "This game's program has Steam CEG DRM, which only the Steam client on a PC can complete.";
+  } else if (probe.steam_stub && !probe.steam_stub_supported) {
     out.refusal = "This game's program has Steam DRM in a form Playden can't unpack yet.";
   } else if (probe.engine == "nwjs") {
     // Chromium starts helper processes, which a PS5 title can't, so everything runs in the game's

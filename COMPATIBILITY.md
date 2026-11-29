@@ -1227,6 +1227,7 @@ their reports.
 | [CrossCode](https://store.steampowered.com/app/368340) | ⛔ Refused | 0.12 | NW.js | Refused on kit 0.12. NW.js games start from kit 0.19; not tested since. ([#102](https://github.com/leolobato/playden-ps5/issues/102), firmware 13.60) |
 | [Crysis 3](https://store.steampowered.com/app/1282690) | ⛔ Refused | 0.17 | — | Needs the EA app. ([#415](https://github.com/leolobato/playden-ps5/issues/415), firmware 12.20) |
 | [Dead Space™ 3](https://store.steampowered.com/app/1238060) | ⛔ Refused | 0.31 | — | Needs the EA app. ([#1098](https://github.com/leolobato/playden-ps5/issues/1098), firmware 12.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221238060%22) |
+| [DeathSpank](https://store.steampowered.com/app/18040) | ⛔ Refused | 0.37 | — · D3D9 · 32-bit | Uses Steam CEG: the downloaded program lacks code that only the Steam client fills in. Tracked in [#864](https://github.com/leolobato/playden-ps5/issues/864). ([#54](https://github.com/leolobato/playden-ps5-compat/issues/54), firmware 13.40) |
 | [FACEMINER](https://store.steampowered.com/app/2276980) | ⛔ Refused | 0.17 | — | Electron game. ([#424](https://github.com/leolobato/playden-ps5/issues/424), firmware 12.20) |
 | [Far Cry 3](https://store.steampowered.com/app/220240) | ⛔ Refused | 0.18 | — | Needs Ubisoft Connect. ([#607](https://github.com/leolobato/playden-ps5/issues/607), firmware 12.20) |
 | [Far Cry 5](https://store.steampowered.com/app/552520) | ⛔ Refused | 0.20 | — | Needs Ubisoft Connect. Preparation stops at `The game's program bin/FCLaunch_p64.exe is missing`. ([#762](https://github.com/leolobato/playden-ps5/issues/762), firmware 12.20) |
@@ -1299,6 +1300,9 @@ To see which kit your console has, look at Settings › System › About, or the
 - **A game that freezes while its sound keeps playing**, often on a loading screen, may be stuck on a memory fault the
   runtime kit retries forever. From 0.12.0, try Game settings › Memory fault fixes = On (runtime kit 0.33 or later); on
   earlier versions, set Environment variables `PW_SUBPAGE_FIXES=1`. Red Dead Redemption 2's recipe turns it on.
+- **Steam CEG** games (for example DeathSpank and Just Cause 2) cannot run: part of the downloaded program's code is
+  filled in only by the Steam client on a PC. Playden refuses to prepare the ones it recognizes
+  ([#864](https://github.com/leolobato/playden-ps5/issues/864)).
 - **Denuvo Anti-Tamper** games (for example Hi-Fi RUSH) cannot run, and support is not planned.
 - **Kernel anti-cheat** games (for example Easy Anti-Cheat or BattlEye in kernel mode) cannot run, and support is not planned.
 - Games that need a **third-party launcher or account** (EA app, Ubisoft Connect, Rockstar) are not supported yet, except Grand Theft Auto IV and Grand Theft Auto V Legacy through the Rockstar Games Launcher.

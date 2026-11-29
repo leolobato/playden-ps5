@@ -37,6 +37,7 @@ struct PeSpec {
   std::string resource;      // the resource directory's bytes, at RVA 0x2c00 (at most 0x400)
   std::string code_section = ".text";  // the first section's name (Watcom's linker calls it BEGTEXT)
   std::uint32_t code_raw_size = 0x1000;  // the first section's SizeOfRawData
+  std::uint32_t code_virtual_size = 0x1000;  // the first section's VirtualSize
   std::uint16_t subsystem = 2;  // IMAGE_SUBSYSTEM_WINDOWS_GUI; 3 is a command-line program
 };
 
@@ -78,6 +79,7 @@ void WritePe(const fs::path& path, const PeSpec& spec) {
   };
   section(0, spec.bind_entry ? ".bind" : spec.code_section.c_str(), 0x1000, 0x400);
   Put32(&bytes, table + 16, spec.code_raw_size);
+  Put32(&bytes, table + 8, spec.code_virtual_size);
   section(1, ".rdata", 0x2000, static_cast<std::uint32_t>(spec.data_at));
   if (spec.shared_data) Put32(&bytes, table + 40 + 36, 0xd0000040);
   bytes.replace(0x400, spec.text.size(), spec.text);
@@ -411,6 +413,51 @@ int main() {
     unsupported.flags = 0x100;
     std::ofstream(root / "Balls.exe", std::ios::binary | std::ios::trunc) << steam_stub_fixture::Build(unsupported);
     CHECK(DefaultsFor(ProbeGame(root.string(), "Balls.exe")).refusal.find("can't unpack") != std::string::npos);
+  }
+  {  // Steam CEG (DeathSpank, #864): Steam's DRM handshake and zero-filled code pages the Steam client fills in.
+    const auto root = fresh();
+    // The code section is file bytes 0x400 up to 0x400 + pages * 0x1000; its first page holds the handshake's name
+    // and the program's code, the others are zero.
+    const auto program = [](std::size_t pages, const std::string& code) {
+      PeSpec spec{false, {}};
+      spec.text = code;
+      spec.code_raw_size = static_cast<std::uint32_t>(pages * 0x1000);
+      spec.code_virtual_size = spec.code_raw_size;
+      spec.data_at = 0x400 + pages * 0x1000;
+      return spec;
+    };
+    const std::string handshake = std::string("\x55\x8b\xec", 3) + "STEAM_DRM_IPC";
+    const std::string refusal = "This game's program has Steam CEG DRM, which only the Steam client on a PC can complete.";
+    WritePe(root / "DeathSpank.exe", program(1 + kSteamCegZeroPages, handshake));
+    const auto ceg = ProbeGame(root.string(), "DeathSpank.exe");
+    CHECK(ceg.steam_ceg && !ceg.steam_stub);
+    const auto defaults = DefaultsFor(ceg);
+    CHECK(defaults.refusal == refusal && !defaults.refusal_soft);
+    // Try anyway can't get past it, and no recipe is made.
+    CHECK(GameProgramRefusal(root.string(), "DeathSpank.exe", {}, true) == refusal);
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(!GenerateGameRecipe(18040, "DeathSpank", {{"", "", "DeathSpank.exe", "", ""}}, root.string(), &recipe,
+                              &reason));
+    CHECK(reason == refusal);
+    const auto listed = ListGamePrograms(root.string());
+    CHECK(listed.size() == 1 && listed[0].refusal == refusal && !listed[0].refusal_soft);
+    // One zero page short: a program Steam completed has none, so this is not CEG.
+    WritePe(root / "Short.exe", program(kSteamCegZeroPages, handshake));
+    CHECK(!ProbeGame(root.string(), "Short.exe").steam_ceg);
+    // The handshake's name with code in every page (the program Steam writes at launch keeps the name).
+    WritePe(root / "Completed.exe", program(1 + kSteamCegZeroPages,
+                                            handshake + std::string((kSteamCegZeroPages + 1) * 0x1000 - 32, '\xcc')));
+    CHECK(!ProbeGame(root.string(), "Completed.exe").steam_ceg);
+    // Zeros the file pads the section with past what the image maps are not missing code.
+    auto padded = program(1 + kSteamCegZeroPages, handshake);
+    padded.code_virtual_size = 0x1000;
+    WritePe(root / "Padded.exe", padded);
+    CHECK(!ProbeGame(root.string(), "Padded.exe").steam_ceg);
+    // Zero-filled pages without Steam's handshake are no reason to refuse.
+    WritePe(root / "Plain.exe", program(1 + kSteamCegZeroPages, "\x55\x8b\xec"));
+    const auto plain = ProbeGame(root.string(), "Plain.exe");
+    CHECK(!plain.steam_ceg && DefaultsFor(plain).refusal.empty());
   }
   {  // OpenGL and plain Windows programs.
     const auto root = fresh();

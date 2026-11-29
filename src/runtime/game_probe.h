@@ -34,6 +34,9 @@ struct GameProbe {
   bool steam_stub = false;  // SteamStub DRM: the entry point is in a ".bind" section
   bool steam_stub_supported = false;  // ...in a variant Playden unpacks (runtime/steam_stub.h)
   std::string steam_stub_detail;      // for logs: the variant, or why it is not unpacked
+  // Steam CEG: Steam's DRM handshake (STEAM_DRM_IPC) with whole pages of the entry point's section zero-filled. The
+  // depot's program lacks code only the Steam client fills in for the account, so it can't start (#864).
+  bool steam_ceg = false;
   // A writable section shared between processes whose pages the console can't map
   // (16 KB pages; GameMaker's runner has one, ".mydata").
   bool shared_section = false;
@@ -65,6 +68,10 @@ std::string GodotRenderingMethod(const std::string& pck);
 inline constexpr unsigned long long kProbeScanBytes = 256ull * 1024ull * 1024ull;
 // At most this much of a library's resources is read for its version.
 inline constexpr std::uint32_t kVersionScanBytes = 8u * 1024u * 1024u;
+// Zero-filled 4 KB pages in the entry point's section that, with STEAM_DRM_IPC, mark a CEG program Steam hasn't
+// completed: DeathSpank's depot program has 206, Aliens vs. Predator's 16. A compiled program has none (none of 859
+// others checked), nor does a CEG program Steam completed.
+inline constexpr std::size_t kSteamCegZeroPages = 4;
 
 // executable is relative to install_root with '/' separators, as spelled on disk.
 GameProbe ProbeGame(const std::string& install_root, const std::string& executable);
@@ -135,8 +142,8 @@ struct GameDefaults {
   std::string refusal;  // non-empty: the console cannot run this program; a sentence for the player
   // The refusal comes from a broad detection (.NET, a shared section) that a run could get
   // past, so the player may "Try anyway"; graphics and arguments are still filled in.
-  // SteamStub forms Playden can't unpack, Direct3D 12 only (on a kit without vkd3d-proton) and NW.js (on a kit
-  // without driver threads) are never soft.
+  // Steam CEG, SteamStub forms Playden can't unpack, Direct3D 12 only (on a kit without vkd3d-proton) and NW.js (on a
+  // kit without driver threads) are never soft.
   bool refusal_soft = false;
   std::string summary;  // e.g. "unity,d3d11 graphics=dxvk", for logs and the settings sheet
 };
