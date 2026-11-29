@@ -225,6 +225,13 @@
     },
     "purpose": "Read-only native installed-title inventory; no native database writes"
   },
+  "kit_radv": {
+    "ps5_mesa_revision": "5364120152d2c74b3d1ba9d9d6a57d7efe2803e2",
+    "ps5_mesa_url": "https://github.com/leolobato/PS5_Mesa.git",
+    "ps5_vulkan_revision": "8aee3af",
+    "ps5_vulkan_url": "https://github.com/mpereiraesaa/PS5_Vulkan.git",
+    "note": "RADV for the kit's libvulkan.prx is built outside the kit build, by PS5_Vulkan's tools/build-radv.sh release from the PS5_Mesa commit that script names. scripts/build-kit-cross.sh refuses a RADV release whose PROVENANCE.txt names another PS5_Mesa commit than ps5_mesa_revision. ps5_vulkan_revision is a record only: the builder's PS5_Vulkan copy is not a git checkout, so nothing checks it."
+  },
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,

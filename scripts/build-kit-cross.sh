@@ -24,6 +24,8 @@
 #   NATIVE_FOUNDATION   the title's foundation with the payload SDK (--foundation)
 #   PRX_FOUNDATION      the foundation with module exports (--prx-foundation)
 #   RADV                a PS5_Vulkan checkout with its RADV release (--radv)
+#   PS5_MESA_REVISION   the PS5_Mesa commit that release must be built from, for a trial kit with another RADV
+#                       (optional; the default is kit_radv.ps5_mesa_revision in dependencies.lock.json)
 #   MEDIA_ROOT          the target media prefix (--media-root); empty builds without media
 #   TLS_ROOT            build_tls_ps5.sh's root (PROSPERO_TLS_ROOT); empty builds without TLS
 #   FREETYPE_TARBALL    a local FreeType 2.13.3 tarball (PROSPERO_FREETYPE_TARBALL); empty downloads it
@@ -61,12 +63,25 @@ esac
 config=${PLAYDEN_KIT_CONFIG:-$HOME/.config/playden/kit-build.conf}
 [[ -f $config ]] || fail "no builder configuration at $config (see the top of $0)"
 PROSPERO_WIN_REPO= KIT_WORK_ROOT= WINE_SOURCE= WINE_HOST_TOOLS= NATIVE_FOUNDATION= PRX_FOUNDATION= RADV=
-MEDIA_ROOT= TLS_ROOT= FREETYPE_TARBALL= PATH_PREFIX= LLVM_CONFIG=${LLVM_CONFIG:-}
+MEDIA_ROOT= TLS_ROOT= FREETYPE_TARBALL= PATH_PREFIX= LLVM_CONFIG=${LLVM_CONFIG:-} PS5_MESA_REVISION=
 # shellcheck source=/dev/null
 . "$config"
 for variable in PROSPERO_WIN_REPO KIT_WORK_ROOT WINE_SOURCE WINE_HOST_TOOLS NATIVE_FOUNDATION PRX_FOUNDATION; do
     [[ -n ${!variable} ]] || fail "$config does not set $variable"
 done
+# RADV comes prebuilt: PS5_Vulkan's tools/build-radv.sh names the PS5_Mesa commit it builds and records it in the
+# release's PROVENANCE.txt. Nothing else would notice a release built from another commit, so check it here.
+if [[ -n $RADV ]]; then
+    root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+    [[ -n $PS5_MESA_REVISION ]] || PS5_MESA_REVISION=$(python3 -c 'import json, sys
+print(json.load(open(sys.argv[1]))["kit_radv"]["ps5_mesa_revision"])' "$root/dependencies.lock.json") ||
+        fail "$root/dependencies.lock.json has no kit_radv.ps5_mesa_revision"
+    provenance=$RADV/.deps/native/radv-release/PROVENANCE.txt
+    built=$(sed -n 's/^revision: //p' "$provenance" 2>/dev/null || true)
+    [[ -n $built ]] || fail "no RADV release in $RADV: run tools/build-radv.sh release there"
+    [[ $built == "$PS5_MESA_REVISION" ]] ||
+        fail "the RADV release in $RADV is PS5_Mesa $built, not the pinned $PS5_MESA_REVISION"
+fi
 [[ -z $PATH_PREFIX ]] || export PATH="$PATH_PREFIX:$PATH"
 # The build reads these from the environment; only the configuration and the options above set them, so a value left in
 # the calling shell (a ccache switch, another TLS root) cannot change a build, a release build included.
