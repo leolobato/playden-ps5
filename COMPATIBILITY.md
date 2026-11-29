@@ -1,6 +1,6 @@
 # Compatibility
 
-Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-11-28.
+Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-11-29.
 
 > [!NOTE]
 > Games were checked on runtime kit **0.10**, the first stable kit, unless the Kit column names a newer one.
@@ -667,6 +667,7 @@ their reports.
 | [Rise of the Tomb Raider](https://store.steampowered.com/app/391220) | ✅ Works | 0.35 | — | Turn on Game settings › Start through a launcher. ([recipes#109](https://github.com/leolobato/playden-ps5-recipes/pull/109), firmware 12.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22391220%22) |
 | [Risk of Rain (2013)](https://store.steampowered.com/app/248820) | ✅ Works | 0.18 | — | Default settings. Reaches the menu; gameplay not tested. ([#676](https://github.com/leolobato/playden-ps5/issues/676), firmware 12.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22248820%22) |
 | [Risk of Rain 2](https://store.steampowered.com/app/632360) | ✅ Works | 0.34 | Unity · D3D11 · DXVK · 64-bit | Default settings, DualSense: menus, skipping the intro, moving, aiming, firing and jumping in a run. The Mouse preset sends Enter from Options, which opens the chat. Earlier reports of wrong controls were on runtime kit 0.25 ([#918](https://github.com/leolobato/playden-ps5/issues/918), [#705](https://github.com/leolobato/playden-ps5/issues/705)); a USB keyboard was not tested. Online play needs Steam online features ([#115](https://github.com/leolobato/playden-ps5/issues/115)). (firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22632360%22) |
+| [Risk of Rain Returns](https://store.steampowered.com/app/1337520) | ✅ Works | 0.38 | GameMaker · D3D11 · 64-bit | Default settings. Needs runtime kit 0.38 or newer; on 0.37 and older its first start can close right away, and starting it again works ([#1354](https://github.com/leolobato/playden-ps5/issues/1354), firmware 13.60). | [1](https://github.com/leolobato/playden-ps5/issues?q=%221337520%22) |
 | [Rivals of Aether](https://store.steampowered.com/app/383980) | ✅ Works | 0.32 | — | Default settings. (player reports, firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22383980%22) |
 | [Riven](https://store.steampowered.com/app/1712350) | ✅ Works | 0.25 | — | Default settings. (player reports, firmware 13.40) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221712350%22) |
 | [Road Diner Simulator](https://store.steampowered.com/app/5214580) | ✅ Works | 0.16 | — | Remove `-sm6` from the program arguments; graphics must be d3d12. ([#371](https://github.com/leolobato/playden-ps5/pull/371), firmware 13.60) |
