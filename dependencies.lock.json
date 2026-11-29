@@ -42,6 +42,7 @@
     "version": "1.0.2",
     "source_revision": "a519561626933257213d64a4a8bd5e02b55dceb2",
     "sdk_url": "https://github.com/darkxex/ps5-opengl/releases/download/v1.0.2/ps5-opengl-sdk-1.0.2.tar.gz",
+    "sdk_mirror_url": "https://github.com/leolobato/ps5-opengl/releases/download/build-inputs/ps5-opengl-sdk-1.0.2.tar.gz",
     "sdk_sha256": "30d8e51dd062739b629346102be5932728ba714bc50b1bdcdf08306c8843d9a4",
     "sdk_manifest_sha256": "0d432edc9d648d6e0cccb4d5eb3db8484f10ba4b075b5ccf23edda3251b66360",
     "libPS5OpenGL_sha256": "11ab03a347cf75e143c7aa896ff0fd94714ded471a92146aa0f2aba82722ae95",
@@ -57,6 +58,7 @@
     "version": "18.1.8",
     "sha256": "61002d0f8fa316a09db9c97f47744cfa5866862e9dc3fdd554d7cf6fdc3c2566",
     "url": "http://archive.ubuntu.com/ubuntu/pool/universe/l/llvm-toolchain-18/libclang-rt-18-dev_18.1.8-20ubuntu11_amd64.deb",
+    "mirror_url": "https://github.com/leolobato/ps5-opengl/releases/download/build-inputs/libclang-rt-18-dev_18.1.8-20ubuntu11_amd64.deb",
     "archive_sha256": "e7077f4fda48dcac60df1d99beca2d784300ae654d1f660ec904f206edb4d576",
     "member": "usr/lib/llvm-18/lib/clang/18/lib/linux/libclang_rt.builtins-x86_64.a",
     "why": "ps5-opengl needs __emutls_get_address; Homebrew LLVM ships only Darwin builtins"
