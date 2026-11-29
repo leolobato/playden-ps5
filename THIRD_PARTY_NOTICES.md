@@ -10,7 +10,7 @@ These are compiled into Playden's PS5 package (`FAKE77031`) or copied into it.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
-| ps5-homebrew-ui | fork `0a6fb4b` | GPL-3.0 | by blackbearreloaded (the original repository is gone); my fork [leolobato/ps5-homebrew-ui](https://github.com/leolobato/ps5-homebrew-ui) in `third_party/ps5-homebrew-ui` |
+| ps5-homebrew-ui | fork `635d165` | GPL-3.0 | by blackbearreloaded (the original repository is gone); my fork [leolobato/ps5-homebrew-ui](https://github.com/leolobato/ps5-homebrew-ui) in `third_party/ps5-homebrew-ui` |
 | ps5-opengl (`libPS5OpenGL`) | 1.0.2, fork `384d1bd` | GPL-3.0 | by blackbearreloaded (the original repository is gone); my fork [leolobato/ps5-opengl](https://github.com/leolobato/ps5-opengl) in `third_party/ps5-opengl` |
 | ps5-native-app-boilerplate (build tools and `libc.prx`) | `f98de73` | GPL-3.0 | [drakmor/ps5-native-app-boilerplate](https://github.com/drakmor/ps5-native-app-boilerplate); its `main` no longer has the pinned commit, so the submodule uses my copy [leolobato/ps5-native-app-boilerplate](https://github.com/leolobato/ps5-native-app-boilerplate) |
 | ProsperoStore's system keyboard (adapted in `src/platform/ps5/system_keyboard.cpp` and `common_dialog_stub.cpp`) | `f73ec17` | GPL-3.0 | [darkxex/ProsperoStore](https://github.com/darkxex/ProsperoStore) |
@@ -41,20 +41,20 @@ Barlow faces from inside the app, with the license at `/assets/barlow-OFL.txt`.
 
 ## In the runtime kit
 
-The runtime kit is a separate download. It carries these components. The kit release lists the exact source
-revisions it was built from and includes their license texts in `LICENSES/`, and our changes are on the
-`main` branches of the forks.
+The runtime kit is a separate download. It carries these components; the versions are those of runtime kit 0.37.
+The kit release lists the exact source revisions it was built from in its `SOURCES.md`, with a link to each, and
+includes their license texts in `LICENSES/`.
 
 | Component | Version | License | Source |
 | --- | --- | --- | --- |
 | Wine | upstream with the prospero-win patch series | LGPL-2.1-or-later | [winehq.org](https://www.winehq.org/), patches in prospero-win `wine/patches/` |
-| prospero-win (Wine's PS5 side, the 32-bit translator, the per-game app shell) | kit 0.18: Wine, runtime and app shell `3f1da26` | LGPL-2.1 | [mpereiraesaa/prospero-win](https://github.com/mpereiraesaa/prospero-win), my fork [leolobato/prospero-win](https://github.com/leolobato/prospero-win) |
-| prospero-foundation (native app tools for the per-game app shell) | kit 0.18: `9c0b994` | GPL-3.0 | Fork of [mpereiraesaa/ps5-native-app-boilerplate](https://github.com/mpereiraesaa/ps5-native-app-boilerplate) |
+| prospero-win (Wine's PS5 side, the 32-bit translator, the per-game app shell) | Wine, runtime and app shell `b100f9e` | LGPL-2.1 | [mpereiraesaa/prospero-win](https://github.com/mpereiraesaa/prospero-win), my fork [leolobato/prospero-win](https://github.com/leolobato/prospero-win) |
+| prospero-foundation (native app tools for the per-game app shell) | `9c0b994` | GPL-3.0 | Fork of [mpereiraesaa/ps5-native-app-boilerplate](https://github.com/mpereiraesaa/ps5-native-app-boilerplate) |
 | DXVK | 2.6.2 with a shared-fence fix ([leolobato/dxvk](https://github.com/leolobato/dxvk/releases/tag/v2.6.2-fence-fix.1)) | Zlib | [doitsujin/dxvk](https://github.com/doitsujin/dxvk) |
-| vkd3d-proton (Direct3D 12 for games set to it), with dxil-spirv and dxbc-spirv | 3.0.1 (`3b10bd7`), unmodified | LGPL-2.1-or-later; MIT (dxil-spirv, dxbc-spirv); Apache-2.0 and MIT (Khronos SPIR-V and Vulkan headers and tools) | [HansKristian-Work/vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) |
+| vkd3d-proton (Direct3D 12 for games set to it), with dxil-spirv and dxbc-spirv | 3.1 (`4522cc1`), unmodified | LGPL-2.1-or-later; MIT (dxil-spirv, dxbc-spirv); Apache-2.0 and MIT (Khronos SPIR-V and Vulkan headers and tools) | [HansKristian-Work/vkd3d-proton](https://github.com/HansKristian-Work/vkd3d-proton) |
 | Mesa (WGL and Zink, for OpenGL games) | PS5_Mesa `4778ff0` (my swapchain fix on `e4607ef`) | MIT | PS5_Mesa by Mihawk ([mihawk-99/PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa)), based on [Mesa](https://mesa3d.org/); the pinned revision is in my fork [leolobato/PS5_Mesa](https://github.com/leolobato/PS5_Mesa) |
 | OpenAL Soft (added to a game's Windows folder when it has no OpenAL) | 1.25.2, the project's release binaries, unmodified | LGPL-2.1-or-later | [kcat/openal-soft](https://github.com/kcat/openal-soft) |
-| RADV for the PS5 (`libvulkan.prx`) | PS5_Vulkan `8aee3af`, PS5_Mesa `15f78ec` (my 120 Hz output and wave32 changes on `01d7057`) | GPL-3.0 (PS5_Vulkan); MIT (Mesa) | PS5_Vulkan and PS5_Mesa by Mihawk ([mihawk-99/PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan), [mihawk-99/PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa)); the pinned revisions are in [mpereiraesaa/PS5_Vulkan](https://github.com/mpereiraesaa/PS5_Vulkan) and my fork [leolobato/PS5_Mesa](https://github.com/leolobato/PS5_Mesa) |
+| RADV for the PS5 (`libvulkan.prx`) | PS5_Vulkan `8aee3af`, PS5_Mesa `5364120` (my changes on `01d7057`) | GPL-3.0 (PS5_Vulkan); MIT (Mesa) | PS5_Vulkan and PS5_Mesa by Mihawk ([mihawk-99/PS5_Vulkan](https://github.com/mihawk-99/PS5_Vulkan), [mihawk-99/PS5_Mesa](https://github.com/mihawk-99/PS5_Mesa)); the pinned revisions are in [mpereiraesaa/PS5_Vulkan](https://github.com/mpereiraesaa/PS5_Vulkan) and my fork [leolobato/PS5_Mesa](https://github.com/leolobato/PS5_Mesa) |
 | MihawkGen (frame generation, in `libvulkan.prx`) | `c57232a`, unmodified (vendored in prospero-win `third_party/mihawkgen`) | GPL-3.0-or-later | MihawkGen by Mihawk, [mihawk-99/PS5_MihawkGen](https://github.com/mihawk-99/PS5_MihawkGen) |
 | Wine Mono (the .NET runtime for Windows programs) | 11.3.0, unmodified | MIT for most of it; parts of Mono are LGPL, FNA is MIT and MS-PL (see its `COPYING`) | [wine-mono/wine-mono](https://github.com/wine-mono/wine-mono), [release archive](https://dl.winehq.org/wine/wine-mono/11.3.0/) |
 | GnuTLS, with its libtasn1 | 3.8.13 | LGPL-2.1-or-later | [gnutls.org](https://www.gnutls.org/) |
@@ -66,7 +66,7 @@ revisions it was built from and includes their license texts in `LICENSES/`, and
 | PCRE2 | 10.44 | BSD-3-Clause with the PCRE2 exception | [github.com/PCRE2Project/pcre2](https://github.com/PCRE2Project/pcre2) |
 | libffi | 3.4.6 | MIT | [sourceware.org/libffi](https://sourceware.org/libffi/) |
 | zlib | 1.3.1 | Zlib | [zlib.net](https://zlib.net/) |
-| FreeType | 2.13.3 | FreeType License (FTL) or GPL-2.0 | [freetype.org](https://freetype.org/) |
+| FreeType | 2.15.0 | FreeType License (FTL) or GPL-2.0 | [freetype.org](https://freetype.org/) |
 | CA certificate bundle (for schannel) | — | MPL-2.0 | Mozilla's root store |
 | PS5-Lapy-JB-Daemon (root helper in the app shell) | fork `66ab4f1` | MIT | See above |
 
