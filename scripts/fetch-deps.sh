@@ -12,18 +12,29 @@ lock() { python3 -c 'import json,sys
 value=json.load(open(sys.argv[1]))
 for key in sys.argv[2:]: value=value[key]
 print(value)' "$root/dependencies.lock.json" "$@"; }
+# lock_optional <key>...: like lock, but prints nothing when the last key is absent.
+lock_optional() { python3 -c 'import json,sys
+value=json.load(open(sys.argv[1]))
+for key in sys.argv[2:-1]: value=value[key]
+print(value.get(sys.argv[-1], ""))' "$root/dependencies.lock.json" "$@"; }
 sha256() { shasum -a 256 "$1" | cut -d' ' -f1; }
 
-# fetch <url> <sha256> <file name>: download once into deps/downloads and verify.
+# fetch <url> <sha256> <file name> [mirror url]: download once into deps/downloads and verify.
+# The mirror is tried when the first URL fails or serves other bytes; the hash decides either way.
 fetch() {
-    local url=$1 expected=$2 file="$downloads/$3"
-    if [[ ! -f $file || $(sha256 "$file") != "$expected" ]]; then
-        echo "Downloading $url"
-        curl -fsSL --retry 3 -o "$file.part" "$url"
-        mv "$file.part" "$file"
+    local url=$1 expected=$2 file="$downloads/$3" mirror=${4:-} source
+    if [[ -f $file && $(sha256 "$file") == "$expected" ]]; then
+        return
     fi
-    local actual; actual=$(sha256 "$file")
-    [[ $actual == "$expected" ]] || { echo "$3: SHA-256 $actual, expected $expected" >&2; exit 1; }
+    for source in "$url" $mirror; do
+        echo "Downloading $source"
+        if curl -fsSL --retry 3 -o "$file.part" "$source" && [[ $(sha256 "$file.part") == "$expected" ]]; then
+            mv "$file.part" "$file"
+            return
+        fi
+        echo "$3: $source failed, or its SHA-256 is not the pinned $expected" >&2
+    done
+    exit 1
 }
 
 # fresh <directory> <stamp>: true when the directory was unpacked from the archive with this hash.
@@ -54,7 +65,8 @@ unpack_sdk "$deps/ps5-payload-sdk-helper" "$(lock prospero_launcher_helper paylo
 gl_version=$(lock ps5_opengl version)
 gl_sha=$(lock ps5_opengl sdk_sha256)
 if ! fresh "$deps/ps5-opengl" "$gl_sha"; then
-    fetch "$(lock ps5_opengl sdk_url)" "$gl_sha" "ps5-opengl-sdk-$gl_version.tar.gz"
+    fetch "$(lock ps5_opengl sdk_url)" "$gl_sha" "ps5-opengl-sdk-$gl_version.tar.gz" \
+        "$(lock_optional ps5_opengl sdk_mirror_url)"
     rm -rf "$deps/ps5-opengl"
     mkdir -p "$deps/ps5-opengl"
     tar -xzf "$downloads/ps5-opengl-sdk-$gl_version.tar.gz" -C "$deps/ps5-opengl"
@@ -69,7 +81,8 @@ echo "Ready: $deps/ps5-opengl"
 
 rt_sha=$(lock compiler_rt_builtins archive_sha256)
 if ! fresh "$deps/compiler-rt" "$rt_sha"; then
-    fetch "$(lock compiler_rt_builtins url)" "$rt_sha" "libclang-rt-18-dev.deb"
+    fetch "$(lock compiler_rt_builtins url)" "$rt_sha" "libclang-rt-18-dev.deb" \
+        "$(lock_optional compiler_rt_builtins mirror_url)"
     work=$(mktemp -d "$deps/.unpack.XXXXXX")
     member=$(lock compiler_rt_builtins member)
     # macOS (bsd)tar reads the .deb (ar) container directly; GNU tar can't, so use ar there.
