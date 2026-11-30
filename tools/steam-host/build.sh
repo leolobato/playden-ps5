@@ -7,6 +7,12 @@
 # Needs LLVM 18 on PATH (PATH="$(brew --prefix llvm@18)/bin:$PATH").
 # Reproducible: update kSteamHostSha256 and kSteamCegHostSha256 in src/runtime/steam_host.h after a change.
 set -eu
+# Prefer the documented LLVM 18 toolchain when installed via Homebrew so builds are bit-for-bit reproducible.
+if [ -d /opt/homebrew/opt/llvm@18/bin ]; then
+  PATH="/opt/homebrew/opt/llvm@18/bin:$PATH"
+elif [ -d /usr/local/opt/llvm@18/bin ]; then
+  PATH="/usr/local/opt/llvm@18/bin:$PATH"
+fi
 here=$(cd "$(dirname "$0")" && pwd)
 dist="$here/../../runtime/steam-host"
 work=$(mktemp -d)

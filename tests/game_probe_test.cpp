@@ -443,9 +443,15 @@ int main() {
     const auto listed = ListGamePrograms(root.string());
     CHECK(listed.size() == 1 && listed[0].refusal == refusal && !listed[0].refusal_soft);
 
-    // With helper_process on the kit, CEG is accepted and defaults to DXVK + Online + Steam library folder.
+    // A 0.24 kit (helper_process without steam_library_path) still refuses CEG.
+    RuntimeAbilities kit024;
+    kit024.helper_process = true;
+    CHECK(DefaultsFor(ceg, kit024).refusal == refusal);
+
+    // With helper_process + steam_library_path on the kit, CEG is accepted and defaults to DXVK + Online + Steam library folder.
     RuntimeAbilities with_helper;
     with_helper.helper_process = true;
+    with_helper.steam_library_path = true;
     const auto ready = DefaultsFor(ceg, with_helper);
     CHECK(ready.refusal.empty() && ready.steam_ceg && ready.graphics == "dxvk");
     CHECK(SummaryHasFact(ready.summary, "steam-ceg"));
@@ -457,7 +463,7 @@ int main() {
     CHECK(recipe.defaults.at("steam_features") == "online");
     CHECK(recipe.defaults.at("steam_library_path") == "steam");
     CHECK(SummaryHasFact(recipe.detected, "steam-ceg"));
-    // RenderProsperoProfile chooses steam-ceg.exe for a CEG recipe.
+    // RenderProsperoProfile chooses steam-ceg.exe and the coordinated 90 s wait for a CEG recipe.
     const bool was_online = OnlineSteamEnabled();
     SetOnlineSteamEnabled(true);
     EffectiveSettings settings;
@@ -471,6 +477,7 @@ int main() {
     CHECK(RenderProsperoProfile(recipe, settings, target, &profile, &reason));
     SetOnlineSteamEnabled(was_online);
     CHECK(profile.text.find("program = Z:\\data\\playden\\steam-client\\client\\steam-ceg.exe") != std::string::npos);
+    CHECK(profile.text.find("wait = 90\n") != std::string::npos);
 
     // A CEG program Steam already completed still carries STEAM_DRM_IPC and still needs steam-ceg.exe.
     WritePe(root / "Completed.exe", program(5, handshake + std::string(5 * 0x1000 - 32, '\xcc')));
@@ -478,15 +485,31 @@ int main() {
 
     // Multi-entry game where entry 0 is a non-CEG launcher and entry 1 is CEG (Aliens vs. Predator):
     // the recipe still gets steam-ceg, Online and the Steam library folder.
-    WritePe(root / "AvP_Launcher.exe", program(2, "\x55\x8b\xec"));
-    WritePe(root / "AvP.exe", program(5, handshake));
+    const auto avp_root = fresh();
+    WritePe(avp_root / "AvP_Launcher.exe", program(2, "\x55\x8b\xec"));
+    WritePe(avp_root / "AvP.exe", program(5, handshake));
     GameRecipe avp;
     CHECK(GenerateGameRecipe(10680, "Aliens vs. Predator",
                              {{"", "", "AvP_Launcher.exe", "", ""}, {"", "", "AvP.exe", "", ""}},
-                             root.string(), &avp, &reason, kit));
+                             avp_root.string(), &avp, &reason, kit));
     CHECK(SummaryHasFact(avp.detected, "steam-ceg"));
     CHECK(avp.defaults.at("steam_features") == "online");
     CHECK(avp.defaults.at("steam_library_path") == "steam");
+    // FindSteamCegExecutables returns only the actual CEG binary, not the launcher.
+    const auto ceg_exes = FindSteamCegExecutables(avp_root.string());
+    CHECK(ceg_exes.size() == 1 && ceg_exes[0] == "AvP.exe");
+
+    // Pre-change generated recipes (completed CEG or launcher-only) upgrade on RefreshRecipeDefaults.
+    GameRecipe legacy = avp;
+    legacy.detected = "d3d9 graphics=dxvk";
+    legacy.defaults["steam_features"] = "emulate";
+    legacy.defaults.erase("steam_library_path");
+    legacy.launch_entries.resize(1);  // only AvP_Launcher.exe
+    CHECK(RefreshRecipeDefaults(avp_root.string(), kit, &legacy));
+    CHECK(SummaryHasFact(legacy.detected, "steam-ceg"));
+    CHECK(legacy.defaults.at("steam_features") == "online");
+    CHECK(legacy.defaults.at("steam_library_path") == "steam");
+    CHECK(!RefreshRecipeDefaults(avp_root.string(), kit, &legacy));
 
     // Zero-filled pages without Steam's handshake are not CEG.
     WritePe(root / "Plain.exe", program(5, "\x55\x8b\xec"));

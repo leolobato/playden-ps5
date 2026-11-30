@@ -1050,7 +1050,7 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
     soft = "This game's program needs a shared memory section the PS5 can't map yet.";
   else if (probe.dotnet && !runtime.wine_mono)
     soft = "This game needs .NET, which Playden's runtime kit doesn't include yet.";
-  if (probe.steam_ceg && !runtime.helper_process) {
+  if (probe.steam_ceg && (!runtime.helper_process || !runtime.steam_library_path)) {
     out.refusal = "This game's program has Steam CEG DRM, which needs a newer version of the runtime kit.";
   } else if (probe.steam_stub && !probe.steam_stub_supported) {
     out.refusal = "This game's program has Steam DRM in a form Playden can't unpack yet.";
@@ -1204,6 +1204,38 @@ bool SummaryHasFact(std::string_view summary, std::string_view fact) {
     start = end + 1;
   }
   return false;
+}
+
+std::vector<std::string> FindSteamCegExecutables(const std::string& install_root) {
+  static const std::set<std::string> kSkipped = {"_commonredist", "__installer", "redist", "redistributables",
+                                                 "directx", "vcredist", "dotnet", "support", "$pluginsdir"};
+  std::vector<std::string> found;
+  if (install_root.empty()) return found;
+  const fs::path root(install_root);
+  std::vector<std::pair<std::string, int>> folders = {{"", 0}};
+  std::size_t scanned = 0;
+  constexpr int kMaxDepth = 4;
+  constexpr std::size_t kMaxPrograms = 64;
+  for (std::size_t next = 0; next < folders.size() && scanned < kMaxPrograms; ++next) {
+    const auto [folder, depth] = folders[next];
+    auto entries = Entries(folder.empty() ? root : root / folder);
+    std::sort(entries.begin(), entries.end(),
+              [](const auto& a, const auto& b) { return Lower(a.first) < Lower(b.first); });
+    for (const auto& [name, is_dir] : entries) {
+      const auto relative = folder.empty() ? name : folder + "/" + name;
+      if (is_dir) {
+        if (depth < kMaxDepth && !name.empty() && name.front() != '.' && !kSkipped.count(Lower(name)))
+          folders.emplace_back(relative, depth + 1);
+      } else if (EndsWith(Lower(name), ".exe") && scanned < kMaxPrograms) {
+        ++scanned;
+        std::set<std::string> ignored_apis;
+        bool steam_drm_ipc = false;
+        ScanNames((root / relative).string(), &ignored_apis, nullptr, nullptr, &steam_drm_ipc);
+        if (steam_drm_ipc) found.push_back(relative);
+      }
+    }
+  }
+  return found;
 }
 
 }  // namespace playden::runtime

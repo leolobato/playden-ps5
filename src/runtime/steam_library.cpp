@@ -218,10 +218,10 @@ bool WriteSteamAppManifest(const std::filesystem::path& prefix, std::uint32_t ap
 }
 
 bool EnsureSteamCegBottleFolders(const std::filesystem::path& prefix) {
-  auto directory = ManagedDirectory::Open(prefix, DirectoryPolicy::kApprovedTree);
+  auto directory = ManagedDirectory::Open(prefix, DirectoryPolicy::kOpenTree);
   for (const char* name : {"drive_c", "windows", "system32", "mui"}) {
     if (!directory) return false;
-    directory = directory->OpenChild(name, DirectoryPolicy::kApprovedTree, true);
+    directory = directory->OpenChild(name, DirectoryPolicy::kOpenTree, true);
   }
   return directory.has_value();
 }

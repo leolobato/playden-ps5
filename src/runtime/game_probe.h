@@ -6,6 +6,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace playden::runtime {
 
@@ -71,6 +72,9 @@ inline constexpr std::uint32_t kVersionScanBytes = 8u * 1024u * 1024u;
 
 // executable is relative to install_root with '/' separators, as spelled on disk.
 GameProbe ProbeGame(const std::string& install_root, const std::string& executable);
+// All Windows executables under install_root that carry Steam's CEG DRM handshake (STEAM_DRM_IPC), relative to
+// install_root with '/' separators, sorted case-insensitively. Bounded walk; skips symlinks and redistributable folders.
+std::vector<std::string> FindSteamCegExecutables(const std::string& install_root);
 
 // Whether a program itself draws with OpenGL and nothing else: of the graphics libraries, it imports only OpenGL's.
 // Unlike GameProbe::apis, the libraries beside it don't count, so a launcher next to the game's DLLs is not one.
@@ -149,8 +153,9 @@ struct RuntimeAbilities {
   bool shared_sections = false;  // maps a shared section the console's pages can't hold as a private copy
   bool wine_mono = false;        // carries Wine Mono, so .NET programs start
   bool vkd3d_proton = false;     // carries vkd3d-proton, so Direct3D 12 programs draw
-  bool driver_threads = false;   // hosted driver threads skip the game's thread attach, so NW.js gets past its start
-  bool helper_process = false;   // starts a helper program beside the game ([helper]), needed for Steam online & CEG
+  bool driver_threads = false;      // hosted driver threads skip the game's thread attach, so NW.js gets past its start
+  bool helper_process = false;      // starts a helper program beside the game ([helper]), needed for Steam online & CEG
+  bool steam_library_path = false;  // maps the game into steamapps\common ([steam]), required for Steam CEG
 };
 GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime = {});
 // Which DefaultsFor an engine's games were set up with. Raise an engine's number when what DefaultsFor gives its games

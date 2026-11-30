@@ -1,10 +1,12 @@
 LIBRARY kernel32.dll
 EXPORTS
   CloseHandle@4
+  CreateEventW@16
   CreateFileW@28
   CreateSemaphoreW@16
   CreateThread@24
   DeleteFileW@4
+  EnterCriticalSection@4
   ExitProcess@4
   GetCurrentProcessId@0
   GetLastError@0
@@ -12,6 +14,8 @@ EXPORTS
   GetModuleHandleW@4
   GetProcAddress@8
   GetTickCount64@0
+  InitializeCriticalSection@4
+  LeaveCriticalSection@4
   LoadLibraryW@4
   MoveFileExW@12
   OpenEventW@12

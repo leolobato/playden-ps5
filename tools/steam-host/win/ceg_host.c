@@ -33,11 +33,22 @@ typedef uint16_t WCHAR;
 #define WINAPI __stdcall
 #define IMPORT __declspec(dllimport)
 
+typedef struct {
+  void* debug_info;
+  long lock_count;
+  long recursion_count;
+  HANDLE owning_thread;
+  HANDLE lock_semaphore;
+  uintptr_t spin_count;
+} CRITICAL_SECTION;
+
 IMPORT BOOL WINAPI CloseHandle(HANDLE);
+IMPORT HANDLE WINAPI CreateEventW(void*, BOOL, BOOL, const WCHAR*);
 IMPORT HANDLE WINAPI CreateFileW(const WCHAR*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
 IMPORT HANDLE WINAPI CreateSemaphoreW(void*, long, long, const WCHAR*);
 IMPORT HANDLE WINAPI CreateThread(void*, size_t, DWORD (WINAPI*)(void*), void*, DWORD, DWORD*);
 IMPORT BOOL WINAPI DeleteFileW(const WCHAR*);
+IMPORT void WINAPI EnterCriticalSection(CRITICAL_SECTION*);
 IMPORT void WINAPI ExitProcess(unsigned);
 IMPORT DWORD WINAPI GetCurrentProcessId(void);
 IMPORT DWORD WINAPI GetLastError(void);
@@ -45,6 +56,8 @@ IMPORT DWORD WINAPI GetModuleFileNameW(HANDLE, WCHAR*, DWORD);
 IMPORT HANDLE WINAPI GetModuleHandleW(const WCHAR*);
 IMPORT void* WINAPI GetProcAddress(HANDLE, const char*);
 IMPORT uint64_t WINAPI GetTickCount64(void);
+IMPORT void WINAPI InitializeCriticalSection(CRITICAL_SECTION*);
+IMPORT void WINAPI LeaveCriticalSection(CRITICAL_SECTION*);
 IMPORT HANDLE WINAPI LoadLibraryW(const WCHAR*);
 IMPORT BOOL WINAPI MoveFileExW(const WCHAR*, const WCHAR*, DWORD);
 IMPORT HANDLE WINAPI OpenEventW(DWORD, BOOL, const WCHAR*);
@@ -216,6 +229,7 @@ static void Ready(const char* status) {
 
 static void Fail(const char* reason) {
   Line l = {{0}, 0};
+  ShcWipeSession(&g_session);
   Put(&l, "failed ");
   Put(&l, reason);
   l.text[l.n] = 0;
@@ -241,13 +255,16 @@ static int ReadSession(void) {
   return ok;
 }
 
-static int FileMatchesSha256(const WCHAR* path, const char* expected) {
+/* Verifies path against expected SHA-256 and returns the FILE_SHARE_READ-only handle in *keep_open so the file
+ * cannot be opened for write while LoadLibraryW maps it. Caller closes *keep_open after LoadLibraryW. */
+static int FileMatchesSha256(const WCHAR* path, const char* expected, HANDLE* keep_open) {
   static uint8_t buffer[16384];
   ShcSha256 sha;
   uint8_t raw[32];
   char digest[65];
   DWORD read = 0;
   HANDLE file;
+  *keep_open = INVALID_HANDLE;
   if (!expected[0]) {
     Log("verify: no expected SHA-256 in session");
     return 0;
@@ -259,10 +276,14 @@ static int FileMatchesSha256(const WCHAR* path, const char* expected) {
   }
   ShcSha256Init(&sha);
   while (ReadFile(file, buffer, sizeof buffer, &read, 0) && read > 0) ShcSha256Update(&sha, buffer, read);
-  CloseHandle(file);
   ShcSha256Final(&sha, raw);
   ShcHex(raw, digest);
-  return EqualText(digest, expected);
+  if (!EqualText(digest, expected)) {
+    CloseHandle(file);
+    return 0;
+  }
+  *keep_open = file;
+  return 1;
 }
 
 /* ---- Registry & environment -------------------------------------------------------------------- */
@@ -469,10 +490,11 @@ typedef struct {
   uint32_t count;
   uint32_t cap;
   int loaded;
+  int truncated;
 } DirCache;
 static DirCache g_dc[2] = {
-    {L"C:\\windows\\*", 0, 0, 0, 0},
-    {L"C:\\windows\\system32\\*", 0, 0, 0, 0},
+    {L"C:\\windows\\*", 0, 0, 0, 0, 0},
+    {L"C:\\windows\\system32\\*", 0, 0, 0, 0, 0},
 };
 typedef struct {
   int active;
@@ -481,35 +503,51 @@ typedef struct {
 } CachedFindHandle;
 #define MAX_FH 32
 static CachedFindHandle g_fh[MAX_FH];
+static CRITICAL_SECTION g_dc_lock;
 
-static void LoadDirCache(int idx) {
+/* Caller holds g_dc_lock. Populates the snapshot completely before publishing loaded = 1. */
+static void LoadDirCacheLocked(int idx) {
   DirCache* dc = &g_dc[idx];
   uint8_t tmp[FIND_DATA_SZ];
   HANDLE h = g_orig_fffe(dc->pattern, 0, tmp, 0, 0, 0);
-  dc->loaded = 1;
-  if (h == INVALID_HANDLE) return;
+  if (h == INVALID_HANDLE) {
+    dc->loaded = 1;
+    return;
+  }
   dc->cap = 2048;
   dc->entries = (uint8_t*)VirtualAlloc(0, (size_t)dc->cap * FIND_DATA_SZ, 0x3000, 0x04 /* PAGE_READWRITE */);
   if (!dc->entries) {
     g_orig_fc(h);
+    dc->truncated = 1;
+    dc->loaded = 1;
     return;
   }
   do {
-    if (dc->count < dc->cap) {
-      memcpy(dc->entries + (size_t)dc->count * FIND_DATA_SZ, tmp, FIND_DATA_SZ);
-      ++dc->count;
+    if (dc->count >= dc->cap) {
+      dc->truncated = 1;
+      break;
     }
+    memcpy(dc->entries + (size_t)dc->count * FIND_DATA_SZ, tmp, FIND_DATA_SZ);
+    ++dc->count;
   } while (g_orig_fnf(h, tmp));
   g_orig_fc(h);
+  dc->loaded = 1;
 }
 
 static HANDLE WINAPI CachedFindFirstExW(const WCHAR* path, int info_lvl, void* data, int search_op, void* filter,
                                         DWORD flags) {
-  if (g_in_ceg && path && data && g_orig_fnf && g_orig_fc) {
+  if (g_in_ceg && path && data && g_orig_fnf && g_orig_fc &&
+      (info_lvl == 0 || info_lvl == 1) && search_op == 0 && !filter && flags == 0) {
     for (int i = 0; i < 2; ++i) {
       if (WideEqI(path, g_dc[i].pattern)) {
-        if (!g_dc[i].loaded) LoadDirCache(i);
+        EnterCriticalSection(&g_dc_lock);
+        if (!g_dc[i].loaded) LoadDirCacheLocked(i);
+        if (g_dc[i].truncated) {
+          LeaveCriticalSection(&g_dc_lock);
+          break; /* fall back to Wine for faithful enumeration */
+        }
         if (g_dc[i].count == 0) {
+          LeaveCriticalSection(&g_dc_lock);
           SetLastError(2);
           return INVALID_HANDLE;
         }
@@ -519,9 +557,11 @@ static HANDLE WINAPI CachedFindFirstExW(const WCHAR* path, int info_lvl, void* d
             g_fh[s].dc_idx = i;
             g_fh[s].pos = 1;
             memcpy(data, g_dc[i].entries, FIND_DATA_SZ);
+            LeaveCriticalSection(&g_dc_lock);
             return (HANDLE)(uintptr_t)(0x7f000000u | (unsigned)s);
           }
         }
+        LeaveCriticalSection(&g_dc_lock);
       }
     }
   }
@@ -532,16 +572,20 @@ static BOOL WINAPI CachedFindNextW(HANDLE h, void* data) {
   const uintptr_t v = (uintptr_t)h;
   if ((v & 0xffffff00u) == 0x7f000000u) {
     const unsigned s = (unsigned)(v & 0xffu);
+    EnterCriticalSection(&g_dc_lock);
     if (s < MAX_FH && g_fh[s].active) {
       DirCache* dc = &g_dc[g_fh[s].dc_idx];
       if (g_fh[s].pos < dc->count) {
         memcpy(data, dc->entries + (size_t)g_fh[s].pos * FIND_DATA_SZ, FIND_DATA_SZ);
         ++g_fh[s].pos;
+        LeaveCriticalSection(&g_dc_lock);
         return 1;
       }
+      LeaveCriticalSection(&g_dc_lock);
       SetLastError(18 /* ERROR_NO_MORE_FILES */);
       return 0;
     }
+    LeaveCriticalSection(&g_dc_lock);
   }
   return g_orig_fnf(h, data);
 }
@@ -550,7 +594,9 @@ static BOOL WINAPI CachedFindClose(HANDLE h) {
   const uintptr_t v = (uintptr_t)h;
   if ((v & 0xffffff00u) == 0x7f000000u) {
     const unsigned s = (unsigned)(v & 0xffu);
+    EnterCriticalSection(&g_dc_lock);
     if (s < MAX_FH) g_fh[s].active = 0;
+    LeaveCriticalSection(&g_dc_lock);
     return 1;
   }
   return g_orig_fc(h);
@@ -629,6 +675,9 @@ static HANDLE FindAckEventInDir(NtOpenDirFn open_dir, NtQueryDirFn query_dir, co
   return 0;
 }
 
+static HANDLE g_ipc_ready_ev;
+static volatile int g_ipc_ready_ok;
+
 static DWORD WINAPI DrmIpcThread(void* unused) {
   HANDLE ntdll = GetModuleHandleW(L"ntdll.dll");
   NtOpenDirFn open_dir = ntdll ? (NtOpenDirFn)GetProcAddress(ntdll, "NtOpenDirectoryObject") : 0;
@@ -638,10 +687,15 @@ static DWORD WINAPI DrmIpcThread(void* unused) {
   HANDLE produce = CreateSemaphoreW(0, 1, 512, L"SREAM_DIPC_PRODUCE");
   (void)unused;
   if (!open_dir || !query_dir || !consume || !produce) {
+    if (consume) CloseHandle(consume);
+    if (produce) CloseHandle(produce);
     Log("drm-ipc: failed to initialize");
+    if (g_ipc_ready_ev) SetEvent(g_ipc_ready_ev);
     return 0;
   }
+  g_ipc_ready_ok = 1;
   Log("drm-ipc: responder ready");
+  if (g_ipc_ready_ev) SetEvent(g_ipc_ready_ev);
   for (;;) {
     HANDLE ev = 0;
     long prev = 0;
@@ -657,6 +711,8 @@ static DWORD WINAPI DrmIpcThread(void* unused) {
     }
     ReleaseSemaphore(produce, 1, &prev);
   }
+  CloseHandle(consume);
+  CloseHandle(produce);
   return 0;
 }
 
@@ -685,8 +741,7 @@ enum {
 static BOOL (__cdecl* g_get_cb)(int, CallbackMessage*, int*);
 static void (__cdecl* g_free_cb)(int);
 static int g_pipe;
-static uint32_t g_drm_done;
-static uint32_t g_drm_result;
+static ShcCegWait g_ceg_wait;
 
 static void* Slot(void* obj, int index) { return (*(void***)obj)[index]; }
 
@@ -696,9 +751,9 @@ static void Pump(void) {
   if (!g_get_cb || !g_free_cb) return;
   for (int i = 0; i < 256 && g_get_cb(g_pipe, &m, &call); ++i) {
     if (m.id == kCbDrmDownloadFinished) {
-      ++g_drm_done;
-      if (m.data && m.size >= 4) g_drm_result = *(const uint32_t*)m.data;
-      LogValue("ceg: download finished, EResult=", g_drm_result);
+      const uint32_t er = (m.data && m.size >= 4) ? *(const uint32_t*)m.data : 2u;
+      ShcCegWaitRecord(&g_ceg_wait, er);
+      LogValue("ceg: download finished, EResult=", er);
     }
     g_free_cb(g_pipe);
   }
@@ -719,12 +774,15 @@ static int WaitLoggedOn(void* user, uint64_t deadline) {
 
 void WINAPI Entry(void) {
   static WCHAR client_path[600], service_path[600];
-  HANDLE svc, client;
+  HANDLE svc, client, client_hold = INVALID_HANDLE, service_hold = INVALID_HANDLE;
   void *engine, *user;
   int user_handle, err = 0, logged_on = 0;
   DWORD n, cut = 0;
   const uint64_t started = GetTickCount64();
+  /* Single overall budget coordinated with kSteamCegHostWaitSeconds (90 s), leaving headroom for Wine startup. */
+  const uint64_t overall = started + 75000u;
   g_started = started;
+  InitializeCriticalSection(&g_dc_lock);
 
   g_log = CreateFileW(L"C:\\playden\\steam-host.log", GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, 0, 0);
   DeleteFileW(L"C:\\playden\\steam-host.ready");
@@ -746,9 +804,10 @@ void WINAPI Entry(void) {
 
   if (!Join(client_path, 600, g_dir, L"\\" kClientDll) || !Join(service_path, 600, g_dir, L"\\" kServiceDll))
     Fail("path too long");
-  if (!FileMatchesSha256(client_path, g_session.client_sha256) ||
-      !FileMatchesSha256(service_path, g_session.service_sha256)) {
-    ShcWipeSession(&g_session);
+  if (!FileMatchesSha256(client_path, g_session.client_sha256, &client_hold) ||
+      !FileMatchesSha256(service_path, g_session.service_sha256, &service_hold)) {
+    if (client_hold != INVALID_HANDLE) CloseHandle(client_hold);
+    if (service_hold != INVALID_HANDLE) CloseHandle(service_hold);
     Fail("Valve's client files changed since Playden installed them");
   }
 
@@ -760,9 +819,10 @@ void WINAPI Entry(void) {
 
   /* Start Valve's 32-bit SteamService.dll in-process so RequestCustomBinaries can run its collector. */
   svc = LoadLibraryW(service_path);
+  CloseHandle(service_hold);
   if (!svc) {
+    CloseHandle(client_hold);
     LogValue("service: cannot load SteamService.dll, error=", GetLastError());
-    ShcWipeSession(&g_session);
     Fail("Valve's Steam service did not load");
   }
   {
@@ -781,9 +841,9 @@ void WINAPI Entry(void) {
   }
 
   client = LoadLibraryW(client_path);
+  CloseHandle(client_hold);
   if (!client) {
     LogValue("client: cannot load steamclient.dll, error=", GetLastError());
-    ShcWipeSession(&g_session);
     Fail("Valve's client did not load");
   }
   {
@@ -834,7 +894,7 @@ void WINAPI Entry(void) {
     ((SetTokenFn)Slot(user, kUserSetLoginToken))(user, g_session.token, g_session.account);
     Step("Steam: signing in");
     ((LogOnFn)Slot(user, kUserLogOn))(user, g_session.steam_id);
-    logged_on = WaitLoggedOn(user, started + 40000u);
+    logged_on = WaitLoggedOn(user, started + 30000u < overall ? started + 30000u : overall);
     memset(g_session.token, 0, sizeof g_session.token);
     if (!logged_on) {
       ((LogOffFn)Slot(user, kUserLogOff))(user);
@@ -851,7 +911,8 @@ void WINAPI Entry(void) {
     {
       typedef int (__thiscall* ReqFn)(void*, uint32_t, uint8_t, uint8_t, uint32_t*);
       ReqFn request = (ReqFn)Slot(user, kUserRequestCustomBinaries);
-      const uint64_t retry_dl = GetTickCount64() + 15000u;
+      const uint64_t now = GetTickCount64();
+      const uint64_t retry_dl = now + 10000u < overall ? now + 10000u : overall;
       uint32_t jobs = 0;
       int er = 0;
       for (;;) {
@@ -873,23 +934,38 @@ void WINAPI Entry(void) {
         PutNumber(&l, GetTickCount64() - g_started);
         Emit(&l);
       }
+      ShcCegWaitInit(&g_ceg_wait, er == 1 ? jobs : 0);
       if (er == 1 && jobs > 0) {
-        const uint64_t dl = GetTickCount64() + 50000u;
         Step("Steam: preparing game files");
-        while (GetTickCount64() < dl && g_drm_done < jobs) {
+        while (GetTickCount64() < overall && !ShcCegWaitDone(&g_ceg_wait)) {
           Pump();
           SleepEx(50, 1);
         }
-        if (g_drm_done < jobs) Log("ceg: timed out waiting for completion");
+      }
+      {
+        const char* ceg_err = ShcCegWaitOutcome(er, &g_ceg_wait);
+        g_in_ceg = 0;
+        if (ceg_err) {
+          LogValue("ceg: failed first_error=", g_ceg_wait.first_error);
+          Fail(ceg_err);
+        }
       }
     }
-    g_in_ceg = 0;
   }
 
   {
     DWORD tid = 0;
-    HANDLE th = CreateThread(0, 0, DrmIpcThread, 0, 0, &tid);
-    if (th) CloseHandle(th);
+    HANDLE th;
+    g_ipc_ready_ev = CreateEventW(0, 1, 0, 0);
+    th = g_ipc_ready_ev ? CreateThread(0, 0, DrmIpcThread, 0, 0, &tid) : 0;
+    if (!th || WaitForSingleObject(g_ipc_ready_ev, 5000u) != 0 || !g_ipc_ready_ok) {
+      if (th) CloseHandle(th);
+      if (g_ipc_ready_ev) CloseHandle(g_ipc_ready_ev);
+      Fail("could not start DRM IPC responder");
+    }
+    CloseHandle(th);
+    CloseHandle(g_ipc_ready_ev);
+    g_ipc_ready_ev = 0;
   }
   Ready("ok");
   Step("Steam: ready");

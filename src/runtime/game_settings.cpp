@@ -2230,7 +2230,8 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   const bool steam_ceg = target.steam_ceg || SummaryHasFact(recipe.detected, "steam-ceg");
   if (helper_section)
     text += std::string("\n[helper]\nprogram = ") + (steam_ceg ? kSteamCegHostProgram : kSteamHostProgram) +
-            "\nready = " + kSteamHostReady + "\nwait = " + std::to_string(kSteamHostWaitSeconds) + "\n";
+            "\nready = " + kSteamHostReady +
+            "\nwait = " + std::to_string(steam_ceg ? kSteamCegHostWaitSeconds : kSteamHostWaitSeconds) + "\n";
   // A publisher's launcher, when no Steam host runs: the title starts it beside the game and holds the game until
   // it is ready. Left out when its path would be too long for the runtime, or when it must be the game's parent and
   // the title's runtime predates identity = launcher.
@@ -3418,6 +3419,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
     abilities.vkd3d_proton = kit.vkd3d_proton;
     abilities.driver_threads = kit.driver_threads;
     abilities.helper_process = kit.helper_process;
+    abilities.steam_library_path = kit.steam_library_path;
     const auto defaults = DefaultsFor(probe, abilities);
     if (!defaults.refusal.empty() && !(defaults.refusal_soft && choices.try_anyway)) {
       if (first_refusal.empty()) first_refusal = defaults.refusal, first_refusal_soft = defaults.refusal_soft;
@@ -3642,8 +3644,29 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
       current = moved = true;
     }
   }
-  if (current && !MayNeedWatcomTranslator(*recipe)) return moved;
-  if (current) return AddWatcomTranslator(install_root, *on_disk, recipe) || moved;
+  // One-time upgrade for generated recipes created before Steam CEG support (e.g. a completed binary or a
+  // launcher-fronted multi-entry install whose first entry is not CEG): adds steam-ceg, Online and Steam library
+  // folder without disturbing player overrides.
+  const auto add_steam_ceg = [&]() -> bool {
+    if (!kit.helper_process || !kit.steam_library_path || SummaryHasFact(recipe->detected, "steam-ceg")) return false;
+    if (FindSteamCegExecutables(install_root).empty()) return false;
+    const auto space = recipe->detected.find(' ');
+    if (space != std::string::npos) {
+      const auto facts = recipe->detected.substr(0, space);
+      recipe->detected = (facts == "unknown" ? std::string("steam-ceg") : facts + ",steam-ceg") +
+                         recipe->detected.substr(space);
+    } else if (recipe->detected.empty()) {
+      recipe->detected = "steam-ceg graphics=" + recipe->graphics;
+    }
+    recipe->defaults["steam_features"] = "online";
+    recipe->defaults["steam_library_path"] = "steam";
+    return true;
+  };
+  if (current) {
+    const bool watcom = MayNeedWatcomTranslator(*recipe) && AddWatcomTranslator(install_root, *on_disk, recipe);
+    const bool ceg = add_steam_ceg();
+    return watcom || ceg || moved;
+  }
   const auto probe = probed ? *probed : ProbeGame(install_root, *on_disk);
   if (StartGameProgramFirst(install_root, *on_disk, probe, kit, recipe)) return true;
   RuntimeAbilities abilities;
@@ -3652,6 +3675,7 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
   abilities.vkd3d_proton = kit.vkd3d_proton;
   abilities.driver_threads = kit.driver_threads;
   abilities.helper_process = kit.helper_process;
+  abilities.steam_library_path = kit.steam_library_path;
   const auto defaults = DefaultsFor(probe, abilities);
   auto refreshed = *recipe;
   refreshed.graphics = defaults.graphics;
@@ -3704,6 +3728,7 @@ std::string GameProgramRefusal(const std::string& install_root, const std::strin
   abilities.vkd3d_proton = kit.vkd3d_proton;
   abilities.driver_threads = kit.driver_threads;
   abilities.helper_process = kit.helper_process;
+  abilities.steam_library_path = kit.steam_library_path;
   const auto defaults = DefaultsFor(ProbeGame(install_root, *on_disk), abilities);
   return defaults.refusal_soft && try_anyway ? std::string() : defaults.refusal;
 }
@@ -3753,6 +3778,7 @@ std::vector<GameProgram> ListGamePrograms(const std::string& install_root, const
   abilities.vkd3d_proton = kit.vkd3d_proton;
   abilities.driver_threads = kit.driver_threads;
   abilities.helper_process = kit.helper_process;
+  abilities.steam_library_path = kit.steam_library_path;
   for (const auto& relative : found) {
     GameProgram program;
     program.path = relative;

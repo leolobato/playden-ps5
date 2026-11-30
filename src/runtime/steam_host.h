@@ -12,8 +12,8 @@ namespace playden::runtime {
 // the client by position, as in builds 1788652215 and 1792618285: a build that moved a call shows up as a failed
 // sign-in (the game starts without Steam) or a crash of the host.
 // Playden's steam.exe and steam-ceg.exe (tools/steam-host/build.sh prints both).
-inline constexpr const char* kSteamHostSha256 = "fa1424f2109d4a700faa869cefac82a2349362d660bf98c50d44e101d230a54c";
-inline constexpr const char* kSteamCegHostSha256 = "d10f079857b4e43e4658fc118801044574e4c77b14966fea4c5077fc30402a10";
+inline constexpr const char* kSteamHostSha256 = "fe46edfe18770f353850b2685101406e43a0bbc7f3d5f059dbd53b62f88fb61b";
+inline constexpr const char* kSteamCegHostSha256 = "dfb53dfcce17e4953267d5e9d5ee788194fc4ca2a19c24589d0e609617ffe29c";
 
 // Where the client's files and the host live on the console's internal storage, one copy for every game, and the same
 // folder as a game's Wine sees it (drive Z: is the console's root).
@@ -23,6 +23,9 @@ inline constexpr const char* kSteamCegHostProgram = "Z:\\data\\playden\\steam-cl
 // The file the host writes when the game may start, below the bottle's drive_c, and how long the title waits for it.
 inline constexpr const char* kSteamHostReady = "playden/steam-host.ready";
 inline constexpr int kSteamHostWaitSeconds = 60;
+// Steam CEG completion can take longer on first launch (sign-in + DRMS collection + download); coordinated with
+// ceg_host.c's 75 s overall deadline so the host always finishes or reports failure before the title times out.
+inline constexpr int kSteamCegHostWaitSeconds = 90;
 // Beside the ready file, made by Playden for a game whose Logging is Verbose: the title shows its own steps and each line
 // the host adds as notifications while it waits (prospero-win's [helper]).
 inline constexpr const char* kSteamHostNotify = "steam-host.ready.notify";

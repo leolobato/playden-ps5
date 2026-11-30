@@ -149,9 +149,13 @@ void AppManifest() {
   fs::create_symlink(root, linked / "drive_c/Program Files (x86)");
   CHECK(!WriteSteamAppManifest(linked, 257510, text));
 
-  // EnsureSteamCegBottleFolders creates drive_c/windows/system32/mui and refuses symlinks.
+  // EnsureSteamCegBottleFolders creates drive_c/windows/system32/mui with open mode 0777 and refuses symlinks.
   CHECK(EnsureSteamCegBottleFolders(prefix));
   CHECK(fs::is_directory(prefix / "drive_c/windows/system32/mui"));
+  {
+    struct stat mui_st {};
+    CHECK(stat((prefix / "drive_c/windows/system32/mui").c_str(), &mui_st) == 0 && (mui_st.st_mode & 0777) == 0777);
+  }
   CHECK(EnsureSteamCegBottleFolders(prefix));  // idempotent
   const auto linked_mui = root / "linked-mui";
   fs::create_directories(linked_mui / "drive_c/windows");

@@ -400,3 +400,24 @@ void ShcHex(const uint8_t digest[32], char out[65]) {
   }
   out[64] = 0;
 }
+
+void ShcCegWaitInit(ShcCegWait* wait, uint32_t expected_jobs) {
+  wait->expected_jobs = expected_jobs;
+  wait->completed_jobs = 0;
+  wait->first_error = 0;
+}
+
+void ShcCegWaitRecord(ShcCegWait* wait, uint32_t eresult) {
+  ++wait->completed_jobs;
+  if (eresult != 1 && wait->first_error == 0) wait->first_error = eresult ? eresult : 2;
+}
+
+int ShcCegWaitDone(const ShcCegWait* wait) { return wait->completed_jobs >= wait->expected_jobs; }
+
+const char* ShcCegWaitOutcome(int request_er, const ShcCegWait* wait) {
+  if (request_er != 1) return "Steam could not check game files";
+  if (wait->expected_jobs == 0) return 0;
+  if (wait->completed_jobs < wait->expected_jobs) return "timed out preparing game files";
+  if (wait->first_error != 0) return "Steam could not prepare game files";
+  return 0;
+}

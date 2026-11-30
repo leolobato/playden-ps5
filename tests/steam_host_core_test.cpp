@@ -121,6 +121,33 @@ void TestSession() {
   ShcWipeSession(&session);
   const ShcSession empty{};
   assert(std::memcmp(&session, &empty, sizeof session) == 0);
+
+  // CEG completion wait outcomes: rejected request, zero-job success, mixed two-job failure, missing callback.
+  {
+    ShcCegWait wait{};
+    // Rejected RequestCustomBinaries (e.g. EResult=2 or 9): never reports success.
+    ShcCegWaitInit(&wait, 0);
+    assert(ShcCegWaitOutcome(2, &wait) != nullptr);
+    assert(ShcCegWaitOutcome(9, &wait) != nullptr);
+    // Already-completed game: EResult=1, 0 jobs -> success.
+    ShcCegWaitInit(&wait, 0);
+    assert(ShcCegWaitDone(&wait) && ShcCegWaitOutcome(1, &wait) == nullptr);
+    // Two-job mixed result: first fails (EResult=2), second succeeds (EResult=1) -> failure preserved.
+    ShcCegWaitInit(&wait, 2);
+    assert(!ShcCegWaitDone(&wait));
+    ShcCegWaitRecord(&wait, 2);
+    assert(!ShcCegWaitDone(&wait) && wait.first_error == 2);
+    ShcCegWaitRecord(&wait, 1);
+    assert(ShcCegWaitDone(&wait) && wait.first_error == 2);
+    assert(ShcCegWaitOutcome(1, &wait) != nullptr);
+    // Missing second callback (timeout): not done -> failure.
+    ShcCegWaitInit(&wait, 2);
+    ShcCegWaitRecord(&wait, 1);
+    assert(!ShcCegWaitDone(&wait) && ShcCegWaitOutcome(1, &wait) != nullptr);
+    // All jobs succeed -> success.
+    ShcCegWaitRecord(&wait, 1);
+    assert(ShcCegWaitDone(&wait) && wait.first_error == 0 && ShcCegWaitOutcome(1, &wait) == nullptr);
+  }
 }
 
 bool Launch(const std::string& text, std::int64_t now, ShcLaunch* launch) {

@@ -1216,7 +1216,9 @@ RuntimeHost::OnlineHandoff RuntimeHost::OnlineHandoffFor(Composition& c, const r
     *adapters_off = (adapters.available && adapters.value == "off") ||
                     (environment.available && EnvironmentSets(environment.value, "PW_NSIPROXY_DISABLE", "1"));
   }
-  if (steam_ceg) *steam_ceg = rt::SummaryHasFact(recipe->detected, "steam-ceg");
+  if (steam_ceg)
+    *steam_ceg = rt::SummaryHasFact(recipe->detected, "steam-ceg") ||
+                 !rt::FindSteamCegExecutables(HostPath(record.install_path).string()).empty();
   return settings.values.at("steam_sign_in").value == "kept" ? OnlineHandoff::kKept : OnlineHandoff::kAtPlay;
 }
 
@@ -2402,8 +2404,14 @@ void RuntimeHost::SteamLibraryStep(Composition& c, const GameFiles& files) {
   manifest.install_dir = folder;
   manifest.last_updated = config_.unix_time ? config_.unix_time() : 0;
   manifest.record = *record;
-  const bool steam_ceg = files.recipe && rt::SummaryHasFact(files.recipe->detected, "steam-ceg");
-  if (steam_ceg) {
+  const auto ceg_exes = rt::FindSteamCegExecutables(files.root);
+  const bool steam_ceg = !ceg_exes.empty() || (files.recipe && rt::SummaryHasFact(files.recipe->detected, "steam-ceg"));
+  if (!ceg_exes.empty()) {
+    for (auto path : ceg_exes) {
+      std::replace(path.begin(), path.end(), '/', '\\');
+      manifest.check_guids.push_back(std::move(path));
+    }
+  } else if (steam_ceg && files.recipe) {
     std::set<std::string> seen;
     for (const auto& entry : files.recipe->launch_entries) {
       if (entry.executable.empty()) continue;
@@ -7807,6 +7815,7 @@ std::string RuntimeHost::PublisherProgram(Composition& c, std::uint32_t app_id, 
 }
 
 void RuntimeHost::PublisherHelperTarget(Composition& c, const rt::RuntimeInstall& record, rt::ProfileTarget* target) {
+  target->steam_ceg = !rt::FindSteamCegExecutables(HostPath(record.install_path).string()).empty();
   const auto* game = PublisherOf(c, record);
   if (!game || !LoadPublisher(c, game->publisher).empty()) return;
   const auto& helper = c.publishers.at(game->publisher).manifest.helper;

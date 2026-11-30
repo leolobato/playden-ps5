@@ -150,6 +150,19 @@ int ShcTextEqual(const char* a, const char* b);
 /* 0 when text starts with prefix (like strncmp), 1 otherwise. */
 int ShcTextEqualPrefix(const char* text, const char* prefix);
 
+/* CEG completion wait tracker: preserves the first non-OK EResult across multiple jobs and requires every expected job
+ * to succeed before reporting success. */
+typedef struct {
+  uint32_t expected_jobs;
+  uint32_t completed_jobs;
+  uint32_t first_error; /* first non-1 EResult, 0 while all reported jobs succeeded */
+} ShcCegWait;
+void ShcCegWaitInit(ShcCegWait* wait, uint32_t expected_jobs);
+void ShcCegWaitRecord(ShcCegWait* wait, uint32_t eresult);
+int ShcCegWaitDone(const ShcCegWait* wait);
+/* NULL on success (request_er == 1 and all expected jobs succeeded), otherwise a short failure reason string. */
+const char* ShcCegWaitOutcome(int request_er, const ShcCegWait* wait);
+
 #ifdef __cplusplus
 }
 #endif
