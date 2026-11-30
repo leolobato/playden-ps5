@@ -120,8 +120,12 @@ void AppManifest() {
   CHECK(!Has(text, "\"257519\""));
   CHECK(Has(text, "\t\"UserConfig\"\n\t{\n\t\t\"language\"\t\t\"german\"\n\t}\n"));
   CHECK(!Has(text, "betakey"));
+  CHECK(!Has(text, "checkguid"));
   manifest.record.branch = "beta";
   CHECK(Has(SteamAppManifestText(manifest), "\t\t\"betakey\"\t\t\"beta\"\n"));
+  manifest.check_guids = {"DeathSpank.exe", "Binaries\\Game.exe"};
+  const auto ceg_text = SteamAppManifestText(manifest);
+  CHECK(Has(ceg_text, "\t\"checkguid\"\n\t{\n\t\t\"0\"\t\t\"DeathSpank.exe\"\n\t\t\"1\"\t\t\"Binaries\\\\Game.exe\"\n\t}\n"));
   CHECK(SteamAppManifestName(257510) == "appmanifest_257510.acf");
 
   // Written in the bottle's steamapps, the folders made; the same text again changes nothing.
@@ -144,6 +148,15 @@ void AppManifest() {
   fs::create_directories(linked / "drive_c");
   fs::create_symlink(root, linked / "drive_c/Program Files (x86)");
   CHECK(!WriteSteamAppManifest(linked, 257510, text));
+
+  // EnsureSteamCegBottleFolders creates drive_c/windows/system32/mui and refuses symlinks.
+  CHECK(EnsureSteamCegBottleFolders(prefix));
+  CHECK(fs::is_directory(prefix / "drive_c/windows/system32/mui"));
+  CHECK(EnsureSteamCegBottleFolders(prefix));  // idempotent
+  const auto linked_mui = root / "linked-mui";
+  fs::create_directories(linked_mui / "drive_c/windows");
+  fs::create_symlink(root, linked_mui / "drive_c/windows/system32");
+  CHECK(!EnsureSteamCegBottleFolders(linked_mui));
   fs::remove_all(root);
 }
 

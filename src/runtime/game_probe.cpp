@@ -338,28 +338,6 @@ void ScanNames(const std::string& path, std::set<std::string>* apis, std::string
   }
 }
 
-// Whole 4 KB pages of the file's bytes for a section (from its start, as the image lays it out) that are all zero.
-// Stops counting at limit. A page the file holds only part of doesn't count.
-std::size_t ZeroPages(const std::string& path, std::uint32_t raw, std::uint32_t raw_size, std::size_t limit) {
-  constexpr std::size_t kPage = 0x1000;
-  constexpr std::size_t kChunk = 64 * kPage;
-  Program program(path);
-  std::vector<unsigned char> buffer(kChunk);  // heap: console worker stacks are small
-  const std::uint64_t end = std::min<std::uint64_t>(raw_size - raw_size % kPage, kProbeScanBytes);
-  std::size_t zero = 0;
-  for (std::uint64_t at = 0; at < end && zero < limit;) {
-    const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(kChunk, end - at));
-    // A file cut short still counts the whole pages it holds.
-    const auto got = program.ReadSome(raw + at, buffer.data(), want);
-    for (std::size_t page = 0; page + kPage <= got && zero < limit; page += kPage)
-      if (std::all_of(buffer.begin() + page, buffer.begin() + page + kPage, [](unsigned char value) { return !value; }))
-        ++zero;
-    if (got < want) break;
-    at += want;
-  }
-  return zero;
-}
-
 // The major version of the Unity that built a game, from the start of its data folder's first serialized file
 // (globalgamemanagers from Unity 5, mainData before): the header holds the version as text ("5.6.2f1") at offset
 // 20 from Unity 3.5 on. 0 when it can't be read.
@@ -955,10 +933,8 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
   std::string marked_engine;
   bool steam_drm_ipc = false;
   ScanNames((root / executable).string(), &probe.apis, &marked_engine, &probe.unreal5, &steam_drm_ipc);
-  // Only a program with Steam's handshake is read for zero-filled pages: a CEG program Steam completed has none.
-  if (steam_drm_ipc && program.entry_raw_size)
-    probe.steam_ceg = ZeroPages((root / executable).string(), program.entry_raw, program.entry_raw_size,
-                                kSteamCegZeroPages) >= kSteamCegZeroPages;
+  // Both stripped and completed CEG binaries carry STEAM_DRM_IPC and need steam-ceg.exe at launch.
+  probe.steam_ceg = steam_drm_ipc;
 
   if (marked_engine.empty() && lower_file == "scummvm.exe") {
     // ScummVM (Myst: Masterpiece Edition and other packaged releases) draws with OpenGL through SDL, which loads
@@ -1074,9 +1050,8 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
     soft = "This game's program needs a shared memory section the PS5 can't map yet.";
   else if (probe.dotnet && !runtime.wine_mono)
     soft = "This game needs .NET, which Playden's runtime kit doesn't include yet.";
-  if (probe.steam_ceg) {
-    // Not a Wine or kit gap: the missing code comes only from the Steam client, for the account (#864, DeathSpank).
-    out.refusal = "This game's program has Steam CEG DRM, which only the Steam client on a PC can complete.";
+  if (probe.steam_ceg && !runtime.helper_process) {
+    out.refusal = "This game's program has Steam CEG DRM, which needs a newer version of the runtime kit.";
   } else if (probe.steam_stub && !probe.steam_stub_supported) {
     out.refusal = "This game's program has Steam DRM in a form Playden can't unpack yet.";
   } else if (probe.engine == "nwjs") {
@@ -1157,6 +1132,7 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
   // reloaded selector's base is not the thread's TEB, and the next FS access faults (Fallout, at its start); the
   // translator keeps FS on the TEB.
   if (probe.watcom) out.cpu = "translator";
+  out.steam_ceg = probe.steam_ceg;
   if (out.refusal.empty() && !soft.empty()) {
     out.refusal = std::move(soft);
     out.refusal_soft = true;
@@ -1174,6 +1150,7 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
   if (probe.anticheat) facts += (facts.empty() ? "" : ",") + std::string("anticheat");
   if (probe.shared_section) facts += (facts.empty() ? "" : ",") + std::string("shared-section");
   if (probe.watcom) facts += (facts.empty() ? "" : ",") + std::string("watcom");
+  if (probe.steam_ceg) facts += (facts.empty() ? "" : ",") + std::string("steam-ceg");
   out.summary = (facts.empty() ? "unknown" : facts) + " graphics=" + out.graphics;
   return out;
 }
@@ -1217,6 +1194,16 @@ std::string DetectedLabel(const std::string& summary) {
   // DXVK without an engine or a Direct3D library named (only anticheat or shared-section facts) is the default too.
   if (engine.empty()) return api == "Direct3D" ? std::string() : api;
   return api.empty() ? engine : engine + " · " + api;
+}
+
+bool SummaryHasFact(std::string_view summary, std::string_view fact) {
+  summary = summary.substr(0, summary.find(' '));
+  for (std::size_t start = 0; start <= summary.size();) {
+    const auto end = std::min(summary.find(',', start), summary.size());
+    if (summary.substr(start, end - start) == fact) return true;
+    start = end + 1;
+  }
+  return false;
 }
 
 }  // namespace playden::runtime

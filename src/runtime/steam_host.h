@@ -11,13 +11,15 @@ namespace playden::runtime {
 // version it is (runtime.log, the host's log, the client folder's marker, test reports of Online games). The host calls
 // the client by position, as in builds 1788652215 and 1792618285: a build that moved a call shows up as a failed
 // sign-in (the game starts without Steam) or a crash of the host.
-// Playden's steam.exe (tools/steam-host/build.sh prints it).
-inline constexpr const char* kSteamHostSha256 = "b3b145346e3079fe9edf1fcd03bcd6e217bc80154829c2aedb6f5bae92ee3287";
+// Playden's steam.exe and steam-ceg.exe (tools/steam-host/build.sh prints both).
+inline constexpr const char* kSteamHostSha256 = "fa1424f2109d4a700faa869cefac82a2349362d660bf98c50d44e101d230a54c";
+inline constexpr const char* kSteamCegHostSha256 = "d10f079857b4e43e4658fc118801044574e4c77b14966fea4c5077fc30402a10";
 
 // Where the client's files and the host live on the console's internal storage, one copy for every game, and the same
 // folder as a game's Wine sees it (drive Z: is the console's root).
 inline constexpr const char* kSteamClientFolder = "/data/playden/steam-client/client";
 inline constexpr const char* kSteamHostProgram = "Z:\\data\\playden\\steam-client\\client\\steam.exe";
+inline constexpr const char* kSteamCegHostProgram = "Z:\\data\\playden\\steam-client\\client\\steam-ceg.exe";
 // The file the host writes when the game may start, below the bottle's drive_c, and how long the title waits for it.
 inline constexpr const char* kSteamHostReady = "playden/steam-host.ready";
 inline constexpr int kSteamHostWaitSeconds = 60;

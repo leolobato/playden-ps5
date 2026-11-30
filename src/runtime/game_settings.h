@@ -608,6 +608,8 @@ struct ProfileTarget {
   std::uint32_t helper_wait = 0;
   // "launcher" when the publisher helper is the game's required launcher: the profile marks it identity = launcher.
   std::string helper_identity;
+  // True when the game uses Steam CEG DRM: [helper] runs steam-ceg.exe instead of steam.exe.
+  bool steam_ceg = false;
 };
 
 // The full prospero profile: [application], [display], [input] and [debug].

@@ -414,12 +414,12 @@ int main() {
     std::ofstream(root / "Balls.exe", std::ios::binary | std::ios::trunc) << steam_stub_fixture::Build(unsupported);
     CHECK(DefaultsFor(ProbeGame(root.string(), "Balls.exe")).refusal.find("can't unpack") != std::string::npos);
   }
-  {  // Steam CEG (DeathSpank, #864): Steam's DRM handshake and zero-filled code pages the Steam client fills in.
+  {  // Steam CEG (DeathSpank, #864): both stripped depot programs and Steam-completed programs carry STEAM_DRM_IPC.
+    // On an older runtime kit without helper_process they are refused; with helper_process they default to
+    // Online + Steam library folder and run steam-ceg.exe.
     const auto root = fresh();
-    // The code section is file bytes 0x400 up to 0x400 + pages * 0x1000; its first page holds the handshake's name
-    // and the program's code, the others are zero.
     const auto program = [](std::size_t pages, const std::string& code) {
-      PeSpec spec{false, {}};
+      PeSpec spec{false, {"d3d9.dll"}};
       spec.text = code;
       spec.code_raw_size = static_cast<std::uint32_t>(pages * 0x1000);
       spec.code_virtual_size = spec.code_raw_size;
@@ -427,13 +427,13 @@ int main() {
       return spec;
     };
     const std::string handshake = std::string("\x55\x8b\xec", 3) + "STEAM_DRM_IPC";
-    const std::string refusal = "This game's program has Steam CEG DRM, which only the Steam client on a PC can complete.";
-    WritePe(root / "DeathSpank.exe", program(1 + kSteamCegZeroPages, handshake));
+    const std::string refusal = "This game's program has Steam CEG DRM, which needs a newer version of the runtime kit.";
+    WritePe(root / "DeathSpank.exe", program(5, handshake));
     const auto ceg = ProbeGame(root.string(), "DeathSpank.exe");
     CHECK(ceg.steam_ceg && !ceg.steam_stub);
-    const auto defaults = DefaultsFor(ceg);
-    CHECK(defaults.refusal == refusal && !defaults.refusal_soft);
-    // Try anyway can't get past it, and no recipe is made.
+    const auto older = DefaultsFor(ceg);
+    CHECK(older.refusal == refusal && !older.refusal_soft && older.steam_ceg);
+    // Try anyway can't get past an older kit, and no recipe is made.
     CHECK(GameProgramRefusal(root.string(), "DeathSpank.exe", {}, true) == refusal);
     GameRecipe recipe;
     std::string reason;
@@ -442,20 +442,54 @@ int main() {
     CHECK(reason == refusal);
     const auto listed = ListGamePrograms(root.string());
     CHECK(listed.size() == 1 && listed[0].refusal == refusal && !listed[0].refusal_soft);
-    // One zero page short: a program Steam completed has none, so this is not CEG.
-    WritePe(root / "Short.exe", program(kSteamCegZeroPages, handshake));
-    CHECK(!ProbeGame(root.string(), "Short.exe").steam_ceg);
-    // The handshake's name with code in every page (the program Steam writes at launch keeps the name).
-    WritePe(root / "Completed.exe", program(1 + kSteamCegZeroPages,
-                                            handshake + std::string((kSteamCegZeroPages + 1) * 0x1000 - 32, '\xcc')));
-    CHECK(!ProbeGame(root.string(), "Completed.exe").steam_ceg);
-    // Zeros the file pads the section with past what the image maps are not missing code.
-    auto padded = program(1 + kSteamCegZeroPages, handshake);
-    padded.code_virtual_size = 0x1000;
-    WritePe(root / "Padded.exe", padded);
-    CHECK(!ProbeGame(root.string(), "Padded.exe").steam_ceg);
-    // Zero-filled pages without Steam's handshake are no reason to refuse.
-    WritePe(root / "Plain.exe", program(1 + kSteamCegZeroPages, "\x55\x8b\xec"));
+
+    // With helper_process on the kit, CEG is accepted and defaults to DXVK + Online + Steam library folder.
+    RuntimeAbilities with_helper;
+    with_helper.helper_process = true;
+    const auto ready = DefaultsFor(ceg, with_helper);
+    CHECK(ready.refusal.empty() && ready.steam_ceg && ready.graphics == "dxvk");
+    CHECK(SummaryHasFact(ready.summary, "steam-ceg"));
+    KitCapabilities kit;
+    kit.helper_process = true;
+    kit.steam_library_path = true;
+    CHECK(GenerateGameRecipe(18040, "DeathSpank", {{"", "", "DeathSpank.exe", "", ""}}, root.string(), &recipe,
+                             &reason, kit));
+    CHECK(recipe.defaults.at("steam_features") == "online");
+    CHECK(recipe.defaults.at("steam_library_path") == "steam");
+    CHECK(SummaryHasFact(recipe.detected, "steam-ceg"));
+    // RenderProsperoProfile chooses steam-ceg.exe for a CEG recipe.
+    const bool was_online = OnlineSteamEnabled();
+    SetOnlineSteamEnabled(true);
+    EffectiveSettings settings;
+    SettingsError err;
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {}, kit, &settings, &err));
+    ProfileTarget target;
+    target.id = "18040";
+    target.install_root = "/data/playden-games/DeathSpank";
+    target.steam_install_dir = "DeathSpank";
+    ProsperoProfile profile;
+    CHECK(RenderProsperoProfile(recipe, settings, target, &profile, &reason));
+    SetOnlineSteamEnabled(was_online);
+    CHECK(profile.text.find("program = Z:\\data\\playden\\steam-client\\client\\steam-ceg.exe") != std::string::npos);
+
+    // A CEG program Steam already completed still carries STEAM_DRM_IPC and still needs steam-ceg.exe.
+    WritePe(root / "Completed.exe", program(5, handshake + std::string(5 * 0x1000 - 32, '\xcc')));
+    CHECK(ProbeGame(root.string(), "Completed.exe").steam_ceg);
+
+    // Multi-entry game where entry 0 is a non-CEG launcher and entry 1 is CEG (Aliens vs. Predator):
+    // the recipe still gets steam-ceg, Online and the Steam library folder.
+    WritePe(root / "AvP_Launcher.exe", program(2, "\x55\x8b\xec"));
+    WritePe(root / "AvP.exe", program(5, handshake));
+    GameRecipe avp;
+    CHECK(GenerateGameRecipe(10680, "Aliens vs. Predator",
+                             {{"", "", "AvP_Launcher.exe", "", ""}, {"", "", "AvP.exe", "", ""}},
+                             root.string(), &avp, &reason, kit));
+    CHECK(SummaryHasFact(avp.detected, "steam-ceg"));
+    CHECK(avp.defaults.at("steam_features") == "online");
+    CHECK(avp.defaults.at("steam_library_path") == "steam");
+
+    // Zero-filled pages without Steam's handshake are not CEG.
+    WritePe(root / "Plain.exe", program(5, "\x55\x8b\xec"));
     const auto plain = ProbeGame(root.string(), "Plain.exe");
     CHECK(!plain.steam_ceg && DefaultsFor(plain).refusal.empty());
   }

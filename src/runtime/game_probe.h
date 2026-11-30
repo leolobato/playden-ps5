@@ -34,8 +34,8 @@ struct GameProbe {
   bool steam_stub = false;  // SteamStub DRM: the entry point is in a ".bind" section
   bool steam_stub_supported = false;  // ...in a variant Playden unpacks (runtime/steam_stub.h)
   std::string steam_stub_detail;      // for logs: the variant, or why it is not unpacked
-  // Steam CEG: Steam's DRM handshake (STEAM_DRM_IPC) with whole pages of the entry point's section zero-filled. The
-  // depot's program lacks code only the Steam client fills in for the account, so it can't start (#864).
+  // Steam CEG: the program carries Steam's DRM handshake (STEAM_DRM_IPC). Needs the 32-bit Steam CEG host
+  // (steam-ceg.exe) to complete the binary on first launch and answer STEAM_DRM_IPC on every launch (#864).
   bool steam_ceg = false;
   // A writable section shared between processes whose pages the console can't map
   // (16 KB pages; GameMaker's runner has one, ".mydata").
@@ -68,10 +68,6 @@ std::string GodotRenderingMethod(const std::string& pck);
 inline constexpr unsigned long long kProbeScanBytes = 256ull * 1024ull * 1024ull;
 // At most this much of a library's resources is read for its version.
 inline constexpr std::uint32_t kVersionScanBytes = 8u * 1024u * 1024u;
-// Zero-filled 4 KB pages in the entry point's section that, with STEAM_DRM_IPC, mark a CEG program Steam hasn't
-// completed: DeathSpank's depot program has 206, Aliens vs. Predator's 16. A compiled program has none (none of 859
-// others checked), nor does a CEG program Steam completed.
-inline constexpr std::size_t kSteamCegZeroPages = 4;
 
 // executable is relative to install_root with '/' separators, as spelled on disk.
 GameProbe ProbeGame(const std::string& install_root, const std::string& executable);
@@ -139,11 +135,12 @@ struct GameDefaults {
   std::string environment;  // "NAME=value;..." the engine needs, for the Environment variables setting
   std::string d3d12;        // the Direct3D 12 setting the game needs ("vkd3d-proton"), empty for the default
   std::string cpu;          // the 32-bit code setting the game needs ("translator"), empty for the default
+  bool steam_ceg = false;   // Steam CEG: needs Online mode, the Steam library folder and steam-ceg.exe
   std::string refusal;  // non-empty: the console cannot run this program; a sentence for the player
   // The refusal comes from a broad detection (.NET, a shared section) that a run could get
   // past, so the player may "Try anyway"; graphics and arguments are still filled in.
-  // Steam CEG, SteamStub forms Playden can't unpack, Direct3D 12 only (on a kit without vkd3d-proton) and NW.js (on a
-  // kit without driver threads) are never soft.
+  // Steam CEG (on a kit without helper_process), SteamStub forms Playden can't unpack, Direct3D 12 only (on a kit
+  // without vkd3d-proton) and NW.js (on a kit without driver threads) are never soft.
   bool refusal_soft = false;
   std::string summary;  // e.g. "unity,d3d11 graphics=dxvk", for logs and the settings sheet
 };
@@ -153,6 +150,7 @@ struct RuntimeAbilities {
   bool wine_mono = false;        // carries Wine Mono, so .NET programs start
   bool vkd3d_proton = false;     // carries vkd3d-proton, so Direct3D 12 programs draw
   bool driver_threads = false;   // hosted driver threads skip the game's thread attach, so NW.js gets past its start
+  bool helper_process = false;   // starts a helper program beside the game ([helper]), needed for Steam online & CEG
 };
 GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime = {});
 // Which DefaultsFor an engine's games were set up with. Raise an engine's number when what DefaultsFor gives its games
@@ -165,6 +163,8 @@ bool WatcomProgram(const std::string& path);
 // The player's words for a GameDefaults::summary: "Unity · Direct3D 11", "OpenGL"; empty
 // when nothing was recognised.
 std::string DetectedLabel(const std::string& summary);
+// Whether a summary (GameDefaults::summary) lists `fact` among its facts, before " graphics=".
+bool SummaryHasFact(std::string_view summary, std::string_view fact);
 
 // The DLL overrides that make a game use the bottle's DXVK instead of Wine's Direct3D.
 inline constexpr const char* kDxvkOverrides = "d3d8,d3d9,d3d10core,d3d11,dxgi=n";

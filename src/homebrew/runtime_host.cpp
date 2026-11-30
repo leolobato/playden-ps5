@@ -1192,7 +1192,8 @@ void RuntimeHost::LogPlaySettings(Composition& c, const rt::RuntimeInstall& reco
 }
 
 RuntimeHost::OnlineHandoff RuntimeHost::OnlineHandoffFor(Composition& c, const rt::RuntimeInstall& record,
-                                                         std::string* invites, bool* verbose, bool* adapters_off) {
+                                                         std::string* invites, bool* verbose, bool* adapters_off,
+                                                         bool* steam_ceg) {
   const auto* recipe = RecipeOf(c, record);
   if (!recipe) return OnlineHandoff::kNone;
   auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
@@ -1215,6 +1216,7 @@ RuntimeHost::OnlineHandoff RuntimeHost::OnlineHandoffFor(Composition& c, const r
     *adapters_off = (adapters.available && adapters.value == "off") ||
                     (environment.available && EnvironmentSets(environment.value, "PW_NSIPROXY_DISABLE", "1"));
   }
+  if (steam_ceg) *steam_ceg = rt::SummaryHasFact(recipe->detected, "steam-ceg");
   return settings.values.at("steam_sign_in").value == "kept" ? OnlineHandoff::kKept : OnlineHandoff::kAtPlay;
 }
 
@@ -1222,8 +1224,8 @@ bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& re
   const auto prefix = HostPath(record.data_root) / "library/prefixes/game";
   const auto number = std::to_string(record.runtime_number);
   std::string invites;
-  bool verbose = false, adapters_off = false;
-  const auto handoff = OnlineHandoffFor(c, record, &invites, &verbose, &adapters_off);
+  bool verbose = false, adapters_off = false, steam_ceg = false;
+  const auto handoff = OnlineHandoffFor(c, record, &invites, &verbose, &adapters_off, &steam_ceg);
   if (handoff == OnlineHandoff::kNone) {
     if (!rt::RemoveOnlineSignIn(prefix)) Log("online session app=" + number + " leftover could not be removed");
     rt::SetHostNotify(prefix, false);
@@ -1261,7 +1263,18 @@ bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& re
     Log("online session app=" + number + " none: Valve's client is not installed yet (the next Play downloads it)");
     return false;
   }
-  session->client_sha256 = client->second;
+  if (steam_ceg) {
+    if (client->client32_sha256.empty() || client->service_sha256.empty()) {
+      rt::RemoveOnlineSession(prefix);
+      steam::ZeroizeSecret(session->refresh_token);
+      Log("online session app=" + number + " none: Valve's 32-bit CEG client files are missing");
+      return false;
+    }
+    session->client_sha256 = client->client32_sha256;
+    session->service_sha256 = client->service_sha256;
+  } else {
+    session->client_sha256 = client->client64_sha256;
+  }
   session->invisible = steam_invisible_.load(std::memory_order_acquire);
   session->notice = steam_online_notice_.load(std::memory_order_acquire);
   session->adapters_off = adapters_off;
@@ -2389,33 +2402,64 @@ void RuntimeHost::SteamLibraryStep(Composition& c, const GameFiles& files) {
   manifest.install_dir = folder;
   manifest.last_updated = config_.unix_time ? config_.unix_time() : 0;
   manifest.record = *record;
+  const bool steam_ceg = files.recipe && rt::SummaryHasFact(files.recipe->detected, "steam-ceg");
+  if (steam_ceg) {
+    std::set<std::string> seen;
+    for (const auto& entry : files.recipe->launch_entries) {
+      if (entry.executable.empty()) continue;
+      std::string path = entry.executable;
+      std::replace(path.begin(), path.end(), '/', '\\');
+      std::string lower = path;
+      std::transform(lower.begin(), lower.end(), lower.begin(),
+                     [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
+      if (seen.insert(lower).second) manifest.check_guids.push_back(std::move(path));
+    }
+  }
+  const bool mui = !steam_ceg || rt::EnsureSteamCegBottleFolders(files.prefix);
   const bool written = rt::WriteSteamAppManifest(files.prefix, manifest.app_id, rt::SteamAppManifestText(manifest));
   Log("steam library app=" + app + " folder=" + folder + " listed=" + (listed ? "1" : "0") +
-      " manifest=" + (written ? "1" : "0") + " depots=" + std::to_string(record->depots.size()));
+      " manifest=" + (written ? "1" : "0") + " depots=" + std::to_string(record->depots.size()) +
+      (steam_ceg ? " ceg=1 mui=" + std::string(mui ? "1" : "0") + " checkguids=" + std::to_string(manifest.check_guids.size())
+                 : std::string()));
 }
 
-// Playden's own record of the client it installed, in its private state: "<version> <steamclient64.dll SHA-256>". The
-// client folder is open to everyone; the record isn't. It counts only while that version is installed there.
-std::optional<std::pair<std::string, std::string>> RuntimeHost::SteamClientRecord() const {
-  const auto installed = rt::SteamClientInstalled(SteamClientFolder().string());
+// Playden's own record of the client it installed, in its private state:
+// "<version> <steamclient64.dll SHA-256> <steamclient.dll SHA-256> <SteamService.dll SHA-256>".
+// The client folder is open to everyone; the record isn't. It counts only while that version is installed there.
+std::optional<RuntimeHost::InstalledSteamClient> RuntimeHost::SteamClientRecord() const {
+  const auto installed = rt::SteamClientInstalled(SteamClientFolder().string(), rt::kSteamHostSha256, rt::kSteamCegHostSha256);
   if (!installed) return std::nullopt;
   FILE* file = std::fopen((config_.state_root / kSteamClientRecord).c_str(), "r");
   if (!file) return std::nullopt;
-  char line[160] = {};
+  char line[320] = {};
   const bool read = std::fgets(line, sizeof line, file) != nullptr;
   std::fclose(file);
   if (!read) return std::nullopt;
   std::string text(line);
   while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
-  const auto space = text.find(' ');
-  if (space == std::string::npos || text.substr(0, space) != *installed || text.size() - space - 1 != 64) return std::nullopt;
-  return std::make_pair(text.substr(0, space), text.substr(space + 1));
+  std::vector<std::string> fields;
+  for (std::size_t at = 0; at <= text.size();) {
+    const auto space = text.find(' ', at);
+    const auto end = space == std::string::npos ? text.size() : space;
+    fields.push_back(text.substr(at, end - at));
+    if (space == std::string::npos) break;
+    at = space + 1;
+  }
+  const auto valid_optional_hash = [](const std::string& field) { return field == "-" || field.size() == 64; };
+  if (fields.size() != 4 || fields[0] != *installed || fields[1].size() != 64 ||
+      !valid_optional_hash(fields[2]) || !valid_optional_hash(fields[3]))
+    return std::nullopt;
+  return InstalledSteamClient{std::move(fields[0]), std::move(fields[1]),
+                              fields[2] == "-" ? std::string() : std::move(fields[2]),
+                              fields[3] == "-" ? std::string() : std::move(fields[3])};
 }
 
-bool RuntimeHost::SaveSteamClientRecord(const std::string& version, const std::string& sha256) {
+bool RuntimeHost::SaveSteamClientRecord(const InstalledSteamClient& client) {
   const auto path = config_.state_root / kSteamClientRecord;
   const auto temporary = path.string() + ".playden-partial";
-  const std::string text = version + " " + sha256 + "\n";
+  const std::string text = client.version + " " + client.client64_sha256 + " " +
+                           (client.client32_sha256.empty() ? std::string("-") : client.client32_sha256) + " " +
+                           (client.service_sha256.empty() ? std::string("-") : client.service_sha256) + "\n";
   const int out = open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
   if (out < 0) return false;
   (void)fchmod(out, 0666);  // open to FTP whatever the umask (#868)
@@ -2430,7 +2474,7 @@ bool RuntimeHost::SaveSteamClientRecord(const std::string& version, const std::s
 
 void RuntimeHost::PublishSteamClient() {
   const auto client = SteamClientRecord();
-  Publish([&](RuntimeSnapshot& s) { s.steam_client_version = client ? client->first : std::string(); });
+  Publish([&](RuntimeSnapshot& s) { s.steam_client_version = client ? client->version : std::string(); });
 }
 
 void RuntimeHost::SteamClientStep(const GameFiles& files) {
@@ -2460,9 +2504,9 @@ void RuntimeHost::SteamClientStep(const GameFiles& files) {
       if (!manifest) reason = "Valve's client manifest could not be read";
     }
   }
-  if (!manifest || (recorded && recorded->first == manifest->version)) {
+  if (!manifest || (recorded && recorded->version == manifest->version)) {
     if (recorded) {
-      if (!manifest && downloads) Log("steam client app=" + app + " version=" + recorded->first + " kept: " + reason);
+      if (!manifest && downloads) Log("steam client app=" + app + " version=" + recorded->version + " kept: " + reason);
     } else {
       Log("steam client app=" + app + (downloads ? " skipped: " + reason : std::string(" waits for Play: ") + reason));
       if (redist_work_.play_app) redist_work_.notice = kPlaySteamClientNotDownloaded;
@@ -2486,17 +2530,20 @@ void RuntimeHost::SteamClientStep(const GameFiles& files) {
   const auto began = std::chrono::steady_clock::now();
   // Without Playden's record of the installed client it is put in again: the record is what the host checks against.
   const auto result = rt::InstallSteamClient(folder, config_.runtime_dir + "/steam-host/steam.exe", fetch, *manifest,
-                                             /*replace=*/!recorded);
+                                             /*replace=*/!recorded, rt::kSteamHostSha256, rt::kSteamCegHostSha256);
   if (shown) Publish([&](RuntimeSnapshot& s) { s.play_progress.erase(*redist_work_.play_app); });
   const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count();
-  if (result.result == "installed" && !SaveSteamClientRecord(result.version, result.client_dll_sha256)) {
+  const InstalledSteamClient next{result.version, result.client_dll_sha256, result.client32_dll_sha256,
+                                  result.service_dll_sha256};
+  if (result.result == "installed" && !SaveSteamClientRecord(next)) {
     Log("steam client app=" + app + " installed version=" + result.version + " but its record could not be saved");
   } else if (result.result == "installed") {
-    Log("steam client app=" + app + " installed version=" + result.version + (recorded ? " (was " + recorded->first + ")" : "") +
+    Log("steam client app=" + app + " installed version=" + result.version +
+        (recorded ? " (was " + recorded->version + ")" : "") +
         " files=" + std::to_string(result.files) + " ms=" + std::to_string(ms));
   } else if (result.result != "already") {
     Log("steam client app=" + app + " version=" + manifest->version + " skipped: " + result.detail +
-        (recorded && SteamClientRecord() ? "; keeps version=" + recorded->first : std::string()));
+        (recorded && SteamClientRecord() ? "; keeps version=" + recorded->version : std::string()));
     if (redist_work_.play_app && !SteamClientRecord()) redist_work_.notice = kPlaySteamClientNotDownloaded;
   }
   PublishSteamClient();

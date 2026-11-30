@@ -852,17 +852,6 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
   }
   return {};
 }
-
-// Whether a summary (GameDefaults::summary) lists `fact` among its facts, before " graphics=".
-bool SummaryHasFact(std::string_view summary, std::string_view fact) {
-  summary = summary.substr(0, summary.find(' '));
-  for (std::size_t start = 0; start <= summary.size();) {
-    const auto end = std::min(summary.find(',', start), summary.size());
-    if (summary.substr(start, end - start) == fact) return true;
-    start = end + 1;
-  }
-  return false;
-}
 }  // namespace
 
 const std::map<std::string, std::map<std::string, std::string>>& ControllerPresetInputs() {
@@ -2238,9 +2227,10 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   // signed in, or has said that it can't (runtime/steam_host.h). Only for a title whose runtime runs a helper.
   const auto& steam_features = OptionalValue(settings, "steam_features");
   const bool helper_section = settings.helper_process && steam_features.available && steam_features.value == "online";
+  const bool steam_ceg = target.steam_ceg || SummaryHasFact(recipe.detected, "steam-ceg");
   if (helper_section)
-    text += std::string("\n[helper]\nprogram = ") + kSteamHostProgram + "\nready = " + kSteamHostReady +
-            "\nwait = " + std::to_string(kSteamHostWaitSeconds) + "\n";
+    text += std::string("\n[helper]\nprogram = ") + (steam_ceg ? kSteamCegHostProgram : kSteamHostProgram) +
+            "\nready = " + kSteamHostReady + "\nwait = " + std::to_string(kSteamHostWaitSeconds) + "\n";
   // A publisher's launcher, when no Steam host runs: the title starts it beside the game and holds the game until
   // it is ready. Left out when its path would be too long for the runtime, or when it must be the game's parent and
   // the title's runtime predates identity = launcher.
@@ -3427,6 +3417,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
     abilities.wine_mono = kit.wine_mono;
     abilities.vkd3d_proton = kit.vkd3d_proton;
     abilities.driver_threads = kit.driver_threads;
+    abilities.helper_process = kit.helper_process;
     const auto defaults = DefaultsFor(probe, abilities);
     if (!defaults.refusal.empty() && !(defaults.refusal_soft && choices.try_anyway)) {
       if (first_refusal.empty()) first_refusal = defaults.refusal, first_refusal_soft = defaults.refusal_soft;
@@ -3454,13 +3445,25 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
       out.detected = defaults.summary;
       out.defaults_revision = DefaultsRevision(defaults.summary);
       // Most Steam games stop when the Steam client is missing; the emulator answers instead.
-      out.defaults["steam_features"] = "emulate";
+      // Steam CEG games need Valve's client (Online) and the Steam library folder to complete and answer STEAM_DRM_IPC.
+      out.defaults["steam_features"] = defaults.steam_ceg ? "online" : "emulate";
+      if (defaults.steam_ceg) out.defaults["steam_library_path"] = "steam";
       if (!defaults.environment.empty()) out.defaults["environment"] = defaults.environment;
       if (!defaults.d3d12.empty()) out.defaults["d3d12"] = defaults.d3d12;
       if (!defaults.cpu.empty()) out.defaults["cpu"] = defaults.cpu;
 
     } else if (architecture != out.architecture) {
       continue;
+    } else if (defaults.steam_ceg && !SummaryHasFact(out.detected, "steam-ceg")) {
+      // A multi-entry game whose first entry is a non-CEG launcher (Aliens vs. Predator's AvP_Launcher.exe in front
+      // of AvP.exe and AvP_DX11.exe) still needs the CEG host, Online mode and the Steam library folder.
+      const auto space = out.detected.find(' ');
+      if (space != std::string::npos) {
+        const auto facts = out.detected.substr(0, space);
+        out.detected = (facts == "unknown" ? std::string("steam-ceg") : facts + ",steam-ceg") + out.detected.substr(space);
+      }
+      out.defaults["steam_features"] = "online";
+      out.defaults["steam_library_path"] = "steam";
     }
     LaunchEntry entry;
     entry.id = chosen ? std::string(kProgramEntryId)
@@ -3648,6 +3651,7 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
   abilities.wine_mono = kit.wine_mono;
   abilities.vkd3d_proton = kit.vkd3d_proton;
   abilities.driver_threads = kit.driver_threads;
+  abilities.helper_process = kit.helper_process;
   const auto defaults = DefaultsFor(probe, abilities);
   auto refreshed = *recipe;
   refreshed.graphics = defaults.graphics;
@@ -3655,6 +3659,10 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
   refreshed.resolution_arguments = defaults.resolution_arguments;
   refreshed.detected = defaults.summary;
   refreshed.defaults_revision = DefaultsRevision(defaults.summary);
+  if (defaults.steam_ceg) {
+    refreshed.defaults["steam_features"] = "online";
+    refreshed.defaults["steam_library_path"] = "steam";
+  }
   if (defaults.environment.empty()) refreshed.defaults.erase("environment");
   else refreshed.defaults["environment"] = defaults.environment;
   if (defaults.d3d12.empty()) refreshed.defaults.erase("d3d12");
@@ -3695,6 +3703,7 @@ std::string GameProgramRefusal(const std::string& install_root, const std::strin
   abilities.wine_mono = kit.wine_mono;
   abilities.vkd3d_proton = kit.vkd3d_proton;
   abilities.driver_threads = kit.driver_threads;
+  abilities.helper_process = kit.helper_process;
   const auto defaults = DefaultsFor(ProbeGame(install_root, *on_disk), abilities);
   return defaults.refusal_soft && try_anyway ? std::string() : defaults.refusal;
 }
@@ -3743,6 +3752,7 @@ std::vector<GameProgram> ListGamePrograms(const std::string& install_root, const
   abilities.wine_mono = kit.wine_mono;
   abilities.vkd3d_proton = kit.vkd3d_proton;
   abilities.driver_threads = kit.driver_threads;
+  abilities.helper_process = kit.helper_process;
   for (const auto& relative : found) {
     GameProgram program;
     program.path = relative;

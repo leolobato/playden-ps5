@@ -35,7 +35,10 @@ bool RemoveTree(const fs::path& path) {
   return ::lstat(path.c_str(), &status) != 0 && errno == ENOENT;
 }
 
-std::string MarkerText(const std::string& version, const std::string& host_sha256) { return version + " " + host_sha256 + "\n"; }
+std::string MarkerText(const std::string& version, const std::string& host_sha256, const std::string& ceg_host_sha256) {
+  return ceg_host_sha256.empty() ? (version + " " + host_sha256 + "\n")
+                                 : (version + " " + host_sha256 + " " + ceg_host_sha256 + "\n");
+}
 
 bool Digits(std::string_view text) {
   return !text.empty() && text.size() <= 20 && std::all_of(text.begin(), text.end(), [](char c) { return c >= '0' && c <= '9'; });
@@ -86,7 +89,9 @@ bool RemoveUncheckedHost(const fs::path& root) {
   const int fd = platform::OpenDirectoryWalk(root);
   if (fd < 0) return false;
   ::close(fd);
-  return ::unlink((root / "steam.exe").c_str()) == 0 || errno == ENOENT;
+  const bool a = ::unlink((root / "steam.exe").c_str()) == 0 || errno == ENOENT;
+  const bool b = ::unlink((root / "steam-ceg.exe").c_str()) == 0 || errno == ENOENT;
+  return a && b;
 }
 
 std::string ReadSmall(const fs::path& path) {
@@ -236,30 +241,33 @@ bool SteamClientLeftOut(std::string_view relative) {
   return false;
 }
 
-std::optional<std::string> SteamClientInstalled(const std::string& folder, const std::string& host_sha256) {
+std::optional<std::string> SteamClientInstalled(const std::string& folder, const std::string& host_sha256,
+                                                const std::string& ceg_host_sha256) {
   const fs::path root(folder);
-  // The folder is open to everyone (the client writes its state there): steam.exe is checked each time, since the game's
-  // session reaches whatever runs as it. Playden's own record of steamclient64.dll's hash goes to the host with the
-  // session, which checks the DLL itself.
+  // The folder is open to everyone (the client writes its state there): steam.exe (and steam-ceg.exe when requested)
+  // is checked each time, since the game's session reaches whatever runs as it.
   const auto marker = ReadSmall(root / kMarker);
   const auto space = marker.find(' ');
-  if (space == std::string::npos || marker != MarkerText(marker.substr(0, space), host_sha256) ||
+  if (space == std::string::npos || marker != MarkerText(marker.substr(0, space), host_sha256, ceg_host_sha256) ||
       !Digits(marker.substr(0, space)) || !IsRegular(root / "steamclient64.dll") || !IsRegular(root / "steam.exe") ||
       HashArtifactFile(root / "steam.exe").value_or("") != host_sha256)
+    return std::nullopt;
+  if (!ceg_host_sha256.empty() &&
+      (!IsRegular(root / "steam-ceg.exe") || HashArtifactFile(root / "steam-ceg.exe").value_or("") != ceg_host_sha256))
     return std::nullopt;
   return marker.substr(0, space);
 }
 
 SteamClientInstallResult InstallSteamClient(const std::string& folder, const std::string& host_exe, const RangeFetch& fetch,
                                             const SteamClientManifest& manifest, bool replace,
-                                            const std::string& host_sha256) {
+                                            const std::string& host_sha256, const std::string& ceg_host_sha256) {
   SteamClientInstallResult result;
   const auto fail = [&](std::string detail) {
     result.result = "failed";
     result.detail = std::move(detail);
     return result;
   };
-  if (!replace && SteamClientInstalled(folder, host_sha256) == manifest.version) {
+  if (!replace && SteamClientInstalled(folder, host_sha256, ceg_host_sha256) == manifest.version) {
     result.result = "already";
     result.version = manifest.version;
     return result;
@@ -274,8 +282,12 @@ SteamClientInstallResult InstallSteamClient(const std::string& folder, const std
   }
   // An install that isn't whole or isn't Playden's leaves no steam.exe to run, whatever happens below: without a download
   // the game starts without Steam. A whole earlier version stays until the new one is in place.
-  if (!SteamClientInstalled(folder, host_sha256) && !RemoveUncheckedHost(root)) return fail("cannot remove the earlier steam.exe");
+  if (!SteamClientInstalled(folder, host_sha256, ceg_host_sha256) && !RemoveUncheckedHost(root))
+    return fail("cannot remove the earlier steam.exe");
   if (HashArtifactFile(host_exe).value_or("") != host_sha256) return fail("Playden's steam.exe is missing or damaged");
+  const auto ceg_host_exe = fs::path(host_exe).parent_path() / "steam-ceg.exe";
+  if (!ceg_host_sha256.empty() && HashArtifactFile(ceg_host_exe).value_or("") != ceg_host_sha256)
+    return fail("Playden's steam-ceg.exe is missing or damaged");
 
   // Unpacked beside the final folder, then renamed: a half-unpacked client is never taken for a whole one.
   const auto staging = parent / (root.filename().string() + ".staging");
@@ -310,14 +322,17 @@ SteamClientInstallResult InstallSteamClient(const std::string& folder, const std
   for (const char* name : kLeftOut)
     if (::unlink((staging / name).c_str()) == 0) --result.files;
   result.client_dll_sha256 = HashArtifactFile(staging / "steamclient64.dll").value_or("");
+  result.client32_dll_sha256 = HashArtifactFile(staging / "steamclient.dll").value_or("");
+  result.service_dll_sha256 = HashArtifactFile(staging / "bin" / "SteamService.dll").value_or("");
   if (result.client_dll_sha256.empty()) {
     RemoveTree(staging);
     return fail("the package has no steamclient64.dll");
   }
   if (!CopyFile(host_exe, staging / "steam.exe", 0755) ||
-      !WriteFile(staging / kMarker, MarkerText(manifest.version, host_sha256), 0644)) {
+      (!ceg_host_sha256.empty() && !CopyFile(ceg_host_exe, staging / "steam-ceg.exe", 0755)) ||
+      !WriteFile(staging / kMarker, MarkerText(manifest.version, host_sha256, ceg_host_sha256), 0644)) {
     RemoveTree(staging);
-    return fail("cannot add Playden's steam.exe");
+    return fail("cannot add Playden's Steam host");
   }
   // An older or broken copy in the way goes; the client's state in it goes with it.
   if (!RemoveTree(root)) {

@@ -84,6 +84,7 @@ int ShcParseSession(const char* text, size_t n, ShcSession* session) {
       else if (Key(line, eq, "adapters")) session->adapters_off = Is(value, vn, "off");
       else if (Key(line, eq, "notice")) session->notice = Is(value, vn, "1");
       else if (Key(line, eq, "client_sha256") && vn == 64 && LowerHex(value, vn)) Copy(session->client_sha256, sizeof session->client_sha256, value, vn);
+      else if (Key(line, eq, "service_sha256") && vn == 64 && LowerHex(value, vn)) Copy(session->service_sha256, sizeof session->service_sha256, value, vn);
     }
     at = end + 1;
   }

@@ -201,6 +201,30 @@ int main() {
   result = InstallSteamClient(folder.string(), host.string(), fetch, manifest, false, host2_sha);
   assert(result.result == "installed" && Read(folder / "steam.exe") == "MZ playden steam host 2");
 
+  // With the 32-bit CEG host beside steam.exe: both hosts are installed and verified, and 32-bit DLL hashes returned.
+  {
+    const auto ceg_host = host.parent_path() / "steam-ceg.exe";
+    const std::string ceg_bytes = "MZ playden steam ceg host";
+    Write(ceg_host, ceg_bytes);
+    const auto ceg_sha = *HashArtifactBytes(ceg_bytes);
+    const std::string client32 = "MZ valve steamclient32";
+    const std::string service = "MZ valve SteamService";
+    const auto ceg_zip = Zip({{"steamclient64.dll", client2}, {"steamclient.dll", client32},
+                              {"bin/SteamService.dll", service}, {"steam.exe", "MZ valve's own"}});
+    const SteamClientManifest ceg_manifest{"1792618299", {"bins_win64.zip.ceg", *HashArtifactBytes(ceg_zip), ceg_zip.size()}};
+    served = ceg_zip;
+    assert(!SteamClientInstalled(folder.string(), host2_sha, ceg_sha));
+    result = InstallSteamClient(folder.string(), host.string(), fetch, ceg_manifest, false, host2_sha, ceg_sha);
+    assert(result.result == "installed" && result.client32_dll_sha256 == *HashArtifactBytes(client32) &&
+           result.service_dll_sha256 == *HashArtifactBytes(service));
+    assert(Read(folder / "steam-ceg.exe") == ceg_bytes);
+    assert(SteamClientInstalled(folder.string(), host2_sha, ceg_sha) == std::optional<std::string>("1792618299"));
+    // Tampering with steam-ceg.exe invalidates the install.
+    Write(folder / "steam-ceg.exe", "MZ tampered");
+    assert(!SteamClientInstalled(folder.string(), host2_sha, ceg_sha));
+    served = zip;
+  }
+
   // A package that is not the one the manifest names is refused and not kept, and nothing is put in place.
   fs::remove_all(folder);
   SteamClientManifest other = manifest;

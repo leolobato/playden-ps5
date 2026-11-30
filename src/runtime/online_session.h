@@ -29,9 +29,10 @@ struct OnlineSession {
   // Game invites: ask, join, show or off: what the Steam host does with a friend's invite while the game runs. Empty
   // writes no key, which the host takes as off.
   std::string invites;
-  // The SHA-256 of the steamclient64.dll Playden installed (64 lower-case hex digits), from Playden's own record: the
-  // client folder is open to everyone, so the host loads the DLL only when it has this hash. Empty writes no key.
+  // The SHA-256 of the client DLL Playden installed (steamclient64.dll for steam.exe, steamclient.dll for
+  // steam-ceg.exe), and bin/SteamService.dll for steam-ceg.exe (64 lower-case hex digits). Empty writes no key.
   std::string client_sha256;
+  std::string service_sha256;
   // How the account shows to Steam friends while the game runs (Friends tab › Appear invisible): persona=invisible, or
   // persona=online. A file kept for the Home screen keeps the choice it was written with until it is written again.
   bool invisible = false;

@@ -87,10 +87,15 @@ void TestSession() {
   assert(Parse(full + "keep=1\n", &session) && session.keep);
   // The hash of the client Playden installed: 64 lower-case hex digits, or nothing.
   assert(std::string(session.client_sha256).empty());
+  assert(std::string(session.service_sha256).empty());
   const std::string hash(64, 'a');
-  assert(Parse(full + "client_sha256=" + hash + "\n", &session) && std::string(session.client_sha256) == hash);
-  for (const std::string bad : {std::string(63, 'a'), std::string(65, 'a'), std::string(64, 'A'), std::string(63, 'a') + "g"})
+  const std::string svc_hash(64, 'b');
+  assert(Parse(full + "client_sha256=" + hash + "\nservice_sha256=" + svc_hash + "\n", &session) &&
+         std::string(session.client_sha256) == hash && std::string(session.service_sha256) == svc_hash);
+  for (const std::string bad : {std::string(63, 'a'), std::string(65, 'a'), std::string(64, 'A'), std::string(63, 'a') + "g"}) {
     assert(Parse(full + "client_sha256=" + bad + "\n", &session) && std::string(session.client_sha256).empty());
+    assert(Parse(full + "service_sha256=" + bad + "\n", &session) && std::string(session.service_sha256).empty());
+  }
   // Windows line ends, and no line end after the last value.
   assert(Parse("app_id=1\r\nsteam_id=2\r\naccount_name=a\r\nrefresh_token=t", &session) && session.steam_id == 2);
 

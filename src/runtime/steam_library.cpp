@@ -160,6 +160,12 @@ std::string SteamAppManifestText(const SteamAppManifest& manifest) {
     text += Close(2);
   }
   text += Close(1);
+  if (!manifest.check_guids.empty()) {
+    text += Open(1, "checkguid");
+    for (std::size_t i = 0; i < manifest.check_guids.size(); ++i)
+      text += Line(2, std::to_string(i), manifest.check_guids[i]);
+    text += Close(1);
+  }
   text += Open(1, "UserConfig");
   text += Line(2, "language", record.language.empty() ? "english" : record.language);
   if (!record.branch.empty() && record.branch != "public") text += Line(2, "betakey", record.branch);
@@ -209,6 +215,15 @@ bool WriteSteamAppManifest(const std::filesystem::path& prefix, std::uint32_t ap
     return false;
   }
   return true;
+}
+
+bool EnsureSteamCegBottleFolders(const std::filesystem::path& prefix) {
+  auto directory = ManagedDirectory::Open(prefix, DirectoryPolicy::kApprovedTree);
+  for (const char* name : {"drive_c", "windows", "system32", "mui"}) {
+    if (!directory) return false;
+    directory = directory->OpenChild(name, DirectoryPolicy::kApprovedTree, true);
+  }
+  return directory.has_value();
 }
 
 }  // namespace playden::runtime

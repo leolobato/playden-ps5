@@ -101,15 +101,17 @@ std::uint32_t BridgeLoginId(std::uint32_t playden_login_id) {
 }
 
 std::string RenderOnlineSession(const OnlineSession& session) {
+  const auto valid_sha = [](const std::string& h) {
+    return h.empty() ||
+           (h.size() == 64 &&
+            std::all_of(h.begin(), h.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }));
+  };
   if (!session.app_id || !session.steam_id || !session.login_id || !Clean(session.account_name) ||
       !Clean(session.refresh_token) || (!session.machine_name.empty() && !Clean(session.machine_name)) ||
       session.machine_id.size() > 512 ||
       (!session.invites.empty() && session.invites != "ask" && session.invites != "join" && session.invites != "show" &&
        session.invites != "off") ||
-      (!session.client_sha256.empty() &&
-       (session.client_sha256.size() != 64 ||
-        !std::all_of(session.client_sha256.begin(), session.client_sha256.end(),
-                     [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))))
+      !valid_sha(session.client_sha256) || !valid_sha(session.service_sha256))
     return {};
   static constexpr char kHex[] = "0123456789abcdef";
   std::string machine_id;
@@ -125,7 +127,8 @@ std::string RenderOnlineSession(const OnlineSession& session) {
          (session.keep ? "keep=1\n" : "") + (session.invites.empty() ? "" : "invites=" + session.invites + "\n") +
          (session.adapters_off ? "adapters=off\n" : "") +
          (session.notice ? "notice=1\n" : "") +
-         (session.client_sha256.empty() ? "" : "client_sha256=" + session.client_sha256 + "\n");
+         (session.client_sha256.empty() ? "" : "client_sha256=" + session.client_sha256 + "\n") +
+         (session.service_sha256.empty() ? "" : "service_sha256=" + session.service_sha256 + "\n");
 }
 
 bool WriteOnlineSession(const std::filesystem::path& prefix, const OnlineSession& session) {

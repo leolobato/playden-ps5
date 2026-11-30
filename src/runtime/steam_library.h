@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <vector>
 
 namespace playden::runtime {
 
@@ -30,6 +31,9 @@ struct SteamAppManifest {
   std::string install_dir;  // the folder in steamapps\common
   std::int64_t last_updated = 0;
   installs::InstalledRecord record;  // the install's size, branch, language and depots
+  // Steam CEG executables (relative to the game folder, '\' separators) for Steam's "checkguid" block so
+  // RequestCustomBinaries inspects and completes them.
+  std::vector<std::string> check_guids;
 };
 // appmanifest_<appid>.acf (Steam's AppState), installed and up to date: StateFlags 4, the record's depots with their
 // manifests, its size, branch (betakey, when not public) and language.
@@ -43,5 +47,8 @@ bool WriteSteamLibraryFolders(const std::filesystem::path& client_folder, const 
 // Writes the game's appmanifest in the bottle's steamapps (prefix: the bottle), creating the folders, when the text
 // differs. False when it can't.
 bool WriteSteamAppManifest(const std::filesystem::path& prefix, std::uint32_t app_id, const std::string& text);
+// Ensures the bottle at prefix has drive_c/windows/system32/mui, which Valve's CEG collector queries via
+// GetVolumePathNameW before Valve's DRMS server will return a completed binary. False when it can't be created.
+bool EnsureSteamCegBottleFolders(const std::filesystem::path& prefix);
 
 }  // namespace playden::runtime

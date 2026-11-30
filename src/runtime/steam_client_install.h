@@ -41,24 +41,28 @@ struct SteamClientInstallResult {
   std::string detail;  // why it failed
   std::size_t files = 0;
   bool download_failed = false;  // the package could not be downloaded, or wasn't the one the manifest names
-  std::string version;           // installed or already there
-  std::string client_dll_sha256;  // "installed": the unpacked steamclient64.dll's SHA-256, for Playden's own record
+  std::string version;              // installed or already there
+  std::string client_dll_sha256;    // "installed": the unpacked steamclient64.dll's SHA-256, for Playden's own record
+  std::string client32_dll_sha256;  // "installed": the unpacked 32-bit steamclient.dll's SHA-256 (for steam-ceg.exe)
+  std::string service_dll_sha256;   // "installed": the unpacked bin/SteamService.dll's SHA-256 (for steam-ceg.exe)
 };
 
-// The client version installed in folder with this Playden's steam.exe (its marker says so, steamclient64.dll is
-// there and steam.exe has host_sha256: the folder is open to everyone); nullopt when none is.
-std::optional<std::string> SteamClientInstalled(const std::string& folder, const std::string& host_sha256 = kSteamHostSha256);
+// The client version installed in folder with this Playden's steam.exe (and steam-ceg.exe when ceg_host_sha256 is
+// non-empty); nullopt when none is.
+std::optional<std::string> SteamClientInstalled(const std::string& folder, const std::string& host_sha256 = kSteamHostSha256,
+                                                const std::string& ceg_host_sha256 = {});
 
-// Puts manifest's client files and host_exe (Playden's runtime/steam-host/steam.exe) in folder, unless that version is
-// there already (replace: put it in again anyway). The package is kept in <parent of folder>/downloads while it
-// downloads (resumed by a later call), checked against the manifest's SHA-256 and removed once unpacked. Everything is
-// unpacked into a folder beside it first, then renamed into place, so folder is either whole or absent; other folders
-// beside it (earlier clients, named by version) go. With fetch empty, only a finished install counts. Folders are
-// 0777 and files 0666 or 0755: the client writes its own state there, and the game's title, which runs as another
-// user, reads them.
+// Puts manifest's client files and host_exe (Playden's runtime/steam-host/steam.exe, and steam-ceg.exe beside it when
+// ceg_host_sha256 is non-empty) in folder, unless that version is there already (replace: put it in again anyway). The
+// package is kept in <parent of folder>/downloads while it downloads (resumed by a later call), checked against the
+// manifest's SHA-256 and removed once unpacked. Everything is unpacked into a folder beside it first, then renamed into
+// place, so folder is either whole or absent; other folders beside it (earlier clients, named by version) go. With
+// fetch empty, only a finished install counts. Folders are 0777 and files 0666 or 0755: the client writes its own state
+// there, and the game's title, which runs as another user, reads them.
 SteamClientInstallResult InstallSteamClient(const std::string& folder, const std::string& host_exe, const RangeFetch& fetch,
                                             const SteamClientManifest& manifest, bool replace = false,
-                                            const std::string& host_sha256 = kSteamHostSha256);
+                                            const std::string& host_sha256 = kSteamHostSha256,
+                                            const std::string& ceg_host_sha256 = {});
 
 // Removes the client's saved sign-in from folder (config/config.vdf, config/loginusers.vdf), so the next start signs in
 // with the session Playden hands over. True when none is left.

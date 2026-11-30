@@ -1074,10 +1074,17 @@ class RuntimeHost {
   // installed (runtime/steam_library.h). Never stops the start.
   void SteamLibraryStep(Composition& composition, const GameFiles& files);
   std::filesystem::path SteamClientFolder() const;  // shared by every Online game, on internal storage
-  // Playden's own record of the client it installed (version, steamclient64.dll's SHA-256), while that version is the
-  // one installed; the host checks the DLL against it.
-  std::optional<std::pair<std::string, std::string>> SteamClientRecord() const;
-  bool SaveSteamClientRecord(const std::string& version, const std::string& sha256);
+  // Playden's own record of the client it installed (version and the SHA-256 hashes of steamclient64.dll,
+  // steamclient.dll and bin/SteamService.dll), while that version is the one installed; the hosts check the DLLs
+  // against them.
+  struct InstalledSteamClient {
+    std::string version;
+    std::string client64_sha256;
+    std::string client32_sha256;
+    std::string service_sha256;
+  };
+  std::optional<InstalledSteamClient> SteamClientRecord() const;
+  bool SaveSteamClientRecord(const InstalledSteamClient& client);
   void PublishSteamClient();  // RuntimeSnapshot::steam_client_version
   // Steam-file steps.
   std::string SteamStubStep(const GameFiles& files);
@@ -1090,8 +1097,10 @@ class RuntimeHost {
   // invites (optional): Game invites as the game's title runs it (ask, join, show or off), when there is a handoff.
   // verbose (optional): the game's Logging is Verbose, so the title shows the Steam host's steps.
   // adapters_off (optional): Network adapters is Off, or Environment variables set PW_NSIPROXY_DISABLE = 1.
+  // steam_ceg (optional): the game uses Steam CEG DRM (steam-ceg.exe, 32-bit steamclient.dll + SteamService.dll).
   OnlineHandoff OnlineHandoffFor(Composition& composition, const runtime::RuntimeInstall& record,
-                                 std::string* invites = nullptr, bool* verbose = nullptr, bool* adapters_off = nullptr);
+                                 std::string* invites = nullptr, bool* verbose = nullptr, bool* adapters_off = nullptr,
+                                 bool* steam_ceg = nullptr);
   // At Play, as the game starts: the Steam session for a game set to Online, or no leftover one for any other. True
   // when the session was handed over.
   bool OnlineSessionStep(Composition& composition, const runtime::RuntimeInstall& record);

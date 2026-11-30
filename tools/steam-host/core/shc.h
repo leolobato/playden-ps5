@@ -36,6 +36,7 @@ typedef struct {
   int keep;
   int invites; /* SHC_INVITES_* */
   char client_sha256[65];
+  char service_sha256[65];
   uint32_t persona; /* SHC_PERSONA_ONLINE or SHC_PERSONA_INVISIBLE */
   int adapters_off;
   int notice;

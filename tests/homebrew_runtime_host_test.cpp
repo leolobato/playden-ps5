@@ -2368,7 +2368,7 @@ void PreparesGameWithoutShippedRecipe() {
     CHECK(manifest_reads >= 1 && logged("steam client app=4242 installed version=1792618285"));
     CHECK(logged("online session app=4242 none: Valve's client is not installed yet"));
     CHECK(Read(client_folder / "steamclient64.dll") == client_dll && !fs::exists(client_folder / "crashhandler64.dll"));
-    CHECK(Read(config.state_root / "steam-client") == "1792618285 " + client_sha + "\n");
+    CHECK(Read(config.state_root / "steam-client") == "1792618285 " + client_sha + " - -\n");
     struct stat status {};
     CHECK(::stat((config.state_root / "steam-client").c_str(), &status) == 0 && (status.st_mode & 0777) == 0666);
     CHECK(kept_text.find("\nclient_sha256=" + client_sha + "\n") != std::string::npos);
