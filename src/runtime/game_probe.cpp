@@ -918,6 +918,9 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
     probe.steam_stub_supported = stub.kind == SteamStubKind::kSupported;
     probe.steam_stub_detail = stub.detail;
   }
+  // Unpacked earlier: the program no longer starts in ".bind", but the original Playden kept beside it does.
+  else if (std::error_code error; fs::is_regular_file(fs::symlink_status(root / (executable + ".orig"), error)))
+    probe.steam_stub_unpacked = Lower(ReadPe((root / (executable + ".orig")).string()).entry_section) == ".bind";
   probe.shared_section = program.unaligned_shared;
   probe.x64 = program.pe64;
   probe.console_program = program.console_program;
@@ -1000,8 +1003,11 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
     probe.engine = marked_engine;
   }
   if (probe.engine != "unreal") probe.unreal5 = false;  // the mark only means Unreal 5 in an Unreal game
-  for (const auto* entries : {&here, &top})
-    if (Find(*entries, "easyanticheat", true) || Find(*entries, "battleye", true)) probe.anticheat = true;
+  for (const auto* entries : {&here, &top}) {
+    if (Find(*entries, "easyanticheat", true)) probe.easy_anticheat = true;
+    if (Find(*entries, "battleye", true)) probe.battleye = true;
+  }
+  probe.anticheat = probe.easy_anticheat || probe.battleye;
   return probe;
 }
 
@@ -1147,10 +1153,13 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
   for (const auto& api : probe.apis) facts += (facts.empty() ? "" : ",") + api;
   // An Unreal 5 game names both renderers; this says which one it starts on.
   if (probe.unreal5) facts += out.d3d12.empty() ? ",dx11" : ",dx12";
-  if (probe.anticheat) facts += (facts.empty() ? "" : ",") + std::string("anticheat");
+  // Each anti-cheat has its own fact, so the details page can name it (#1418). A summary from before has "anticheat".
+  if (probe.easy_anticheat) facts += (facts.empty() ? "" : ",") + std::string("easy-anti-cheat");
+  if (probe.battleye) facts += (facts.empty() ? "" : ",") + std::string("battleye");
   if (probe.shared_section) facts += (facts.empty() ? "" : ",") + std::string("shared-section");
   if (probe.watcom) facts += (facts.empty() ? "" : ",") + std::string("watcom");
   if (probe.steam_ceg) facts += (facts.empty() ? "" : ",") + std::string("steam-ceg");
+  if (probe.steam_stub || probe.steam_stub_unpacked) facts += (facts.empty() ? "" : ",") + std::string("steam-stub");
   out.summary = (facts.empty() ? "unknown" : facts) + " graphics=" + out.graphics;
   return out;
 }
@@ -1191,7 +1200,8 @@ std::string DetectedLabel(const std::string& summary) {
               ? "Direct3D 11"
               : facts.count("d3d10") ? "Direct3D 10" : facts.count("d3d9") ? "Direct3D 9"
               : facts.count("d3d8") ? "Direct3D 8" : "Direct3D";
-  // DXVK without an engine or a Direct3D library named (only anticheat or shared-section facts) is the default too.
+  // DXVK without an engine or a Direct3D library named (only anti-cheat, DRM or shared-section facts) is the default
+  // too.
   if (engine.empty()) return api == "Direct3D" ? std::string() : api;
   return api.empty() ? engine : engine + " · " + api;
 }
@@ -1204,6 +1214,18 @@ bool SummaryHasFact(std::string_view summary, std::string_view fact) {
     start = end + 1;
   }
   return false;
+}
+
+std::string ProtectionLabel(std::string_view summary) {
+  std::string label;
+  const auto add = [&label](const char* name) { label += (label.empty() ? "" : " \xC2\xB7 ") + std::string(name); };
+  if (SummaryHasFact(summary, "steam-ceg")) add("Steam CEG");
+  if (SummaryHasFact(summary, "steam-stub")) add("SteamStub");
+  const bool eac = SummaryHasFact(summary, "easy-anti-cheat"), battleye = SummaryHasFact(summary, "battleye");
+  if (eac) add("Easy Anti-Cheat");
+  if (battleye) add("BattlEye");
+  if (!eac && !battleye && SummaryHasFact(summary, "anticheat")) add("Easy Anti-Cheat or BattlEye");
+  return label;
 }
 
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root) {

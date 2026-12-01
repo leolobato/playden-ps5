@@ -3322,6 +3322,21 @@ bool GenerateGameRecipe(std::uint32_t app_id, const std::string& name, const std
                             refusal_soft, diagnostics);
 }
 
+
+namespace {
+// The DRM and anti-cheat a summary names that another program of the game had (#1418): what the game's files have, so
+// the details page lists it, whichever program a recipe's summary was read from.
+constexpr const char* kProtectionFacts[] = {"steam-stub", "easy-anti-cheat", "battleye"};
+void AddProtectionFacts(std::string_view from, std::string* summary) {
+  for (const char* fact : kProtectionFacts) {
+    const auto space = summary->find(' ');
+    if (space == std::string::npos || !SummaryHasFact(from, fact) || SummaryHasFact(*summary, fact)) continue;
+    const auto facts = summary->substr(0, space);
+    *summary = (facts == "unknown" ? std::string(fact) : facts + "," + fact) + summary->substr(space);
+  }
+}
+}  // namespace
+
 bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const std::string& name,
                         const std::vector<LaunchEntry>& launches, const std::string& install_root, GameRecipe* recipe,
                         std::string* reason, const KitCapabilities& kit, const RecipeChoices& choices,
@@ -3467,6 +3482,9 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
       out.defaults["steam_features"] = "online";
       out.defaults["steam_library_path"] = "steam";
     }
+    // What another entry's program came with (BattlEye beside a multiplayer program behind a single-player one) is
+    // in the game's files too: the details page lists it (#1418).
+    if (!out.launch_entries.empty()) AddProtectionFacts(defaults.summary, &out.detected);
     LaunchEntry entry;
     entry.id = chosen ? std::string(kProgramEntryId)
                : publisher ? std::string(kPublisherEntryId)
@@ -3682,6 +3700,8 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
   refreshed.arguments = defaults.arguments;
   refreshed.resolution_arguments = defaults.resolution_arguments;
   refreshed.detected = defaults.summary;
+  // Read from one program: what the recipe's other programs had stays (AddProtectionFacts).
+  AddProtectionFacts(recipe->detected, &refreshed.detected);
   refreshed.defaults_revision = DefaultsRevision(defaults.summary);
   if (defaults.steam_ceg) {
     refreshed.defaults["steam_features"] = "online";

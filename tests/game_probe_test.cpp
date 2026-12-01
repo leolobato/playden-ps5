@@ -3,6 +3,7 @@
 #include "runtime/game_settings.h"
 
 #include "steam_stub_fixture.h"
+#include "runtime/steam_stub.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -296,6 +297,10 @@ int main() {
     CHECK(defaults.graphics == "dxvk" && defaults.summary == "unknown graphics=dxvk" && defaults.refusal.empty());
     CHECK(DetectedLabel(defaults.summary).empty());
     CHECK(DetectedLabel("anticheat graphics=dxvk").empty() && DetectedLabel("shared-section graphics=dxvk").empty());
+    // The DRM and anti-cheat facts (#1418) say nothing about the engine or graphics either.
+    for (const char* fact : {"easy-anti-cheat", "battleye", "steam-stub", "steam-ceg"})
+      CHECK(DetectedLabel(std::string(fact) + " graphics=dxvk").empty());
+    CHECK(DetectedLabel("unity,d3d11,battleye,steam-stub graphics=dxvk") == "Unity \xC2\xB7 Direct3D 11");
     // .NET without Wine Mono: still refused softly, with DXVK for a player who tries anyway.
     auto dotnet = probe;
     dotnet.dotnet = true;
@@ -408,6 +413,23 @@ int main() {
     std::string reason;
     CHECK(GenerateGameRecipe(2062430, "BALL x PIT", {{"", "", "Balls.exe", "", ""}}, root.string(), &recipe, &reason));
     CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "Balls.exe");
+    // The summary names SteamStub, so the details page can say it was found in the game's files (#1418).
+    CHECK(SummaryHasFact(recipe.detected, "steam-stub") && ProtectionLabel(recipe.detected) == "SteamStub");
+    {
+      // Once Playden has unpacked it, the program starts outside ".bind"; the original it kept still names SteamStub,
+      // so a later probe (a refreshed recipe) keeps the notice without treating the program as wrapped.
+      std::string bytes = steam_stub_fixture::Build(), why;
+      CHECK(UnpackSteamStub(&bytes, &why));
+      fs::copy_file(root / "Balls.exe", root / "Balls.exe.orig");
+      std::ofstream(root / "Balls.exe", std::ios::binary | std::ios::trunc) << bytes;
+      const auto unpacked = ProbeGame(root.string(), "Balls.exe");
+      CHECK(!unpacked.steam_stub && unpacked.steam_stub_unpacked);
+      CHECK(ProtectionLabel(DefaultsFor(unpacked).summary) == "SteamStub" && DefaultsFor(unpacked).refusal.empty());
+      // An unwrapped program with no original beside it was never wrapped.
+      fs::remove(root / "Balls.exe.orig");
+      CHECK(!ProbeGame(root.string(), "Balls.exe").steam_stub_unpacked);
+      std::ofstream(root / "Balls.exe", std::ios::binary | std::ios::trunc) << steam_stub_fixture::Build();
+    }
     // Unsupported options are still refused.
     steam_stub_fixture::Spec unsupported;
     unsupported.flags = 0x100;
@@ -431,6 +453,7 @@ int main() {
     WritePe(root / "DeathSpank.exe", program(5, handshake));
     const auto ceg = ProbeGame(root.string(), "DeathSpank.exe");
     CHECK(ceg.steam_ceg && !ceg.steam_stub);
+    CHECK(ProtectionLabel(DefaultsFor(ceg).summary) == "Steam CEG");
     const auto older = DefaultsFor(ceg);
     CHECK(older.refusal == refusal && !older.refusal_soft && older.steam_ceg);
     // Try anyway can't get past an older kit, and no recipe is made.
@@ -933,6 +956,67 @@ int main() {
     CHECK(DefaultsFor(probe).summary == "nwjs,dxgi graphics=dxvk");
     CHECK(DetectedLabel(DefaultsFor(probe).summary) == "NW.js \xC2\xB7 Direct3D 11");
   }
+  {  // Each anti-cheat folder has its own fact (#1418): BattlEye beside the program, Easy Anti-Cheat at the top.
+    const auto root = fresh();
+    WritePe(root / "Bin/Game.exe", {true, {"d3d11.dll"}});
+    fs::create_directories(root / "Bin/BattlEye");
+    auto probe = ProbeGame(root.string(), "Bin/Game.exe");
+    CHECK(probe.battleye && !probe.easy_anticheat && probe.anticheat);
+    CHECK(DefaultsFor(probe).summary == "d3d11,battleye graphics=dxvk");
+    fs::create_directories(root / "EasyAntiCheat");
+    probe = ProbeGame(root.string(), "Bin/Game.exe");
+    CHECK(probe.battleye && probe.easy_anticheat && probe.anticheat);
+    CHECK(DefaultsFor(probe).summary == "d3d11,easy-anti-cheat,battleye graphics=dxvk");
+    CHECK(ProtectionLabel(DefaultsFor(probe).summary) == "Easy Anti-Cheat \xC2\xB7 BattlEye");
+    // No folder, no fact.
+    fs::remove_all(root / "EasyAntiCheat");
+    fs::remove_all(root / "Bin/BattlEye");
+    probe = ProbeGame(root.string(), "Bin/Game.exe");
+    CHECK(!probe.anticheat && !probe.easy_anticheat && !probe.battleye && DefaultsFor(probe).summary == "d3d11 graphics=dxvk");
+  }
+  {  // A later launch entry's anti-cheat is in the game's files too: its facts join the recipe's summary (#1418).
+    const auto root = fresh();
+    WritePe(root / "Single.exe", {true, {"d3d11.dll"}});
+    WritePe(root / "Multi/Multi.exe", {true, {"d3d11.dll"}});
+    fs::create_directories(root / "Multi/BattlEye");
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(GenerateGameRecipe(9002, "Two modes", {{"sp", "Campaign", "Single.exe", "", ""}, {"mp", "Multiplayer", "Multi/Multi.exe", "Multi", ""}},
+                             root.string(), &recipe, &reason));
+    CHECK(recipe.launch_entries.size() == 2 && recipe.detected == "d3d11,battleye graphics=dxvk");
+    CHECK(ProtectionLabel(recipe.detected) == "BattlEye" && DetectedLabel(recipe.detected) == "Direct3D 11");
+  }
+  {  // A refresh reads the first program again; what the other programs had stays in the summary (#1418).
+    const auto root = fresh();
+    WritePe(root / "Game.exe", {true, {"nw.dll", "KERNEL32.dll"}});
+    WritePe(root / "nw.dll", {true, {"dxgi.dll", "KERNEL32.dll"}});
+    WritePe(root / "Online/Online.exe", {true, {"d3d11.dll"}});
+    fs::create_directories(root / "Online/EasyAntiCheat");
+    KitCapabilities kit;
+    kit.driver_threads = true;
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(GenerateGameRecipe(9003, "Web game", {{"game", "Play", "Game.exe", "", ""}, {"online", "Online", "Online/Online.exe", "Online", ""}},
+                             root.string(), &recipe, &reason, kit));
+    CHECK(SummaryHasFact(recipe.detected, "easy-anti-cheat") && SummaryHasFact(recipe.detected, "nwjs"));
+    recipe.defaults_revision = 0;  // set up with older NW.js defaults: the next Play reads Game.exe again
+    CHECK(RefreshRecipeDefaults(root.string(), kit, &recipe) && recipe.defaults_revision == DefaultsRevision("nwjs"));
+    CHECK(ProtectionLabel(recipe.detected) == "Easy Anti-Cheat");
+  }
+  {  // The player's words for the DRM and anti-cheat a summary names, in a fixed order whatever the facts' order.
+    CHECK(ProtectionLabel("").empty() && ProtectionLabel("unknown graphics=dxvk").empty());
+    CHECK(ProtectionLabel("unity,d3d11 graphics=dxvk").empty());
+    CHECK(ProtectionLabel("battleye,steam-stub,easy-anti-cheat,steam-ceg graphics=dxvk") ==
+          "Steam CEG \xC2\xB7 SteamStub \xC2\xB7 Easy Anti-Cheat \xC2\xB7 BattlEye");
+    // A summary written by an older Playden has only "anticheat": which one is not known.
+    CHECK(ProtectionLabel("unreal,anticheat graphics=dxvk") == "Easy Anti-Cheat or BattlEye");
+    CHECK(ProtectionLabel("unreal,anticheat,steam-ceg graphics=dxvk") == "Steam CEG \xC2\xB7 Easy Anti-Cheat or BattlEye");
+    CHECK(ProtectionLabel("anticheat,battleye graphics=dxvk") == "BattlEye");
+    // Facts after " graphics=" are not facts; a fact is a whole word.
+    CHECK(ProtectionLabel("unity graphics=steam-ceg").empty() && ProtectionLabel("steam-ceg-x graphics=dxvk").empty());
+    // A summary without " graphics=" (a shared recipe's detected) still has its facts.
+    CHECK(ProtectionLabel("unity,steam-stub") == "SteamStub");
+  }
   {  // An Unreal root program is replaced by its Shipping program, which starts in its own folder.
     const auto root = fresh();
     WritePe(root / "Game.exe", {true, {"KERNEL32.dll"}});
@@ -941,14 +1025,15 @@ int main() {
     Touch(root / "EasyAntiCheat/settings.json");
     const auto probe = ProbeGame(root.string(), "Game.exe");
     CHECK(probe.engine == "unreal" && probe.unreal_program == "Game/Binaries/Win64/Game-Win64-Shipping.exe");
-    CHECK(probe.anticheat && DefaultsFor(probe).arguments == "-dx11");
+    CHECK(probe.anticheat && probe.easy_anticheat && !probe.battleye && DefaultsFor(probe).arguments == "-dx11");
     GameRecipe recipe;
     std::string reason;
     CHECK(GenerateGameRecipe(9001, "Unreal", {{"", "", "Game.exe", "", "-nosplash"}}, root.string(), &recipe, &reason));
     CHECK(recipe.launch_entries[0].executable == "Game/Binaries/Win64/Game-Win64-Shipping.exe");
     CHECK(recipe.launch_entries[0].working_directory == "Game/Binaries/Win64");
     CHECK(recipe.launch_entries[0].arguments == "-nosplash" && recipe.arguments == "-dx11" && recipe.graphics == "dxvk");
-    CHECK(recipe.detected == "unreal,anticheat graphics=dxvk");
+    CHECK(recipe.detected == "unreal,easy-anti-cheat graphics=dxvk");
+    CHECK(ProtectionLabel(recipe.detected) == "Easy Anti-Cheat" && DetectedLabel(recipe.detected) == "Unreal Engine \xC2\xB7 Direct3D 11");
     // Unreal 4 stays on Direct3D 11 with vkd3d-proton in the kit.
     RuntimeAbilities vkd3d;
     vkd3d.vkd3d_proton = true;

@@ -35,13 +35,19 @@ struct GameProbe {
   bool steam_stub = false;  // SteamStub DRM: the entry point is in a ".bind" section
   bool steam_stub_supported = false;  // ...in a variant Playden unpacks (runtime/steam_stub.h)
   std::string steam_stub_detail;      // for logs: the variant, or why it is not unpacked
+  // The program was wrapped in SteamStub and Playden unpacked it: the original it kept beside it (<program>.orig, from
+  // UnpackSteamStubPrograms) starts in ".bind". Only for the details page's notices (#1418), which name what the game
+  // came with.
+  bool steam_stub_unpacked = false;
   // Steam CEG: the program carries Steam's DRM handshake (STEAM_DRM_IPC). Needs the 32-bit Steam CEG host
   // (steam-ceg.exe) to complete the binary on first launch and answer STEAM_DRM_IPC on every launch (#864).
   bool steam_ceg = false;
   // A writable section shared between processes whose pages the console can't map
   // (16 KB pages; GameMaker's runner has one, ".mydata").
   bool shared_section = false;
-  bool anticheat = false;   // an EasyAntiCheat or BattlEye folder in the game
+  bool anticheat = false;   // an EasyAntiCheat or BattlEye folder in the game (either of the two below)
+  bool easy_anticheat = false;  // an EasyAntiCheat folder
+  bool battleye = false;        // a BattlEye folder
   // For an Unreal game started through its root program (which starts the real one as a
   // child process, which the console cannot do): the program to start instead (the
   // *-Shipping.exe, or the one program in <Project>/Binaries/Win64), relative to the install
@@ -170,6 +176,10 @@ bool WatcomProgram(const std::string& path);
 std::string DetectedLabel(const std::string& summary);
 // Whether a summary (GameDefaults::summary) lists `fact` among its facts, before " graphics=".
 bool SummaryHasFact(std::string_view summary, std::string_view fact);
+// The copy protection and anti-cheat a GameDefaults::summary names, for the player, in this order and joined with
+// " · ": "Steam CEG", "SteamStub", "Easy Anti-Cheat", "BattlEye". A summary written before the two anti-cheats had
+// their own facts names only "anticheat": "Easy Anti-Cheat or BattlEye". Empty when it names none.
+std::string ProtectionLabel(std::string_view summary);
 
 // The DLL overrides that make a game use the bottle's DXVK instead of Wine's Direct3D.
 inline constexpr const char* kDxvkOverrides = "d3d8,d3d9,d3d10core,d3d11,dxgi=n";

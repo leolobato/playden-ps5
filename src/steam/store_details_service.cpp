@@ -41,6 +41,16 @@ std::string PlainText(std::string_view html) {
   return collapsed;
 }
 
+// A notice the store lists, kept as Steam words it: only the spaces around it go. Not a string, or blank: none.
+std::string Notice(const json::Value* value) {
+  if (!value || !value->is_string()) return {};
+  std::string_view text = value->text();
+  const auto first = text.find_first_not_of(" \t\r\n");
+  if (first == std::string_view::npos) return {};
+  text = text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+  return std::string(text);
+}
+
 }  // namespace
 
 std::string StoreDetailsUrl(std::uint32_t app) {
@@ -71,6 +81,8 @@ std::optional<StoreDetails> ParseStoreDetails(std::uint32_t id, std::string_view
     for (const auto& category : categories->array())
       if (const auto* id = category.Find("id"); id && id->AsUint64() == std::optional<std::uint64_t>(kVacCategory))
         details.vac = true;
+  details.drm_notice = Notice(data->Find("drm_notice"));
+  details.account_notice = Notice(data->Find("ext_user_account_notice"));
   return details;
 }
 
