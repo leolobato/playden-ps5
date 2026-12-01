@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <limits>
-#include <unordered_set>
 
 #include "steam/backend/proto_wire.h"
 
@@ -111,8 +110,16 @@ bool ParseMapping(const proto::Field& field, proto::Reader& parent, ManifestFile
 
 bool ParsePayload(const std::uint8_t* data, std::size_t size, std::vector<ManifestFile>* files) {
   proto::DecodeLimits limits{size + 1, size + 1, kMaxManifestFiles + 16, 8};
-  proto::Reader reader(data, size, limits);
   proto::Field f;
+  // The list is made once at its final size: grown as it fills, a large one is briefly held twice (#1419).
+  {
+    proto::Reader counter(data, size, limits);
+    std::size_t count = 0;
+    while (count <= kMaxManifestFiles && counter.Next(&f)) count += f.number == 1 && IsBytes(f);
+    // A payload the parse below refuses gets nothing reserved for it.
+    if (counter.ok() && count <= kMaxManifestFiles) files->reserve(count);
+  }
+  proto::Reader reader(data, size, limits);
   std::size_t total_chunks = 0;
   while (reader.Next(&f)) {
     if (f.number != 1) continue;
@@ -291,6 +298,34 @@ void CleanManifestNames(DepotManifest* manifest) {
               files.end());
 }
 
+
+// Sorts by path (byte order), equal paths kept in their order, as std::stable_sort would, without its buffer of a
+// whole list's files: a 120,000-file manifest's is about 12 MiB (#1419). Sorts positions, then moves each file once.
+void SortByPath(std::vector<ManifestFile>* files) {
+  auto& list = *files;
+  std::vector<std::uint32_t> order(list.size());
+  for (std::size_t index = 0; index < order.size(); ++index) order[index] = static_cast<std::uint32_t>(index);
+  std::sort(order.begin(), order.end(), [&list](std::uint32_t a, std::uint32_t b) {
+    const int compared = list[a].path.compare(list[b].path);
+    return compared != 0 ? compared < 0 : a < b;
+  });
+  // order[i] is the file that belongs at i; follow each cycle, marking places done.
+  constexpr auto kDone = std::numeric_limits<std::uint32_t>::max();
+  for (std::size_t start = 0; start < order.size(); ++start) {
+    if (order[start] == kDone || order[start] == start) continue;
+    ManifestFile held = std::move(list[start]);
+    std::size_t at = start;
+    while (order[at] != start) {
+      const std::size_t from = order[at];
+      list[at] = std::move(list[from]);
+      order[at] = kDone;
+      at = from;
+    }
+    list[at] = std::move(held);
+    order[at] = kDone;
+  }
+}
+
 }  // namespace
 
 bool ParseDepotManifest(const std::vector<std::uint8_t>& data, DepotManifest* out) {
@@ -330,8 +365,7 @@ bool ParseDepotManifest(const std::vector<std::uint8_t>& data, DepotManifest* ou
   }
   if (!have_payload || !have_metadata || !have_end) return false;
   if (!manifest.filenames_encrypted) CleanManifestNames(&manifest);
-  std::stable_sort(manifest.files.begin(), manifest.files.end(),
-                   [](const ManifestFile& a, const ManifestFile& b) { return a.path < b.path; });
+  SortByPath(&manifest.files);
   *out = std::move(manifest);
   return true;
 }
@@ -346,26 +380,41 @@ bool DecryptManifestFilenames(DepotManifest* manifest, const std::array<std::uin
   }
   manifest->filenames_encrypted = false;
   CleanManifestNames(manifest);
-  std::stable_sort(manifest->files.begin(), manifest->files.end(),
-                   [](const ManifestFile& a, const ManifestFile& b) { return a.path < b.path; });
+  SortByPath(&manifest->files);
   return true;
 }
 
+namespace {
+// A path as validation compares it: backslashes are separators and ASCII case doesn't count (Lower).
+unsigned char Folded(char c) {
+  if (c == '\\') return '/';
+  return static_cast<unsigned char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c);
+}
+int CompareFolded(const std::string& left, const std::string& right) {
+  const std::size_t common = std::min(left.size(), right.size());
+  for (std::size_t index = 0; index < common; ++index) {
+    const auto a = Folded(left[index]), b = Folded(right[index]);
+    if (a != b) return a < b ? -1 : 1;
+  }
+  return left.size() < right.size() ? -1 : left.size() > right.size() ? 1 : 0;
+}
+std::string FoldedPath(std::string path) {
+  NormalizeSlashes(&path);
+  return Lower(std::move(path));
+}
+}  // namespace
+
+// The name checks go through one sorted list of indexes, not sets of path copies: a manifest of 120,000 files
+// would otherwise need tens of MiB more to be checked than to be held (#1419).
 bool ValidateDepotManifest(const DepotManifest& manifest, std::string* reason) {
   if (manifest.filenames_encrypted) return Fail(reason, "manifest file names are still encrypted");
   if (manifest.files.size() > kMaxManifestFiles) return Fail(reason, "manifest has too many files");
   constexpr std::uint64_t kInt64Max = static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max());
-  std::unordered_set<std::string> names;
-  std::unordered_set<std::string> non_directories;
-  std::vector<std::string> paths;
-  paths.reserve(manifest.files.size());
   std::uint64_t total = 0;
   std::size_t chunk_count = 0;
   for (const auto& file : manifest.files) {
     std::string path;
     if (!SafeRelativePath(file.path, &path)) return Fail(reason, "invalid manifest path", file.path);
-    const std::string folded = Lower(path);
-    if (!names.insert(folded).second) return Fail(reason, "manifest has conflicting file names", path);
     if (file.size > kInt64Max) return Fail(reason, "manifest has invalid file metadata", path);
     if (!file.is_directory() && !file.is_symlink()) {
       chunk_count += file.chunks.size();
@@ -403,17 +452,32 @@ bool ValidateDepotManifest(const DepotManifest& manifest, std::string* reason) {
       if (resolved.empty() || Lower(resolved.front()) == ".gn-download")
         return Fail(reason, "manifest link points into download state", path);
     }
-    if (!file.is_directory()) non_directories.insert(folded);
-    paths.push_back(folded);
   }
-  // A manifest file or link cannot also be a parent directory of another entry.
-  for (const auto& folded : paths) {
-    std::size_t pos = 0;
-    while ((pos = folded.find('/', pos)) != std::string::npos) {
-      if (non_directories.count(folded.substr(0, pos)))
-        return Fail(reason, "manifest writes through a file or link", folded);
-      ++pos;
+  const auto& files = manifest.files;
+  std::vector<std::uint32_t> order(files.size());
+  for (std::size_t index = 0; index < order.size(); ++index) order[index] = static_cast<std::uint32_t>(index);
+  std::sort(order.begin(), order.end(), [&files](std::uint32_t a, std::uint32_t b) {
+    const int compared = CompareFolded(files[a].path, files[b].path);
+    return compared != 0 ? compared < 0 : a < b;
+  });
+  // Two entries with one name. The later one in the manifest is named, as when they were checked in order.
+  for (std::size_t index = 1; index < order.size(); ++index)
+    if (CompareFolded(files[order[index - 1]].path, files[order[index]].path) == 0) {
+      std::string path = files[order[index]].path;
+      NormalizeSlashes(&path);
+      return Fail(reason, "manifest has conflicting file names", path);
     }
+  // A manifest file or link cannot also be a parent directory of another entry: nothing sorts at or after
+  // "<file>/" with that prefix.
+  for (const auto& file : files) {
+    if (file.is_directory()) continue;
+    const std::string folder = file.path + '/';
+    const auto inside = std::lower_bound(order.begin(), order.end(), folder, [&files](std::uint32_t entry, const std::string& key) {
+      return CompareFolded(files[entry].path, key) < 0;
+    });
+    if (inside != order.end() && files[*inside].path.size() > folder.size() &&
+        CompareFolded(files[*inside].path.substr(0, folder.size()), folder) == 0)
+      return Fail(reason, "manifest writes through a file or link", FoldedPath(files[*inside].path));
   }
   return true;
 }

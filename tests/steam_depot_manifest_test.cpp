@@ -274,6 +274,11 @@ void Validation() {
   CHECK(!Valid({File("FILE"), File("file/child/deep")}));
   CHECK(Valid({File("dir", 0, 64), File("DIR/child")}));  // directory parent may differ in case
   CHECK(!Valid({File("dir", 0, 64), File("DIR", 0, 64)}));
+  // A name that sorts between a file and its would-be children ("a.b" before "a/"), and a backslash child.
+  CHECK(!Valid({File("a"), File("a.b"), File("A/c")}));
+  CHECK(Valid({File("a.b"), File("a", 0, 64), File("a/c"), File("a0")}));
+  CHECK(!Valid({File("x"), File("X\\y")}));
+  CHECK(!Valid({File("b/c"), File("a"), File("B", 5), File("a.txt")}));
   // Chunk bounds.
   ManifestFile past = File("p", 10);
   past.chunks[0].original_size = 11;
