@@ -778,15 +778,19 @@ InstallScriptResult ApplyInstallScripts(const std::string& game_root, const std:
       hive_read[hive] = true;
     }
     const auto has_run_keys = InstallScriptKeys(has_run->machine, has_run->key);
-    struct stat output {};
-    const bool output_left = ::lstat((game_root + "/" + *output_file).c_str(), &output) == 0 &&
-                             (!S_ISREG(output.st_mode) || output.st_size > 0) &&
-                             !SameAsDepotFile(game_root, *output_file);
     const auto set_under = [&](const std::string& key) {
       return RegistryData(*hives[hive], key, has_run->name).has_value();
     };
     const bool has_run_set = hives[hive] && std::any_of(has_run_keys.begin(), has_run_keys.end(), set_under);
-    if (output_left && has_run_set) continue;
+    // Only a template filled in before needs its output looked at; comparing it with the depots reads the install's
+    // whole file tree, which is large for a big game and would otherwise happen on every start.
+    if (has_run_set) {
+      struct stat output {};
+      const bool output_left = ::lstat((game_root + "/" + *output_file).c_str(), &output) == 0 &&
+                               (!S_ISREG(output.st_mode) || output.st_size > 0) &&
+                               !SameAsDepotFile(game_root, *output_file);
+      if (output_left) continue;
+    }
     // The tokens Steam's client sets: each field's registry value, and the key as %CDKEY%.
     std::vector<std::pair<std::string, std::string>> tokens;
     std::string missing;
