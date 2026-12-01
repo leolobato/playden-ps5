@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.38, installed as playden-kit. Kit 0.37 with Wine and the any-title shell of prospero-win 8bfd25f. Wine 1045 to 1050 let Denuvo games run with the Playden build of kstuff-ng (kekcall 8): UMIP instruction emulation, 64 KiB-aligned top-down images, the KUSER_SHARED_DATA version fields, in-process writes to the own process and raw Windows syscalls served through SIGSYS (ntdll.prx). Wine 1044 no longer announces the controller connected before Wine started (#1354; win32u.prx). Bottles need no Recreate.",
-    "manifest_sha256": "ee1ee6797dce71f2e243cf4752fad54d9e8cd3e299b5d9bfdfac9f577492ec16",
-    "files_sha256": "1f57912f17b27bbad71561e996711d371ca6bccbead4074708a1e8b51c5ba306",
+    "status": "Kit 0.38, installed as playden-kit. Kit 0.37 with Wine and the any-title shell of prospero-win e16e84f. Wine 1045 to 1050 let Denuvo games run with kstuff-ng's Syscall User Dispatch (kekcall 8, EchoStretch/kstuff-ng#9): UMIP instruction emulation, 64 KiB-aligned top-down images, the KUSER_SHARED_DATA version fields, in-process writes to the own process and raw Windows syscalls dispatched to Wine by kstuff (ntdll.prx). It replaces a first, unpublished kit 0.38 built from 8bfd25f, which served raw syscalls through SIGSYS. Wine 1044 no longer announces the controller connected before Wine started (#1354; win32u.prx). Bottles need no Recreate.",
+    "manifest_sha256": "00ab59c6b7e071805d2bed68d74affc1e32425f8f3ac57ca8c766009b5d4819b",
+    "files_sha256": "202f7b762f240c1f48e92e1a303494993384571e0483a584e3fd5b206193a1ca",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -284,9 +284,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "8bfd25fe3126796a11f377dc5aea95e3bc73e77a",
-    "runtime_artifact_revision": "8bfd25f-kit-0.38",
-    "runtime_inventory_source": "Kit 0.38: staged by kits/kit-0.38/stage.py in the kit archive: kit 0.37 with the modules that differ in a release cross build of 8bfd25f with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-038-2): ntdll.prx and win32u.prx; PE modules compared with kit 0.37's own cross build of b100f9e (wine-ps5-037-1). The any-title shell is built from a clean clone of 8bfd25f; its Zink files and the built-in recipe are kit 0.37's byte for byte. Earlier kits: see this file's git history.",
+    "wrapper_revision": "e16e84f93d192b66567d51f37d26f3e6fdfdef15",
+    "runtime_artifact_revision": "e16e84f-kit-0.38",
+    "runtime_inventory_source": "Kit 0.38: staged by kits/kit-0.38/stage.py in the kit archive: kit 0.37 with the modules that differ in a release cross build of e16e84f with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-038-3): ntdll.prx and win32u.prx; PE modules compared with kit 0.37's own cross build of b100f9e (wine-ps5-037-1). The any-title shell is built from a clean clone of e16e84f; its Zink files and the built-in recipe are kit 0.37's byte for byte. Earlier kits: see this file's git history.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
