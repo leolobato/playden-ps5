@@ -3059,7 +3059,8 @@ void Controller::TickStoreDetails() {
   }
   for (auto& details : store_details_->Pump())
     model_.UpdateStoreDetails(details.id, std::move(details.description), std::move(details.genres),
-                              std::move(details.controller_support), details.vac);
+                              std::move(details.controller_support), details.vac, std::move(details.drm_notice),
+                              std::move(details.account_notice));
 }
 void Controller::TickAppDetails() {
   if (!app_details_) {

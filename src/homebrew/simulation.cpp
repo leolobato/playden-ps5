@@ -995,6 +995,7 @@ std::string action_label(const std::string& key) {
         {"heading-compat", "Compatibility"}, {"compat-filter-any", "Any"}, {"compat-filter-works", "Works"},
         {"compat-filter-partial", "Partial"}, {"compat-filter-broken", "Broken"}, {"compat-filter-refused", "Refused"},
         {"compat-filter-unlisted", "Untested"}, {"compat-picker", "Compatibility"}, {"store-picker", "Store"}, {"compat-notes", "Compatibility notes"}, {"compat-notes-close", "Close"},
+        {"drm-notices", "DRM and anti-cheat…"}, {"drm-notices-close", "Close"},
         {"store-filter-any", "Any"}, {"store-filter-steam", "Steam"}, {"store-filter-gog", "GOG"}, {"store-filter-imported", "Imported"},
         {"divider", ""},
         {"sort-name", "Name"}, {"sort-recent-played", "Recently played"}, {"sort-recent-added", "Recently added"},
@@ -4395,6 +4396,7 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
     state_.installations = std::move(installations);
     apply_live_volume_usage();
     refresh_manage_games();
+    refresh_drm_notices_row();  // installed or not decides whether its files' notice counts
     // With nothing installed the screen has nothing to manage: back to where it was opened.
     if (state_.navigation.route == Route::ManageGames && state_.installations.empty() && state_.navigation.modals.empty())
         close_manage_games();
@@ -5396,16 +5398,22 @@ bool Simulation::UpdateAppDetails(GameId id, std::optional<std::uint64_t> downlo
 }
 
 void Simulation::UpdateStoreDetails(GameId id, std::string description, std::vector<std::string> genres,
-                                    std::string controller_support, bool vac) {
+                                    std::string controller_support, bool vac, std::string drm_notice,
+                                    std::string account_notice) {
     if (!live()) return;
     auto& facts = store_facts_[id];
-    facts = {std::move(description), std::move(genres), std::move(controller_support), vac};
+    facts = {std::move(description), std::move(genres), std::move(controller_support), vac, std::move(drm_notice),
+             std::move(account_notice)};
     for (auto& game : state_.games) {
         if (game.id != id) continue;
         if (!facts.description.empty()) game.description = facts.description;
         game.genres = facts.genres;
         game.controller_support = facts.controller_support;
+        game.vac = facts.vac;
+        game.drm_notice = facts.drm_notice;
+        game.account_notice = facts.account_notice;
     }
+    refresh_drm_notices_row();
     rebuild_view();
 }
 
@@ -5495,6 +5503,9 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
                 if (!facts->second.description.empty()) game.description = facts->second.description;
                 game.genres = facts->second.genres;
                 game.controller_support = facts->second.controller_support;
+                game.vac = facts->second.vac;
+                game.drm_notice = facts->second.drm_notice;
+                game.account_notice = facts->second.account_notice;
             }
             projected.push_back(std::move(game));
         }
@@ -7882,6 +7893,43 @@ bool Simulation::scenario(const std::string& name) {
             if (auto* volume = find_volume(state_, "internal")) volume->used_bytes = volume->capacity_bytes - 1'073'741'824;
         }
         open_install_sheet(*state_.navigation.detail_id, install_sheet_actions(*state_.navigation.detail_id));
+    } else if (name == "drm-notices-denuvo" || name == "drm-notices-titanfall" || name == "drm-notices-ceg" ||
+               name == "drm-notices-several") {
+        // DRM and anti-cheat on a game's page (#1418), the design's cases: Steam's DRM notice on a game not installed
+        // (Hogwarts Legacy's), Steam's long DRM notice and an account (Titanfall 2's), Steam CEG found in an installed
+        // game's files, and several notices together. The strings are Steam's.
+        const bool installed = name == "drm-notices-ceg" || name == "drm-notices-several";
+        const auto id = GameId::Steam(installed ? 900001 : 900012);
+        auto* game = const_cast<Game*>(find_game(state_, id));
+        if (game == nullptr) { last_error_ = "The DRM notices scenario needs its fixture game"; return false; }
+        if (name == "drm-notices-denuvo") game->drm_notice = "Denuvo Anti-Tampering";
+        if (name == "drm-notices-titanfall") {
+            game->drm_notice = "EA on-line activation and Origin client software installation and background use required";
+            game->account_notice = "EA Account (Supports Linking to Steam Account)";
+        }
+        if (installed) {
+            // Playden's own recipe for the install, as preparing it makes, with what the probe found.
+            rt::GameRecipe own;
+            own.id = playden::GeneratedRecipeId(id);
+            own.version = 1;
+            own.app_id = 900001;
+            own.name = game->title;
+            own.launch_entries = {{"game", own.name, "Game.exe", ""}};
+            own.arguments = "{resolution}";
+            own.graphics = "dxvk";
+            own.detected = name == "drm-notices-ceg" ? "unity,d3d9,steam-ceg graphics=dxvk"
+                                                      : "unreal,d3d11,easy-anti-cheat graphics=dxvk";
+            generated_recipes_[id] = std::move(own);
+        }
+        if (name == "drm-notices-several") {
+            game->drm_notice = "Denuvo Anti-Tampering";
+            game->account_notice = "EA Account (Supports Linking to Steam Account)";
+            game->vac = true;
+        }
+        state_.navigation.route = Route::Details;
+        state_.navigation.detail_id = id;
+        state_.navigation.selected_game_id = id;
+        state_.navigation.focus_key = "details-more";
     } else if (name == "friends") {
         // Steam friends (online-steam only): the Friends tab, Join and Invite friends.
         if (!rt::OnlineSteamEnabled()) { last_error_ = "The friends scenario needs online-steam"; return false; }
@@ -8588,6 +8636,14 @@ void Simulation::rebuild_view() {
                 view_.notice = CompatNotice(listed, has_compat_fix(listed));
             }
             else view_.subtitle = "The compatibility list has no notes for this game now.";
+        }
+        if (modal.id == "drm-notices") {
+            // Read-only, like Compatibility notes: each notice as its label over its value (#1418).
+            view_.facts = drm_notices(state_.navigation.selected_game_id);
+            view_.stacked_facts = true;
+            view_.subtitle = view_.facts.empty()
+                ? "Steam lists nothing for this game now, and Playden found nothing in its files."
+                : "What Steam lists for this game, in Steam's words, and what Playden found in its files.";
         }
         if (modal.id == "install") {
             // A game the community's list has as Partial, Broken or Refused: a warning above Install, with the list's
@@ -10269,6 +10325,11 @@ void Simulation::rebuild_view() {
                 item.selected = uninstall_delete_saves_;
                 item.subtitle = "Deletes the game's private Windows folder instead of keeping it. Saves in Steam Cloud stay there.";
             }
+            else if (action_key == "drm-notices") {
+                // How many notices the sheet lists, the way Game settings shows its preset.
+                const auto count = drm_notices(state_.navigation.selected_game_id).size();
+                item.value = std::to_string(count) + (count == 1 ? " notice" : " notices");
+            }
             else if (action_key == "game-settings") {
                 const auto id = state_.navigation.selected_game_id;
                 const auto record = state_.game_settings.find(id);
@@ -10510,7 +10571,7 @@ void Simulation::rebuild_view() {
         else if (modal.id == "invite-friends") view_.legends = {"Cross Select", "Circle Cancel"};
         else if (modal.id == "install-language") view_.legends = {"Cross Use this language", "L1/R1 Jump", "Circle Back"};
         else if (modal.id == "filter-compat" || modal.id == "filter-store") view_.legends = {"Cross Choose", "Circle Back"};
-        else if (modal.id == "compat-notes") view_.legends = {"Cross Close", "Circle Back"};
+        else if (modal.id == "compat-notes" || modal.id == "drm-notices") view_.legends = {"Cross Close", "Circle Back"};
         else if (modal.id == "kept-data" && (!kept_selected_.empty() || !leftover_selected_.empty()))
             view_.legends = {"Cross Select", "Triangle Delete selected", "Circle Cancel"};
         else if (modal.id == "install-version") view_.legends = {"Cross Use this version", "L1/R1 Jump", "Circle Back"};
@@ -11222,6 +11283,20 @@ void Simulation::rebuild_view() {
                 cell.value = (listed->fixed_in.empty() ? std::string("Fixed") : "Fixed in " + listed->fixed_in) +
                              (has_compat_fix(*listed) ? ", needs a retest" : ", update Playden to try it");
             cell.enabled = false;
+        }
+        // DRM and anti-cheat (#1418), one fact above Playtime: one notice as it is, several as a count that points to
+        // More, where the sheet lists them.
+        if (game) {
+            const auto notices = drm_notices(game->id);
+            if (notices.size() == 1) {
+                auto& cell = row("details-drm", RowKind::Status, notices.front().label, "");
+                cell.value = notices.front().value;
+                cell.enabled = false;
+            } else if (notices.size() > 1) {
+                auto& cell = row("details-drm", RowKind::Status, "DRM and anti-cheat", "");
+                cell.value = std::to_string(notices.size()) + " notices · see More";
+                cell.enabled = false;
+            }
         }
         // Invite friends, beside Play, for a game set to Online (online-steam).
         if (game && invite_offered(game->id)) {
@@ -15179,6 +15254,11 @@ void Simulation::activate() {
             open_modal({"compat-notes", "Compatibility notes", state_.navigation.focus_key, {"compat-notes-close"}, 0, false});
     } else if (action_name == "compat-notes-close")
         state_.navigation.modals.clear();
+    else if (action_name == "drm-notices") {
+        if (!drm_notices(state_.navigation.selected_game_id).empty())
+            open_modal({"drm-notices", "DRM and anti-cheat", state_.navigation.focus_key, {"drm-notices-close"}, 0, false});
+    } else if (action_name == "drm-notices-close")
+        state_.navigation.modals.clear();
     else if (action_name == "compatibility")
         open_modal({"compatibility", "Compatibility", "compatibility", {"rating-untested", "rating-works", "rating-playable", "rating-broken", "cancel"}, 0, false});
     else if (action_name == "note") start_editor("Note", state_.library.notes[state_.navigation.selected_game_id]);
@@ -17135,6 +17215,7 @@ void Simulation::SetGeneratedRecipes(const std::vector<rt::GameRecipe>& recipes)
         return;
     generated_recipes_ = std::move(generated);
     refresh_game_settings();
+    refresh_drm_notices_row();
     rebuild_view();
 }
 
@@ -17158,6 +17239,7 @@ void Simulation::SetGameSetups(std::map<GameId, LiveGameSetup> setups) {
                    [&](const auto& a, const auto& b) { return a.first == b.first && same(a.second, b.second); }))
         return;
     game_setups_ = std::move(setups);
+    refresh_drm_notices_row();  // a refused game's draft names what its files have
     for (const auto& [id, setup] : game_setups_)
         if (setup.scanned) requested_program_scans_.erase(id);
     // A setup that now waits for its program asks once: the sheet over the game's own page, otherwise
@@ -18758,6 +18840,75 @@ bool Simulation::compat_notes_offered(GameId id) const {
     return listed != nullptr && listed->status != "works";
 }
 
+std::string Simulation::probed_summary(GameId id) const {
+    // Only the files on this console count: a game not installed has none to look at. A live installation is a
+    // finished install, whose size may be unknown (an absent drive), as on the details page.
+    const bool installed = live() ? find_installation(state_, id) != nullptr : is_installed(state_, id);
+    if (!installed && !external_game(id)) return {};
+    if (const auto found = generated_recipes_.find(id); found != generated_recipes_.end()) return found->second.detected;
+    // recipes_ holds the generated ones too (by their id); a shipped recipe describes the game, not these files.
+    if (const auto found = recipes_.find(id); found != recipes_.end() && found->second.id == playden::GeneratedRecipeId(id))
+        return found->second.detected;
+    const auto setup = game_setups_.find(id);
+    if (setup == game_setups_.end() || !setup->second.draft) return {};
+    if (!setup->second.draft->detected.empty()) return setup->second.draft->detected;
+    // A hard refusal makes no recipe: the draft is empty, but the folder's programs were probed (a SteamStub form
+    // Playden can't unpack). Their facts together, as one summary.
+    std::string facts;
+    for (const auto& program : setup->second.programs) {
+        const auto summary = std::string_view(program.detected).substr(0, program.detected.find(' '));
+        if (!summary.empty() && summary != "unknown") facts += (facts.empty() ? "" : ",") + std::string(summary);
+    }
+    return facts;
+}
+
+std::vector<ViewFact> Simulation::drm_notices(GameId id) const {
+    // Information only: Steam's text as Steam returns it, and the names of what was found. No verdict on whether the
+    // game runs; its compatibility rating says that.
+    std::vector<ViewFact> notices;
+    if (const auto* game = find_game(state_, id)) {
+        if (!game->drm_notice.empty()) notices.push_back({"Steam: 3rd-party DRM", game->drm_notice});
+        if (!game->account_notice.empty()) notices.push_back({"Steam: 3rd-party account", game->account_notice});
+        if (game->vac) notices.push_back({"Steam: anti-cheat", "Valve Anti-Cheat enabled"});
+    }
+    if (auto found = rt::ProtectionLabel(probed_summary(id)); !found.empty())
+        notices.push_back({"Found in the game files", std::move(found)});
+    return notices;
+}
+
+void Simulation::refresh_drm_notices_row() {
+    const bool offered = !drm_notices(state_.navigation.selected_game_id).empty();
+    for (std::size_t index = 0; index < state_.navigation.modals.size(); ++index) {
+        auto& modal = state_.navigation.modals[index];
+        // Only the page's sheet (opened from More); a tile's leaves this row out (tile_context_actions). Only this row
+        // changes: the others stay as the sheet opened with them.
+        if (modal.id != "context" || modal.opener_focus_key != "details-more" || modal.action_keys.empty()) continue;
+        auto& keys = modal.action_keys;
+        const bool shown = std::find(keys.begin(), keys.end(), "drm-notices") != keys.end();
+        if (shown == offered) continue;
+        const auto focused = keys[static_cast<std::size_t>(std::clamp(modal.focused_action, 0, static_cast<int>(keys.size()) - 1))];
+        if (offered) {
+            // Where the page's sheet has it: before the first row that follows it there and is in this sheet.
+            const auto fresh = details_context_actions();
+            auto at = keys.end();
+            for (auto next = std::find(fresh.begin(), fresh.end(), "drm-notices"); next != fresh.end(); ++next)
+                if (const auto found = std::find(keys.begin(), keys.end(), *next); found != keys.end()) { at = found; break; }
+            keys.insert(at, "drm-notices");
+        } else {
+            std::erase(keys, std::string("drm-notices"));
+        }
+        auto found = std::find(keys.begin(), keys.end(), focused);
+        if (found == keys.end()) {
+            // The focused row went: the next row that can be pressed takes the focus, not a heading or a divider.
+            found = keys.begin() + std::min<std::ptrdiff_t>(modal.focused_action, static_cast<std::ptrdiff_t>(keys.size()) - 1);
+            while (found != keys.end() && (found->rfind("heading-", 0) == 0 || *found == "divider")) ++found;
+            if (found == keys.end()) found = keys.begin();
+        }
+        modal.focused_action = static_cast<int>(found - keys.begin());
+        if (index + 1 == state_.navigation.modals.size()) state_.navigation.focus_key = *found;
+    }
+}
+
 std::vector<std::string> Simulation::details_context_actions() const {
     const auto selected = state_.navigation.selected_game_id;
     // A game Playden could not prepare opens Game settings too, to choose a program or try anyway.
@@ -18793,6 +18944,8 @@ std::vector<std::string> Simulation::details_context_actions() const {
     if (set_up) actions.push_back("game-maintenance");
     // The fixture's own rows: a verify job in Queue and the logs screen.
     if (!live()) actions.insert(actions.end(), {"verify", "logs"});
+    // What Steam lists about the game's DRM, accounts and anti-cheat, and what Playden found in its files (#1418).
+    if (!drm_notices(selected).empty()) actions.push_back("drm-notices");
     // A program from the game folder (its settings launcher) for one run, or Play with more logging.
     actions.push_back("heading-start");
     if (live() && game_prepared(selected)) actions.insert(actions.end(), {"run-once", "play-detailed-logs"});

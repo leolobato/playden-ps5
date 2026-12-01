@@ -3938,7 +3938,7 @@ class Render::Impl
             {
                 if (row.key.rfind("details-", 0) != 0 || row.key == "details-kept" ||
                     row.key == "details-hint" || row.key == "details-setup" || row.key == "details-recipe" ||
-                    row.key == "details-compat" || row.key == "details-publisher")
+                    row.key == "details-compat" || row.key == "details-publisher" || row.key == "details-drm")
                     continue;
                 if (row.kind == RowKind::Status)
                 {
@@ -4168,6 +4168,20 @@ class Render::Impl
         const float rating_row = has_listed ? 76.0F + count_line : 0.0F;
         const float facts_top = (setup == view.rows.end() ? 754.0F : setup_detail.empty() ? 694.0F : 662.0F) -
                                 (setup == view.rows.end() && !has_listed ? 0.0F : recipe_line) - rating_row;
+        // DRM and anti-cheat (#1418): one fact across both columns, like Setup, above Playtime. It grows upward into the
+        // room beside the title, so the facts below never move: a long notice of Steam's takes two lines, then "…".
+        const auto drm = std::find_if(view.rows.begin(), view.rows.end(),
+                                      [](const ViewRow &row) { return row.key == "details-drm"; });
+        if (drm != view.rows.end())
+        {
+            constexpr float kDrmWidth = 520.0F;
+            const ui::FontRef &face = font_for(drm->value, fonts_.semibold);
+            const bool two_lines = face.font->wrap(drm->value, 26.0F, kDrmWidth).size() > 1;
+            const float top = facts_top - 76.0F - (two_lines ? 32.0F : 0.0F);
+            ui::text(scene_, fonts_.display, ui::upper(drm->title), left, top + 14.0F, 17.0F, kSecondary,
+                     gfx::Align::left, 1.7F);
+            ui::paragraph(scene_, face, drm->value, left, top + 50.0F, 26.0F, kDrmWidth, 32.0F, kText, 2);
+        }
         // Without Playtime, Size takes its place rather than leave a gap in the first column.
         if (show_playtime) detail_cell("Playtime", playtime, left, facts_top, 240.0F);
         detail_cell("Size", size, show_playtime ? right : left, facts_top, 240.0F);
@@ -4722,7 +4736,7 @@ class Render::Impl
             {"download-server", "Settings"}, {"update-track", "Settings"},
             {"import-games", "Library"}, {"import-programs", "Import games"}, {"steam-programs", "Setup"}, {"import-choice", "Import games"},
             {"import-storage", "Import games"}, {"move-storage", "Move game"}, {"share-recipe", "Game settings"}, {"vote-recipe", "Community recipes"}, {"feedback", "Feedback"}, {"share-as", "Community"},
-            {"job-actions", "Downloads"}, {"prep-actions", "Preparation"}, {"storage-details", "Storage"}, {"context", "Game"}, {"compatibility", "Game"}, {"compat-notes", "Game"}, {"collections", "Game"}, {"collections-manage", "Library"},
+            {"job-actions", "Downloads"}, {"prep-actions", "Preparation"}, {"storage-details", "Storage"}, {"context", "Game"}, {"compatibility", "Game"}, {"compat-notes", "Game"}, {"drm-notices", "Game"}, {"collections", "Game"}, {"collections-manage", "Library"},
             {"filters", "Library"}, {"filter-compat", "Library"}, {"filter-store", "Library"}, {"logs-controls", "Logs"}, {"setting-value", "Settings"}, {"diagnostics", "Settings"},
             {"notices", "Notifications"}, {"qr-controls", "Sign in"}, {"session-controls", "Simulation"},
             {"simulation-controls", "Simulation"}, {"scenarios", "Simulation"}};
@@ -4891,13 +4905,19 @@ class Render::Impl
         }
         else
             ui::text(overlay_, fonts_.display, view.title, panel.x + 48.0F, 142.0F, 48.0F, kText);
-        // Read-only facts sit above the rows, which are all things to press.
-        const float facts_height = draw_sheet_facts(view.facts, {panel.x + 32.0F, 160.0F + drop, panel.w - 64.0F});
+        // Read-only facts sit above the rows, which are all things to press. A list to read (stacked_facts) goes under
+        // the subtitle instead, which says what it is.
+        const bool stacked = view.stacked_facts && !view.facts.empty();
+        const float facts_height = stacked ? 0.0F : draw_sheet_facts(view.facts, {panel.x + 32.0F, 160.0F + drop, panel.w - 64.0F});
         float subtitle_bottom = 0.0F;
         if (!view.subtitle.empty())
             subtitle_bottom = ui::paragraph(overlay_, fonts_.regular, view.subtitle, panel.x + 48.0F,
-                          (view.facts.empty() ? 190.0F : 160.0F + facts_height + 32.0F) + drop, 23.0F,
+                          (view.facts.empty() || stacked ? 190.0F : 160.0F + facts_height + 32.0F) + drop, 23.0F,
                           panel.w - 96.0F, 32.0F, kSecondary, view.surface == "install" ? (view.facts.empty() ? 6 : 2) : 3);
+        float stacked_bottom = 0.0F;
+        if (stacked)
+            stacked_bottom = draw_stacked_facts(view.facts, {panel.x + 32.0F, std::max(subtitle_bottom, 190.0F + drop) - 4.0F,
+                                                             panel.w - 64.0F});
         // A warning above the rows (the Install sheet's for a game the compatibility list has as Partial, Broken or
         // Refused): under the facts and the message, and the rows move down under it.
         float notice_bottom = 0.0F;
@@ -4924,6 +4944,8 @@ class Render::Impl
                 rows_top = std::max(rows_top, std::max(subtitle_bottom, 160.0F + facts_height) + 36.0F - drop);
             if (notice_bottom > 0.0F)
                 rows_top = std::max(rows_top, notice_bottom + 20.0F - drop);
+            if (stacked_bottom > 0.0F)
+                rows_top = std::max(rows_top, stacked_bottom + 24.0F - drop);
             draw_overlay_rows(view, {panel.x + 40.0F, rows_top + drop, panel.w - 80.0F, 942.0F - rows_top - drop});
         }
         if (view.comparison)
@@ -4985,6 +5007,41 @@ class Render::Impl
     float draw_sheet_facts(const std::vector<ViewFact> &facts, const FactsBounds &bounds)
     {
         return draw_facts(sheet_facts_, sheet_facts_shown_, facts, bounds);
+    }
+
+    // A sheet's list to read (ViewData::stacked_facts): the design system's DetailList stacked, each label above its
+    // value, which wraps to three lines. Returns its bottom edge.
+    float draw_stacked_facts(const std::vector<ViewFact> &facts, const FactsBounds &bounds)
+    {
+        ui::DetailList &list = stacked_facts_;
+        list.style.theme = theme_;
+        list.style.layout = ui::DetailLayout::stacked;
+        list.style.panel = false;
+        list.style.scroll_thumb = false;
+        list.style.max_lines = 3;
+        const gfx::Rect area{bounds.x, bounds.y, bounds.w, kFooterY - 160.0F - bounds.y};
+        if (facts != stacked_facts_shown_ || list.bounds().w != area.w || list.bounds().y != area.y)
+        {
+            std::vector<ui::DetailItem> items;
+            for (const ViewFact &fact : facts)
+            {
+                ui::DetailItem item;
+                item.label = fact.label;
+                item.value = fact.value;
+                items.push_back(std::move(item));
+            }
+            list.set_items(std::move(items));
+            list.set_bounds(area);
+            // Laid out for the wrapped values now, so the rows below land in the right place on the first frame.
+            list.measure(fonts_);
+            stacked_facts_shown_ = facts;
+        }
+        list.set_bounds(area);
+        list.update(frame_dt_);
+        ui::Canvas canvas{overlay_, fonts_, renderer_.glass_texture(), clock_};
+        list.draw(canvas);
+        const gfx::Rect last = list.item_rect(static_cast<int>(facts.size()) - 1);
+        return last.y + last.h;
     }
 
     // The height of one read-only label and value in a sheet.
@@ -5853,6 +5910,8 @@ class Render::Impl
     ui::Banner sheet_notice_;  // a sheet's warning above its rows (ViewData::notice)
     std::map<std::uint64_t, ui::Avatar> avatars_;  // Friends: one per friend, so each keeps its presence dot's motion
     std::vector<ViewFact> sheet_facts_shown_;
+    ui::DetailList stacked_facts_;  // a sheet's list to read (ViewData::stacked_facts)
+    std::vector<ViewFact> stacked_facts_shown_;
     // Game settings: the player's changes, between the sheet's rows.
     ui::DetailList summary_facts_;
     std::vector<ViewFact> summary_facts_shown_;

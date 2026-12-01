@@ -886,6 +886,11 @@ struct Game {
     std::string logo_key;
     std::vector<std::string> genres;
     std::string controller_support;
+    // The store's DRM and anti-cheat notices, as Steam words them (#1418): third-party DRM, a third-party account,
+    // and whether it lists Valve Anti-Cheat. Known once its store details were fetched; the details page lists them.
+    std::string drm_notice;
+    std::string account_notice;
+    bool vac = false;
     std::optional<std::uint64_t> download_bytes;
     std::optional<std::uint64_t> install_bytes;
     std::optional<std::int64_t> added_at;
@@ -1335,6 +1340,9 @@ struct ViewData {
     };
     std::optional<InputPanel> input_panel;
     std::vector<ViewFact> facts;
+    // The facts are a list to read (DRM and anti-cheat, #1418): under the subtitle, each label above its value, which
+    // wraps. Otherwise they sit above the subtitle, one line each.
+    bool stacked_facts = false;
     std::optional<ViewNotice> notice;
     std::string surface;
     std::string title;
@@ -1602,10 +1610,11 @@ public:
                           std::vector<std::string> languages = {}, std::vector<GameDlc> dlc = {},
                           std::vector<GameVersion> versions = {}, GameUpdate update = {}, bool updates_known = true,
                           std::string install_unavailable = {});
-    // Live mode: the Steam store's description, genres, controller support and whether it uses Valve Anti-Cheat,
-    // for one game; kept across library refreshes.
+    // Live mode: the Steam store's description, genres, controller support, whether it uses Valve Anti-Cheat and its
+    // DRM and account notices, for one game; kept across library refreshes.
     void UpdateStoreDetails(GameId id, std::string description, std::vector<std::string> genres,
-                            std::string controller_support, bool vac = false);
+                            std::string controller_support, bool vac = false, std::string drm_notice = {},
+                            std::string account_notice = {});
     PersistenceLoadToken BeginOrganizationLoad(std::uint64_t account);
     bool ApplyOrganization(std::uint64_t account, PersistenceLoadToken token,
                            std::optional<playden::OrganizationSnapshot> loaded);
@@ -2332,7 +2341,14 @@ private:
     std::string manage_move_from_id_;  // Move: only the games on this drive are listed; empty lists every drive
     std::string manage_uninstall_from_id_;  // Uninstall: only the games on this drive are listed; empty lists every drive
     bool rebuilding_overlay_ = false;  // rebuild_view is building the screen under an open sheet
-    struct StoreFacts { std::string description; std::vector<std::string> genres; std::string controller_support; bool vac = false; };
+    struct StoreFacts {
+        std::string description;
+        std::vector<std::string> genres;
+        std::string controller_support;
+        bool vac = false;
+        std::string drm_notice;
+        std::string account_notice;
+    };
     // The store says the game uses Valve Anti-Cheat (known once its details were fetched this run).
     [[nodiscard]] bool uses_vac(GameId id) const;
     std::map<GameId, StoreFacts> store_facts_;  // live: from the Steam store, applied over library refreshes
@@ -2722,6 +2738,15 @@ private:
     [[nodiscard]] std::vector<std::string> details_context_actions() const;
     // A game the community's compatibility list has as Partial, Broken or Refused: More offers its notes (#977).
     [[nodiscard]] bool compat_notes_offered(GameId id) const;
+    // A game's DRM and anti-cheat notices (#1418), in the order the page and the sheet list them: what the Steam store
+    // lists, in Steam's words, then what Playden found in the game's files once it is installed and probed. Empty when
+    // there is nothing to show.
+    [[nodiscard]] std::vector<ViewFact> drm_notices(GameId id) const;
+    // The DRM and anti-cheat facts of Playden's own probe of the installed game (its generated recipe, or the draft of
+    // a game it refused): never a community recipe's, which are another player's files. Empty when not installed.
+    [[nodiscard]] std::string probed_summary(GameId id) const;
+    // An open Game actions sheet of the page gains or loses its DRM and anti-cheat row as the notices arrive.
+    void refresh_drm_notices_row();
     // A tile's Game actions (Home and Library): the page's rows with some left out, never reordered. It fixes the game
     // Remove from library acts on.
     [[nodiscard]] std::vector<std::string> tile_context_actions();
