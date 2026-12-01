@@ -1282,8 +1282,133 @@ void MeasureMatchesTheMergedInstall(const std::filesystem::path& root) {
   world.manifests[442].files.push_back(link);
   DepotInstaller clash(world.Hooks());
   CHECK(clash.Measure({}, target.app_id, target.depots, {}, cancel).error == InstallError::kCorrupt);
+  // Every manifest is fetched before a conflict counts: a later one that can't be had is the error, as before.
+  hooks = world.Hooks();
+  const auto fetch = hooks.manifest;
+  hooks.manifest = [fetch](const ContentServer& server, const DepotGrant& grant, const std::atomic<bool>& stop,
+                           DepotManifest* out) {
+    return grant.depot_id == 443 ? InstallError::kRejected : fetch(server, grant, stop, out);
+  };
+  auto three = target.depots;
+  three.push_back(three.back());
+  three.back().id = 443;
+  DepotInstaller conflict_then_refused(hooks);
+  CHECK(conflict_then_refused.Measure({}, target.app_id, three, {}, cancel).error == InstallError::kRejected);
   const auto merged = MergeDepotManifests({world.manifests[441], world.manifests[442]});
   CHECK(merged.conflict == "data");
+}
+
+// DepotSizeMerge, which Measure uses to hold one manifest at a time (#1419), gives MergeDepotManifests' totals and
+// conflicts: for the clashes the merge rules name, and for many random depots that share paths.
+bool SameAsMerge(const std::vector<DepotManifest>& manifests) {
+  auto copies = manifests;
+  UnifyFolderCase(&copies);
+  const auto expected = MergeDepotManifests(copies);
+  DepotSizeMerge merge;
+  for (auto manifest : manifests) merge.Add(std::move(manifest));
+  merge.Finish();
+  if (expected.conflict.empty() != merge.conflict().empty()) return false;
+  if (!expected.conflict.empty()) {
+    std::string lower = expected.conflict;
+    for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    return lower == merge.conflict();
+  }
+  return expected.install_bytes == merge.install_bytes() && expected.download_bytes == merge.download_bytes();
+}
+
+ManifestFile SizedFile(const std::string& path, std::uint64_t size, std::uint8_t content, std::uint32_t compressed) {
+  ManifestFile file;
+  file.path = path;
+  file.size = size;
+  file.sha_content[0] = content;
+  ManifestChunk chunk;
+  chunk.sha[0] = content;
+  chunk.original_size = static_cast<std::uint32_t>(size);
+  chunk.compressed_size = compressed;
+  file.chunks.push_back(chunk);
+  return file;
+}
+ManifestFile Folder(const std::string& path) {
+  ManifestFile folder;
+  folder.path = path;
+  folder.flags = kDepotFileFlagDirectory;
+  return folder;
+}
+ManifestFile Link(const std::string& path, const std::string& target) {
+  ManifestFile link;
+  link.path = path;
+  link.link_target = target;
+  return link;
+}
+DepotManifest Depot(std::uint32_t id, std::vector<ManifestFile> files) {
+  DepotManifest manifest;
+  manifest.depot_id = id;
+  manifest.files = std::move(files);
+  return manifest;
+}
+
+void SizeMergeMatchesTheMerge() {
+  // An identical copy stays with the first depot, even when its chunks were compressed to other sizes.
+  CHECK(SameAsMerge({Depot(1, {SizedFile("a.pak", 10, 1, 4)}), Depot(2, {SizedFile("A.PAK", 10, 1, 7)})}));
+  DepotSizeMerge copies;
+  copies.Add(Depot(1, {SizedFile("a.pak", 10, 1, 4)}));
+  copies.Add(Depot(2, {SizedFile("A.PAK", 10, 1, 7)}));
+  copies.Finish();
+  CHECK(copies.install_bytes() == 10 && copies.download_bytes() == 4);
+  // Other content replaces it; so does a copy with another chunk or another link target.
+  CHECK(SameAsMerge({Depot(1, {SizedFile("a.pak", 10, 1, 4)}), Depot(2, {SizedFile("a.pak", 12, 2, 9)})}));
+  auto rechunked = SizedFile("a.pak", 10, 1, 7);
+  rechunked.chunks[0].sha[1] = 9;
+  CHECK(SameAsMerge({Depot(1, {SizedFile("a.pak", 10, 1, 4)}), Depot(2, {rechunked})}));
+  DepotSizeMerge replaced;
+  replaced.Add(Depot(1, {SizedFile("a.pak", 10, 1, 4)}));
+  replaced.Add(Depot(2, {rechunked}));
+  replaced.Finish();
+  CHECK(replaced.download_bytes() == 7);
+  CHECK(SameAsMerge({Depot(1, {Link("l", "a")}), Depot(2, {Link("l", "b"), SizedFile("a", 3, 1, 2)})}));
+  // A file over an empty folder, in either order; with something inside, a conflict.
+  CHECK(SameAsMerge({Depot(1, {Folder("master.dat")}), Depot(2, {SizedFile("master.dat", 5, 1, 3)})}));
+  CHECK(SameAsMerge({Depot(1, {SizedFile("master.dat", 5, 1, 3)}), Depot(2, {Folder("Master.dat")})}));
+  CHECK(SameAsMerge({Depot(1, {Folder("data"), SizedFile("data/x", 1, 1, 1)}), Depot(2, {SizedFile("DATA", 5, 2, 3)})}));
+  CHECK(SameAsMerge({Depot(1, {SizedFile("data", 5, 2, 3)}), Depot(2, {SizedFile("Data/x/y", 1, 1, 1)}), Depot(3, {Folder("data")})}));
+  // A link over a folder (or a folder over a link) can't be merged.
+  CHECK(SameAsMerge({Depot(1, {Folder("data")}), Depot(2, {Link("data", "x")})}));
+  CHECK(SameAsMerge({Depot(1, {Link("data", "x")}), Depot(2, {Folder("data")})}));
+  DepotSizeMerge clash;
+  clash.Add(Depot(1, {Folder("Data")}));
+  clash.Add(Depot(2, {Link("data", "x")}));
+  clash.Finish();
+  CHECK(clash.conflict() == "data");
+  // Random depots over a few shared names, folders, links and contents.
+  std::uint32_t seed = 1419;
+  const auto next = [&seed](std::uint32_t range) {
+    seed = seed * 1664525u + 1013904223u;
+    return (seed >> 8) % range;
+  };
+  const char* names[] = {"a", "A", "a/b", "A/B", "a/b/c", "b", "b.txt", "B/c", "c", "c/d"};
+  int conflicts = 0;
+  for (int round = 0; round < 4000; ++round) {
+    std::vector<DepotManifest> manifests;
+    for (std::uint32_t depot = 0, depots = 1 + next(3); depot < depots; ++depot) {
+      std::vector<ManifestFile> files;
+      std::set<std::string> used;
+      for (std::uint32_t entry = 0, entries = next(5); entry < entries; ++entry) {
+        std::string path = names[next(10)];
+        std::string lower = path;
+        for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        if (!used.insert(lower).second) continue;  // one name a depot, as validation requires
+        const auto kind = next(6);
+        if (kind == 0) files.push_back(Folder(path));
+        else if (kind == 1) files.push_back(Link(path, next(2) ? "x" : "y"));
+        else files.push_back(SizedFile(path, 1 + next(3), static_cast<std::uint8_t>(next(2)), 1 + next(4)));
+      }
+      manifests.push_back(Depot(depot + 1, std::move(files)));
+    }
+    CHECK(SameAsMerge(manifests));
+    auto copies = manifests;
+    conflicts += !MergeDepotManifests(copies).conflict.empty();
+  }
+  CHECK(conflicts > 100);  // the random depots reach the conflict rules too
 }
 
 // Depots that spell a folder in different cases share one folder, spelled as first seen: Windows sees one
@@ -3029,6 +3154,7 @@ int main(int argc, char** argv) {
   FactsGoInBeforeTheRecord(base / "facts-before-record");
   InstallsMergedDepotsAndWritesRecord(base / "install");
   MeasureMatchesTheMergedInstall(base / "measure");
+  SizeMergeMatchesTheMerge();
   LocalRecordNamesItsGame(base / "install-local");
   FileReplacesEmptyFolderFromOtherDepot(base / "file-over-folder");
   OneSpellingPerFolder(base / "folder-case");

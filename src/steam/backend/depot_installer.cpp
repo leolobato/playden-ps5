@@ -639,6 +639,72 @@ DepotMerge MergeDepotManifests(const std::vector<DepotManifest>& manifests,
   return merged;
 }
 
+void DepotSizeMerge::Add(DepotManifest&& manifest) {
+  for (auto& file : manifest.files) {
+    if (!conflict_.empty()) break;
+    Entry entry;
+    entry.size = file.size;
+    entry.flags = file.flags;
+    entry.sha_content = file.sha_content;
+    entry.link = file.is_symlink();
+    entry.chunk_count = static_cast<std::uint32_t>(file.chunks.size());
+    // SHA-1 over what SameFile compares beyond the fields above: the chunk hashes in order, then the link target.
+    mbedtls_sha1_context context;
+    mbedtls_sha1_init(&context);
+    mbedtls_sha1_starts(&context);
+    for (const auto& chunk : file.chunks) {
+      mbedtls_sha1_update(&context, chunk.sha.data(), chunk.sha.size());
+      entry.compressed += chunk.compressed_size;
+    }
+    const std::uint8_t separator = 0xff;
+    mbedtls_sha1_update(&context, &separator, 1);
+    mbedtls_sha1_update(&context, reinterpret_cast<const std::uint8_t*>(file.link_target.data()), file.link_target.size());
+    mbedtls_sha1_finish(&context, entry.digest.data());
+    mbedtls_sha1_free(&context);
+    std::vector<ManifestChunk>().swap(file.chunks);
+    std::string().swap(file.link_target);
+    auto key = Lower(std::move(file.path));
+    const auto found = paths_.find(key);
+    if (found != paths_.end()) {
+      const auto& old = found->second;
+      if (old.size == entry.size && old.flags == entry.flags && old.link == entry.link && old.digest == entry.digest &&
+          old.sha_content == entry.sha_content && old.chunk_count == entry.chunk_count)
+        continue;  // an identical copy stays with the first depot
+      if (old.is_directory() != entry.is_directory()) {
+        // As MergeDepotManifests: a link can't take a folder's place; a file can, if nothing lands inside.
+        if (old.is_directory() ? entry.link : old.link) {
+          conflict_ = std::move(key);
+          break;
+        }
+        files_over_folders_.push_back(key);
+        if (entry.is_directory()) continue;
+      }
+      found->second = entry;
+    } else {
+      paths_.emplace(std::move(key), entry);
+    }
+  }
+  manifest = {};
+}
+
+void DepotSizeMerge::Finish() {
+  if (conflict_.empty()) {
+    for (const auto& key : files_over_folders_) {
+      const auto inside = paths_.lower_bound(key + "/");
+      if (inside != paths_.end() && inside->first.compare(0, key.size() + 1, key + "/") == 0) {
+        conflict_ = key;
+        break;
+      }
+    }
+  }
+  if (!conflict_.empty()) return;
+  for (const auto& [key, entry] : paths_) {
+    if (entry.is_directory() || entry.link) continue;
+    install_bytes_ += entry.size;
+    download_bytes_ += entry.compressed;
+  }
+}
+
 DepotInstaller::DepotInstaller(CmClient& cm, CdnClient& cdn) {
   hooks_.access = [&cm](const StoredSession& session, std::uint32_t app_id,
                         const std::vector<DepotRequest>& depots, const std::atomic<bool>& cancel) {
@@ -709,14 +775,14 @@ DepotInstaller::DepotInstaller(InstallerHooks hooks) : hooks_(std::move(hooks)) 
   if (!hooks_.free_bytes) hooks_.free_bytes = &DefaultFreeBytes;
 }
 
-std::optional<DepotMerge> DepotInstaller::MergedManifests(const StoredSession& session, std::uint32_t app_id,
-                                                         const std::vector<DepotInfo>& depots, const std::string& branch,
-                                                         const std::atomic<bool>& cancel,
-                                                         std::vector<DepotManifest>* manifests, InstallMeasure* measure) {
-  const auto fail = [measure](InstallError error, std::string detail) -> std::optional<DepotMerge> {
+bool DepotInstaller::FetchManifests(const StoredSession& session, std::uint32_t app_id,
+                                    const std::vector<DepotInfo>& depots, const std::string& branch,
+                                    const std::atomic<bool>& cancel, InstallMeasure* measure,
+                                    const std::function<void(DepotManifest&&)>& each) {
+  const auto fail = [measure](InstallError error, std::string detail) {
     measure->error = error;
     measure->detail = std::move(detail);
-    return std::nullopt;
+    return false;
   };
   if (app_id == 0 || depots.empty()) return fail(InstallError::kProtocol, "nothing to measure");
   std::vector<DepotRequest> requests;
@@ -733,13 +799,14 @@ std::optional<DepotMerge> DepotInstaller::MergedManifests(const StoredSession& s
   if (listed == CdnError::kCanceled) return fail(InstallError::kCanceled, "canceled");
   if (listed != CdnError::kNone || servers.empty()) return fail(InstallError::kNetwork, "no content servers");
   // As Run: another server after a failure or a manifest that doesn't parse, with a pause between.
-  manifests->assign(access.grants.size(), {});
-  for (std::size_t index = 0; index < access.grants.size(); ++index) {
+  for (const auto& grant : access.grants) {
+    DepotManifest manifest;
     InstallError fetched = InstallError::kNetwork;
     bool network_failed = false;
     const std::size_t attempts = std::min<std::size_t>(std::max<std::size_t>(servers.size() * 2, 4), 6);
     for (std::size_t attempt = 0; attempt < attempts; ++attempt) {
-      fetched = hooks_.manifest(servers[attempt % servers.size()], access.grants[index], cancel, &(*manifests)[index]);
+      manifest = {};  // a refused one (wrong ids, say) can be whole: it mustn't stay while the next is parsed
+      fetched = hooks_.manifest(servers[attempt % servers.size()], grant, cancel, &manifest);
       if (fetched != InstallError::kNetwork && fetched != InstallError::kCorrupt) break;
       network_failed = network_failed || fetched == InstallError::kNetwork;
       if (hooks_.pause && attempt + 1 < attempts) hooks_.pause(1000 << std::min<std::size_t>(attempt, 3), cancel);
@@ -748,23 +815,48 @@ std::optional<DepotMerge> DepotInstaller::MergedManifests(const StoredSession& s
     // As Run: broken only after a server failed to send it at all is a network problem, which a later try gets past.
     if (fetched == InstallError::kCorrupt && network_failed) fetched = InstallError::kNetwork;
     if (fetched != InstallError::kNone) return fail(fetched, "manifest unavailable");
+    each(std::move(manifest));
   }
+  return true;
+}
+
+std::optional<DepotMerge> DepotInstaller::MergedManifests(const StoredSession& session, std::uint32_t app_id,
+                                                         const std::vector<DepotInfo>& depots, const std::string& branch,
+                                                         const std::atomic<bool>& cancel,
+                                                         std::vector<DepotManifest>* manifests, InstallMeasure* measure) {
+  manifests->clear();
+  if (!FetchManifests(session, app_id, depots, branch, cancel, measure,
+                      [manifests](DepotManifest&& manifest) { manifests->push_back(std::move(manifest)); }))
+    return std::nullopt;
   UnifyFolderCase(manifests);
   auto merged = MergeDepotManifests(*manifests);
-  if (!merged.conflict.empty()) return fail(InstallError::kCorrupt, "conflicting depots");
+  if (!merged.conflict.empty()) {
+    measure->error = InstallError::kCorrupt;
+    measure->detail = "conflicting depots";
+    return std::nullopt;
+  }
   return merged;
 }
 
+// One manifest at a time, through DepotSizeMerge: a game with many large depots (ARK: Survival Evolved has 8)
+// would not fit in Playden's heap with all of them parsed at once (#1419).
 InstallMeasure DepotInstaller::Measure(const StoredSession& session, std::uint32_t app_id,
                                       const std::vector<DepotInfo>& depots, const std::string& branch,
                                       const std::atomic<bool>& cancel) {
   InstallMeasure measure;
-  std::vector<DepotManifest> manifests;
-  const auto merged = MergedManifests(session, app_id, depots, branch, cancel, &manifests, &measure);
-  if (!merged) return measure;
+  DepotSizeMerge merge;
+  if (!FetchManifests(session, app_id, depots, branch, cancel, &measure,
+                      [&merge](DepotManifest&& manifest) { merge.Add(std::move(manifest)); }))
+    return measure;
+  merge.Finish();
+  if (!merge.conflict().empty()) {
+    measure.error = InstallError::kCorrupt;
+    measure.detail = "conflicting depots";
+    return measure;
+  }
   measure.error = InstallError::kNone;
-  measure.install_bytes = merged->install_bytes;
-  measure.download_bytes = merged->download_bytes;
+  measure.install_bytes = merge.install_bytes();
+  measure.download_bytes = merge.download_bytes();
   return measure;
 }
 

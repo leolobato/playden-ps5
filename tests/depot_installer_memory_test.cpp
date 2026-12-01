@@ -111,7 +111,8 @@ std::vector<std::uint8_t> Encrypt(std::vector<std::uint8_t> plain) {
 constexpr std::size_t kPeakBudget = 56u << 20;
 constexpr std::size_t kLargestBudget = 6u << 20;
 
-void Measure(const char* name, const std::filesystem::path& root, std::size_t files, std::size_t chunks, bool resume) {
+void Measure(const char* name, const std::filesystem::path& root, std::size_t files, std::size_t chunks, bool resume,
+             bool budget = true) {
   const std::vector<std::uint8_t> plain{'x'};
   std::array<std::uint8_t, 20> sha{};
   mbedtls_sha1(plain.data(), plain.size(), sha.data());
@@ -217,8 +218,8 @@ void Measure(const char* name, const std::filesystem::path& root, std::size_t fi
     largest = std::max(largest, stats.largest);
   }
   CHECK(outcome.error == InstallError::kNone);
-  CHECK(peak <= kPeakBudget);
-  CHECK(largest <= kLargestBudget);
+  CHECK(!budget || peak <= kPeakBudget);
+  CHECK(!budget || largest <= kLargestBudget);
   // The install is complete: its record, and a tree that lists every file.
   CHECK(std::filesystem::exists(root / DepotInstaller::kInstallRecord));
   CHECK(!std::filesystem::exists(root / DepotInstaller::kJournalDir));
@@ -231,6 +232,167 @@ void Measure(const char* name, const std::filesystem::path& root, std::size_t fi
   if (resume) CHECK(fetched == 0);  // every chunk came from the journal
   std::filesystem::remove_all(root);
 }
+
+// ARK: Survival Evolved's size check (#1419): its details page measures 8 depots. ARK's real file and chunk counts are
+// unknown (we don't own it). The shape below assumes a base depot like SteamDB's 346111 (128 GiB on disk, many small
+// files, chunks of up to 1 MiB), two smaller shared depots and five map DLCs: 208,000 files and 460,000 chunks in all.
+// It is at least that large: before #1419's fix this shape needs about 100 MiB to measure, and on the console, with
+// about 35 MiB of the 128 MiB heap in use, ARK's check closed Playden. The first 50 paths of every depot are shared,
+// some with other content, as language and DLC depots do.
+struct DepotShape { std::uint32_t id; std::size_t files, chunks; const char* folder; };
+const DepotShape kArk[] = {
+    {346111, 120000, 200000, "ShooterGame/Content"},
+    {346114, 4000, 6000, "ShooterGame/Binaries"},
+    {346117, 4000, 4000, "Engine"},
+    {375354, 16000, 50000, "ShooterGame/Content/Mods/ScorchedEarth"},
+    {473854, 16000, 50000, "ShooterGame/Content/Mods/Ragnarok"},
+    {1318685, 16000, 50000, "ShooterGame/Content/Mods/Genesis"},
+    {1691801, 16000, 50000, "ShooterGame/Content/Mods/Gen2"},
+    {1887561, 16000, 50000, "ShooterGame/Content/Mods/LostIsland"},
+};
+
+void Varint(std::vector<std::uint8_t>& out, std::uint64_t value) {
+  while (value >= 0x80) {
+    out.push_back(static_cast<std::uint8_t>(value | 0x80));
+    value >>= 7;
+  }
+  out.push_back(static_cast<std::uint8_t>(value));
+}
+void Bytes(std::vector<std::uint8_t>& out, std::uint32_t field, const std::uint8_t* data, std::size_t size) {
+  Varint(out, field << 3 | 2);
+  Varint(out, size);
+  out.insert(out.end(), data, data + size);
+}
+void Number(std::vector<std::uint8_t>& out, std::uint32_t field, std::uint64_t value) {
+  Varint(out, field << 3);
+  Varint(out, value);
+}
+
+// The unzipped manifest Steam sends for `shape`, as ParseDepotManifest reads it.
+std::vector<std::uint8_t> ShapedManifest(const DepotShape& shape) {
+  std::vector<std::uint8_t> payload, mapping, chunk;
+  std::array<std::uint8_t, 20> sha{};
+  for (std::size_t index = 0; index < shape.files; ++index) {
+    char name[96];
+    std::snprintf(name, sizeof(name), "/Maps/Section%03zu/PrimalItemResource_Asset_%08zu.uasset", index / 300, index);
+    const auto path = index < 50 ? "ShooterGame/Content/Shared/Localization_" + std::to_string(index) + ".locres"
+                                 : std::string(shape.folder) + name;
+    const std::size_t count = shape.chunks / shape.files + (index < shape.chunks % shape.files ? 1 : 0);
+    mapping.clear();
+    Bytes(mapping, 1, reinterpret_cast<const std::uint8_t*>(path.data()), path.size());
+    Number(mapping, 2, static_cast<std::uint64_t>(count) << 20);
+    Number(mapping, 3, 0);
+    sha.fill(0);
+    sha[0] = static_cast<std::uint8_t>(index);
+    sha[1] = static_cast<std::uint8_t>(index >> 8);
+    sha[2] = static_cast<std::uint8_t>(index < 50 ? shape.id % 3 : index >> 16);
+    Bytes(mapping, 4, sha.data(), sha.size());  // the name's hash, which Playden doesn't keep
+    Bytes(mapping, 5, sha.data(), sha.size());
+    for (std::size_t piece = 0; piece < count; ++piece) {
+      chunk.clear();
+      sha[3] = static_cast<std::uint8_t>(piece);
+      Bytes(chunk, 1, sha.data(), sha.size());
+      Varint(chunk, 2 << 3 | 5);
+      for (int byte = 0; byte < 4; ++byte) chunk.push_back(0x5a);
+      Number(chunk, 3, static_cast<std::uint64_t>(piece) << 20);
+      Number(chunk, 4, 1u << 20);
+      Number(chunk, 5, 300000 + index % 1000);
+      Bytes(mapping, 6, chunk.data(), chunk.size());
+    }
+    Bytes(payload, 1, mapping.data(), mapping.size());
+  }
+  std::vector<std::uint8_t> metadata;
+  Number(metadata, 1, shape.id);
+  Number(metadata, 2, 77);
+  std::vector<std::uint8_t> raw;
+  Le32(raw, kManifestPayloadMagic);
+  Le32(raw, static_cast<std::uint32_t>(payload.size()));
+  raw.insert(raw.end(), payload.begin(), payload.end());
+  Le32(raw, kManifestMetadataMagic);
+  Le32(raw, static_cast<std::uint32_t>(metadata.size()));
+  raw.insert(raw.end(), metadata.begin(), metadata.end());
+  Le32(raw, kManifestEndMagic);
+  return raw;
+}
+
+std::atomic<std::size_t> g_fetch_largest{0};  // the largest block a manifest fetch (parse, sort, check) makes
+
+void MeasureArk() {
+  std::map<std::uint32_t, std::vector<std::uint8_t>> raws;
+  for (const auto& shape : kArk) raws[shape.id] = ShapedManifest(shape);
+  InstallerHooks hooks;
+  hooks.access = [](const StoredSession&, std::uint32_t, const std::vector<DepotRequest>& depots, const std::atomic<bool>&) {
+    DepotAccessResult result;
+    result.error = CmError::kNone;
+    for (const auto& depot : depots) result.grants.push_back({depot.depot_id, depot.manifest_gid, kKey, 77});
+    return result;
+  };
+  hooks.servers = [](std::uint32_t, const std::atomic<bool>&, std::vector<ContentServer>* out) {
+    *out = {{"a.example.invalid", "a.example.invalid", 1}};
+    return CdnError::kNone;
+  };
+  // As the CDN hook: the zip (here half the raw size) is freed once unzipped, the raw bytes once parsed.
+  // The first server sends the base depot's manifest whole but for the wrong manifest id: refused, as a corrupt one.
+  bool refused_once = false;
+  hooks.manifest = [&raws, &refused_once](const ContentServer&, const DepotGrant& grant, const std::atomic<bool>&,
+                                          DepotManifest* out) {
+    const auto found = raws.find(grant.depot_id);
+    if (found == raws.end()) return InstallError::kNetwork;
+    const bool refuse = grant.depot_id == 346111 && !refused_once;
+    refused_once = refused_once || refuse;
+    const auto largest = g_largest.exchange(0);
+    std::vector<std::uint8_t> zip(found->second.size() / 2);
+    std::vector<std::uint8_t> raw(found->second);
+    std::vector<std::uint8_t>().swap(zip);
+    const bool parsed = ParseDepotManifest(raw, out);
+    std::vector<std::uint8_t>().swap(raw);
+    std::string reason;
+    const bool valid = parsed && ValidateDepotManifest(*out, &reason);
+    g_fetch_largest = std::max(g_fetch_largest.load(), g_largest.load());
+    g_largest = largest;
+    return valid && !refuse ? InstallError::kNone : InstallError::kCorrupt;
+  };
+  std::vector<DepotInfo> depots;
+  for (const auto& shape : kArk) {
+    DepotInfo depot;
+    depot.id = shape.id;
+    depot.manifest_gid = 77;
+    depots.push_back(depot);
+  }
+  // The totals an install would show: every manifest parsed and merged as Run merges them, outside the count.
+  std::uint64_t install_bytes = 0, download_bytes = 0;
+  {
+    std::vector<DepotManifest> manifests;
+    for (const auto& shape : kArk) {
+      manifests.emplace_back();
+      CHECK(ParseDepotManifest(raws[shape.id], &manifests.back()));
+    }
+    UnifyFolderCase(&manifests);
+    const auto merged = MergeDepotManifests(manifests);
+    CHECK(merged.conflict.empty());
+    install_bytes = merged.install_bytes;
+    download_bytes = merged.download_bytes;
+  }
+  DepotInstaller installer(hooks);
+  std::atomic<bool> cancel{false};
+  g_live = 0; g_peak = 0; g_largest = 0; g_fetch_largest = 0;
+  g_counting = true;
+  const auto measure = installer.Measure({}, 346110, depots, "", cancel);
+  g_counting = false;
+  const std::size_t peak = g_peak.load(), largest = g_largest.load();
+  std::size_t files = 0, chunks = 0;
+  for (const auto& shape : kArk) files += shape.files, chunks += shape.chunks;
+  std::printf("ark-size depots=%zu files=%zu chunks=%zu error=%s\n"
+              "  measure      largest=%8.2f MiB peak=%8.2f MiB (a manifest fetch's largest=%.2f MiB)\n",
+              depots.size(), files, chunks, InstallErrorName(measure.error), largest / 1048576.0, peak / 1048576.0,
+              g_fetch_largest.load() / 1048576.0);
+  CHECK(measure.error == InstallError::kNone && refused_once);
+  CHECK(measure.install_bytes == install_bytes);
+  CHECK(measure.download_bytes == download_bytes);
+  CHECK(peak <= kPeakBudget);
+  // The base depot's file list is one block as the parser makes it; Measure itself adds no large block.
+  CHECK(largest <= kLargestBudget);
+}
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -240,6 +402,9 @@ int main(int argc, char** argv) {
   if (which == "all" || which == "dcs") Measure("dcs", base / "b", 36238, 278715, false);
   if (which == "solo") Measure("solo", base / "c", 59185, 97621, false);
   if (which == "all" || which == "solo-resume") Measure("solo-resume", base / "d", 59185, 97621, true);
+  if (which == "all" || which == "ark-size") MeasureArk();
+  // Where an install of ARK's size stands (one depot of all its files and chunks), not held to the budget: run by hand.
+  if (which == "ark-install") Measure("ark-install", base / "e", 208000, 460000, false, false);
   std::filesystem::remove_all(base);
   return 0;
 }

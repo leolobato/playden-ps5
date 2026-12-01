@@ -157,6 +157,38 @@ void UnifyFolderCase(std::vector<DepotManifest>* manifests);
 DepotMerge MergeDepotManifests(const std::vector<DepotManifest>& manifests,
                                const std::function<void(const char* result, const std::string& detail)>& log = {});
 
+// MergeDepotManifests' sizes and conflict, from manifests added one at a time in depot order, so a size check holds
+// one manifest at a time instead of all of them (#1419). Each manifest is consumed: per path it keeps only what the
+// merge rules and the totals need (kind, size, content hash, a SHA-1 of the chunk hashes and the link target, the
+// chunks' compressed bytes), never the chunks. Folder case doesn't change the totals, so UnifyFolderCase isn't needed.
+class DepotSizeMerge {
+ public:
+  // Takes `manifest`'s files (paths moved, chunks dropped). Nothing more is merged after a conflict.
+  void Add(DepotManifest&& manifest);
+  // Checks the folders files took the place of, once every depot is in. Call once, after the last Add.
+  void Finish();
+  const std::string& conflict() const { return conflict_; }  // lowercase path, as MergeDepotManifests' key
+  std::uint64_t install_bytes() const { return install_bytes_; }
+  std::uint64_t download_bytes() const { return download_bytes_; }
+
+ private:
+  struct Entry {
+    std::uint64_t size = 0;
+    std::uint64_t compressed = 0;  // its chunks' compressed bytes
+    std::array<std::uint8_t, 20> digest{};  // SHA-1 of the chunk hashes and the link target, in order
+    std::array<std::uint8_t, 20> sha_content{};
+    std::uint32_t flags = 0;
+    std::uint32_t chunk_count = 0;
+    bool link = false;
+    bool is_directory() const { return (flags & kDepotFileFlagDirectory) != 0; }
+  };
+  std::map<std::string, Entry> paths_;  // by lowercase path
+  std::vector<std::string> files_over_folders_;
+  std::string conflict_;
+  std::uint64_t install_bytes_ = 0;
+  std::uint64_t download_bytes_ = 0;
+};
+
 // Seams for tests; the defaults use CmClient, CdnClient and the real filesystem.
 struct InstallerHooks {
   struct ChunkFetcher {
@@ -276,7 +308,12 @@ class DepotInstaller {
   static constexpr int kReraceLimit = 2;
 
  private:
-  // Measure's work: the merged manifests of `depots`, or what stopped it in `measure`.
+  // Fetches the manifest of each depot of `depots` the account is granted, as Run would, and hands each to `each`
+  // before the next is fetched. False with what stopped it in `measure`.
+  bool FetchManifests(const StoredSession& session, std::uint32_t app_id, const std::vector<DepotInfo>& depots,
+                      const std::string& branch, const std::atomic<bool>& cancel, InstallMeasure* measure,
+                      const std::function<void(DepotManifest&&)>& each);
+  // MeasureUpdate's work: the merged manifests of `depots`, or what stopped it in `measure`.
   std::optional<DepotMerge> MergedManifests(const StoredSession& session, std::uint32_t app_id,
                                             const std::vector<DepotInfo>& depots, const std::string& branch,
                                             const std::atomic<bool>& cancel, std::vector<DepotManifest>* manifests,
