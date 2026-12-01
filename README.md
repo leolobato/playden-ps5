@@ -110,7 +110,7 @@ you sign in:
   other firmware versions, but they are untested. Please give your firmware in a test report.
 - **These payloads loaded after each boot:**
   - [kstuff](https://github.com/EchoStretch/kstuff-lite) — required. Without it, every game fails with error
-    CE-100008-9. Denuvo games also need the [Playden build of kstuff-ng](https://github.com/leolobato/kstuff-ng-playden) instead.
+    CE-100008-9. Denuvo games also need [kstuff-ng with Syscall User Dispatch](https://github.com/EchoStretch/kstuff-ng/pull/9) instead.
   - [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) **1.7-beta5fix1** — puts each game's tile on the
     Home screen. 1.7beta2 also works.
   - [elfldr](https://github.com/ps5-payload-dev/elfldr), the ELF loader on port 9021 — runs the root helper that

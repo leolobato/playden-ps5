@@ -110,7 +110,7 @@ You need:
 
   | Payload | Version | What it is for |
   | --- | --- | --- |
-  | [kstuff](https://github.com/EchoStretch/kstuff-lite) | kstuff-lite 1.11 | Required: without it every title fails with CE-100008-9. Denuvo games need the [Playden build of kstuff-ng](https://github.com/leolobato/kstuff-ng-playden) (1.01-playden.1). |
+  | [kstuff](https://github.com/EchoStretch/kstuff-lite) | kstuff-lite 1.11 | Required: without it every title fails with CE-100008-9. Denuvo games need [kstuff-ng with Syscall User Dispatch](https://github.com/EchoStretch/kstuff-ng/pull/9) (EchoStretch/kstuff-ng#9, not merged yet). |
   | [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) | v1.7-beta5fix1 (v1.7beta2 also works) | Registers folder titles under `/data/homebrew`. |
   | [elfldr](https://github.com/ps5-payload-dev/elfldr) | v0.26 | ELF loader on port 9021; runs the root helper. |
   | [zftpd](https://github.com/seregonwar/zftpd) | 1.6.0 | FTP on port 2120; the console tools use it. |
