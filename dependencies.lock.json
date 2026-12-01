@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.37, installed as playden-kit. Kit 0.36 with Wine and the any-title shell of prospero-win b100f9e (the fork rebased onto upstream 18115ce), libvulkan.prx built with RADV from PS5_Mesa 5364120, and vkd3d-proton 3.1 (4522cc1) in place of 3.0.1. Wine 1043 gives a console program that starts without a terminal a console (Streets of Rage 4, #1399; kernelbase.dll), the title shell tells Mesa the name of the game's program and RADV gives a game Mesa marks for it exactly the swapchain image count it asks for (Wolfenstein: Youngblood's \"getSwapchainImagesKHR failed\", #1403), FreeType moves from 2.13.3 to 2.15.0 (libfreetype.prx), and the rebase takes upstream's versions of Wine patches 0980 and 0983 (a refused reservation names its occupant) and of the title's input sink (wineserver.prx, ntdll.prx); upstream's keyboard_stick input and swap latch come with the title shell. Bottles need no Recreate.",
-    "manifest_sha256": "bd7bac9bcd94421d9f45f79b2aa2b82e3e4fbdddf40830447928e1110ce7d392",
-    "files_sha256": "d6a85df64741a6d1e9e95fcdf2368660e725d9af383ce6ce2b9942ffc5d3c49b",
+    "status": "Kit 0.38, installed as playden-kit. Kit 0.37 with Wine and the any-title shell of prospero-win 8bfd25f. Wine 1045 to 1050 let Denuvo games run with the Playden build of kstuff-ng (kekcall 8): UMIP instruction emulation, 64 KiB-aligned top-down images, the KUSER_SHARED_DATA version fields, in-process writes to the own process and raw Windows syscalls served through SIGSYS (ntdll.prx). Wine 1044 no longer announces the controller connected before Wine started (#1354; win32u.prx). Bottles need no Recreate.",
+    "manifest_sha256": "ee1ee6797dce71f2e243cf4752fad54d9e8cd3e299b5d9bfdfac9f577492ec16",
+    "files_sha256": "1f57912f17b27bbad71561e996711d371ca6bccbead4074708a1e8b51c5ba306",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -284,9 +284,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "b100f9e62ee12d73ac20c5a7e2c3863821d5dfc7",
-    "runtime_artifact_revision": "b100f9e-kit-0.37",
-    "runtime_inventory_source": "Kit 0.37: staged by kits/kit-0.37/stage.py in the kit archive: kit 0.36 with the modules that differ in a release cross build of b100f9e with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-037-1): ntdll.prx, wineserver.prx, libvulkan.prx, libfreetype.prx and kernelbase.dll for both architectures (also in the template's system32 and syswow64), and vkd3d-proton's d3d12.dll and d3d12core.dll for both architectures built from tag v3.1; PE modules compared with kit 0.36's own cross build of e67c78c (wine-ps5-036-1). The any-title shell is built from a clean clone of b100f9e; its Zink files and the built-in recipe are kit 0.36's byte for byte. Earlier kits: see this file's git history.",
+    "wrapper_revision": "8bfd25fe3126796a11f377dc5aea95e3bc73e77a",
+    "runtime_artifact_revision": "8bfd25f-kit-0.38",
+    "runtime_inventory_source": "Kit 0.38: staged by kits/kit-0.38/stage.py in the kit archive: kit 0.37 with the modules that differ in a release cross build of 8bfd25f with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-038-2): ntdll.prx and win32u.prx; PE modules compared with kit 0.37's own cross build of b100f9e (wine-ps5-037-1). The any-title shell is built from a clean clone of 8bfd25f; its Zink files and the built-in recipe are kit 0.37's byte for byte. Earlier kits: see this file's git history.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
