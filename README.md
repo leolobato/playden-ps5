@@ -110,7 +110,7 @@ you sign in:
   other firmware versions, but they are untested. Please give your firmware in a test report.
 - **These payloads loaded after each boot:**
   - [kstuff](https://github.com/EchoStretch/kstuff-lite) — required. Without it, every game fails with error
-    CE-100008-9.
+    CE-100008-9. Denuvo games also need the [Playden build of kstuff-ng](https://github.com/leolobato/kstuff-ng-playden) instead.
   - [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) **1.7-beta5fix1** — puts each game's tile on the
     Home screen. 1.7beta2 also works.
   - [elfldr](https://github.com/ps5-payload-dev/elfldr), the ELF loader on port 9021 — runs the root helper that
@@ -403,8 +403,8 @@ game. See [Importing games](docs/importing-games.md) for the files and what Play
 game also gets that Steam game's community recipes, and a recipe you share from it is filed under it. Without one, a
 shared recipe is filed under the game's name.
 
-Games that need their own launcher, or DRM beyond SteamStub (Denuvo, or the Ubisoft, EA or Rockstar launchers), won't
-run.
+Games that need their own launcher, or DRM beyond SteamStub (the Ubisoft, EA or Rockstar launchers), won't run. Some
+Denuvo games run: see [COMPATIBILITY.md](COMPATIBILITY.md#notes-for-all-games).
 
 ## Build from source
 
