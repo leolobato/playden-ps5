@@ -1,5 +1,13 @@
 #include "title_shims.h"
 
+#include <stddef.h>
+
+/* Playden's heap (ps5-opengl native-app/app_heap.c): 512 MiB of direct memory instead of the 128 MiB default, so the
+ * manifests of a game as large as ARK: Survival Evolved fit (#1419). app_heap.c falls back to 256 and then 128 MiB
+ * of flexible memory when that can't be mapped; native_startup.cpp logs what it got. Starting a game ends Playden,
+ * so the game never shares the console with this heap. */
+const size_t ps5_opengl_heap_size = 512u << 20;
+
 #define GL_GLEXT_PROTOTYPES 1
 #include <GL/glcorearb.h>
 

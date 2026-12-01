@@ -20,6 +20,9 @@
 #include <vector>
 
 extern "C" int sceUserServiceInitialize(const void*);
+extern "C" int sceKernelDlsym(int, const char*, void**);
+extern "C" const std::size_t ps5_opengl_heap_size;          // title_shims.c
+extern "C" std::size_t ps5_opengl_heap_live_bytes(void);   // ps5-opengl native-app/app_heap.c
 #if PLAYDEN_NATIVE_ACCESS_SOURCE
 extern "C" {
 #include "pw_lapy_elevation.h"
@@ -28,6 +31,35 @@ extern "C" {
 
 namespace playden::ps5 {
 namespace {
+// The heap app_heap.c mapped: the mapping that holds a fresh block, as libkernel describes it (start, end, offset,
+// protection, type, then flags: bit 0 flexible, bit 1 direct). It can't say more than that, so a flexible fallback
+// merged with a neighbouring mapping shows as their joint size. Called while start-up is still single-threaded, so
+// the owned heap's live bytes change only for this block.
+std::string HeapLine() {
+  struct VirtualQueryInfo {
+    std::uintptr_t start, end;
+    std::int64_t offset;
+    std::int32_t protection, memory_type;
+    std::uint8_t flags;
+    char name[32];
+  };
+  using QueryFn = int (*)(const void*, int, void*, std::size_t);
+  QueryFn query = nullptr;
+  if (sceKernelDlsym(0x2001, "sceKernelVirtualQuery", reinterpret_cast<void**>(&query)) != 0) query = nullptr;
+  std::string line = "heap requested_mib=" + std::to_string(ps5_opengl_heap_size >> 20) +
+                     " live_mib=" + std::to_string(ps5_opengl_heap_live_bytes() >> 20);
+  // A block from the owned heap counts in its live bytes; one from libc's (no owned heap) doesn't.
+  const auto before = ps5_opengl_heap_live_bytes();
+  std::vector<char> block(4096);
+  const bool owned = ps5_opengl_heap_live_bytes() > before;
+  line += " owned=" + std::to_string(owned ? 1 : 0);
+  VirtualQueryInfo info{};
+  if (!owned || !query || query(block.data(), 0, &info, sizeof(info)) != 0 || info.end <= info.start)
+    return line + " mapping=unknown";
+  return line + " mapping_mib=" + std::to_string((info.end - info.start) >> 20) +
+         " direct=" + std::to_string((info.flags >> 1) & 1) + " flexible=" + std::to_string(info.flags & 1);
+}
+
 struct StartupContext {
   std::string title_id;
   NativeAccessPosixBackend* filesystem = nullptr;
@@ -238,6 +270,7 @@ NativeAccessResult PrepareNativeStartup(const std::string& title_id) {
   app::AppendLogLine(logs, "native-startup.log",
       "bootstrap launcher_ready=" + std::to_string(result.launcher_ready) +
       " runtime_ready=" + std::to_string(result.runtime_ready) + " error=" + result.error);
+  app::AppendLogLine(logs, "native-startup.log", HeapLine());
   return result;
 }
 }
