@@ -615,7 +615,8 @@ struct ProfileTarget {
 // The full prospero profile: [application], [display], [input] and [debug].
 // The dll_overrides line of the profile: the settings' list, and for an XNA game drawn with OpenGL kXnaOpenGlOverrides
 // first, unless the list names d3d11 itself. AMD GPU Services = Runtime kit's adds kAmdAgsBuiltinOverride at the end,
-// unless the list names amd_ags_x64 itself.
+// unless the list names amd_ags_x64 itself. Steam features = Online with the Steam host adds kSteamOverlayOffOverrides
+// last, unless the list names an overlay library itself or has no room left for it.
 std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSettings& settings);
 bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& settings, const ProfileTarget& target,
                            ProsperoProfile* profile, std::string* reason);

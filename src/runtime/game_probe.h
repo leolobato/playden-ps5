@@ -192,5 +192,9 @@ inline constexpr const char* kXnaOpenGlOverrides = "d3d11=d";
 // The DLL override AMD GPU Services = Runtime kit's puts in the profile: the runtime's built-in amd_ags_x64.dll before
 // the game's own, which loads instead where the runtime has none.
 inline constexpr const char* kAmdAgsBuiltinOverride = "amd_ags_x64=b,n";
+// The DLL override Steam features = Online puts in the profile: Steam's overlay libraries stay out of the game. With the
+// overlay loaded, a game that reads its pad through Steam Input no longer sees the pad through XInput, and the Steam
+// host has no Steam Input controller to give it instead (Sonic Racing: CrossWorlds, compat #107).
+inline constexpr const char* kSteamOverlayOffOverrides = "gameoverlayrenderer64,gameoverlayrenderer=d";
 
 }  // namespace playden::runtime

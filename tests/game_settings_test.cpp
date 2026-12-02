@@ -511,6 +511,32 @@ int main(int argc, char** argv) {
     CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
     CHECK(profile.text.find("\n[helper]\nprogram = Z:\\data\\playden\\steam-client\\client\\steam.exe\n"
                             "ready = playden/steam-host.ready\nwait = 60\n") != std::string::npos);
+    // Steam's overlay stays out of an Online game: with it loaded, a game that reads its pad through Steam Input
+    // doesn't see the pad (compat #107). Only the profile has it; the row and a shared recipe keep the player's list.
+    CHECK(ProfileDllOverrides(hl2, settings) == settings.dll_overrides + ";gameoverlayrenderer64,gameoverlayrenderer=d");
+    CHECK(profile.text.find("\ndll_overrides = " + settings.dll_overrides +
+                            ";gameoverlayrenderer64,gameoverlayrenderer=d\n") != std::string::npos);
+    CHECK(settings.dll_overrides.find("gameoverlayrenderer") == std::string::npos);
+    CHECK(BuildCommunityRecipe(hl2, settings, playden::GameRef::Steam(220), "Online").recipe.dll_overrides
+              .find("gameoverlayrenderer") == std::string::npos);
+    // A list that names either overlay library keeps its own choice; one with no room left goes without.
+    for (const char* own : {"GameOverlayRenderer64.dll=n", "xinput1_3,gameoverlayrenderer=b"}) {
+      auto with_own = online;
+      with_own["dll_overrides"] = own;
+      CHECK(BuildEffectiveSettings(hl2, nullptr, with_own, helper_kit, &settings, &error));
+      CHECK(ProfileDllOverrides(hl2, settings) == own);
+    }
+    // 212 bytes + ";" + the 43-byte entry is exactly the profile's 256.
+    {
+      auto full = online;
+      full["dll_overrides"] = std::string(256 - 46, 'x') + "=n";
+      CHECK(BuildEffectiveSettings(hl2, nullptr, full, helper_kit, &settings, &error));
+      CHECK(ProfileDllOverrides(hl2, settings) == full["dll_overrides"] + ";gameoverlayrenderer64,gameoverlayrenderer=d");
+      full["dll_overrides"] = std::string(257 - 46, 'x') + "=n";
+      CHECK(BuildEffectiveSettings(hl2, nullptr, full, helper_kit, &settings, &error));
+      CHECK(ProfileDllOverrides(hl2, settings) == full["dll_overrides"]);
+      CHECK(BuildEffectiveSettings(hl2, nullptr, online, helper_kit, &settings, &error));
+    }
     // Without the Steam host, Online falls back to the game's default and says why; a title still on an older runtime
     // keeps Online for its update.
     CHECK(BuildEffectiveSettings(hl2, nullptr, online, KitCapabilities{}, &settings, &error) && !settings.helper_process);
@@ -518,6 +544,7 @@ int main(int argc, char** argv) {
           settings.values.at("steam_features").reason == "Needs a runtime kit that runs Steam beside the game.");
     CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
     CHECK(profile.text.find("[helper]") == std::string::npos);
+    CHECK(profile.text.find("gameoverlayrenderer") == std::string::npos);
     CHECK(BuildEffectiveSettings(hl2, nullptr, online, stale, &settings, &error));
     CHECK(settings.values.at("steam_features").value != "online" && settings.values.at("steam_features").waits_for_update &&
           settings.values.at("steam_features").after_update == "online");
@@ -525,6 +552,7 @@ int main(int argc, char** argv) {
                                  &settings, &error));
     CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
     CHECK(profile.text.find("[helper]") == std::string::npos);
+    CHECK(profile.text.find("gameoverlayrenderer") == std::string::npos);
     std::string why;
     const std::string base = profile.text;
     ProsperoProfileFeatures helper_features;

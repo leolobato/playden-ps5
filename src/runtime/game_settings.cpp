@@ -1895,6 +1895,16 @@ std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSetting
     auto with = list.empty() ? std::string(kAmdAgsBuiltinOverride) : list + ";" + kAmdAgsBuiltinOverride;
     if (with.size() <= kProsperoMaxDllOverrideBytes) list = std::move(with);
   }
+  // Steam features = Online with the Steam host: Steam's overlay stays out of the game (kSteamOverlayOffOverrides). It
+  // goes last, so it never takes the room the AMD entry was promised; a list too long for it, or one that names either
+  // overlay library, keeps its own choice. Like the entries above it is the profile's only.
+  const auto steam = settings.values.find("steam_features");
+  if (settings.helper_process && steam != settings.values.end() && steam->second.available &&
+      steam->second.value == "online" && !DllOverridesName(list, "gameoverlayrenderer64") &&
+      !DllOverridesName(list, "gameoverlayrenderer")) {
+    auto with = list.empty() ? std::string(kSteamOverlayOffOverrides) : list + ";" + kSteamOverlayOffOverrides;
+    if (with.size() <= kProsperoMaxDllOverrideBytes) list = std::move(with);
+  }
   return list;
 }
 
