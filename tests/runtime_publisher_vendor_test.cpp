@@ -134,6 +134,25 @@ int main() {
   result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
   CHECK(result.ok && result.downloaded && Read(fs::path(directory) / "aux.dll") == aux);
 
+  // The same bytes twice: each file is placed once, and the walk stops once both are (the damaged block after them is
+  // never read).
+  fs::remove(fs::path(directory) / "real.dll");
+  fs::remove(fs::path(directory) / "aux.dll");
+  server.file = Installer({real, real, aux});
+  server.file.replace(server.file.size() - 4, 4, "\xff\xff\xff\x7f");  // a block length past the data, where its CRC was
+  server.file += "CRC!";
+  {
+    auto all = server.file.substr(512 + 24, 4);
+    std::uint32_t value = 0;
+    for (int i = 3; i >= 0; --i) value = value << 8 | static_cast<unsigned char>(all[i]);
+    std::string bytes;
+    PutU32(&bytes, value + 4);
+    server.file.replace(512 + 24, 4, bytes);
+  }
+  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  CHECK(result.ok && (result.taken == std::vector<std::string>{"real.dll", "aux.dll"}));
+  server.file = Installer({"script", real, "other", aux});
+
   // An installer that no longer holds a file: refused, and the file stays missing.
   fs::remove(fs::path(directory) / "real.dll");
   server.file = Installer({"script", aux});

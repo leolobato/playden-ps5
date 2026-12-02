@@ -91,7 +91,8 @@ Inflated Inflate(int fd, std::uint64_t offset, std::uint64_t size, tinfl_decompr
 
 NsisScanResult ScanNsisBlocks(const std::string& path, const NsisBlockCallback& block, std::size_t max_block_bytes,
                               const std::function<void(std::uint64_t, std::uint64_t)>& progress,
-                              const std::function<bool()>& canceled) {
+                              const std::function<bool()>& canceled, std::size_t max_blocks,
+                              std::uint64_t max_inflated_bytes) {
   NsisScanResult result;
   const auto fail = [&](std::string reason) {
     result.reason = std::move(reason);
@@ -134,6 +135,7 @@ NsisScanResult ScanNsisBlocks(const std::string& path, const NsisBlockCallback& 
   if (!state || !out) return fail("out of memory");
 
   std::uint64_t at = header + kFirstHeaderBytes;
+  std::uint64_t inflated_total = 0;
   while (at < end) {
     if (canceled && canceled()) {
       result.canceled = true;
@@ -148,7 +150,7 @@ NsisScanResult ScanNsisBlocks(const std::string& path, const NsisBlockCallback& 
     const std::uint64_t size = length & 0x7fffffffu;
     const auto data = at + 4;
     if (size > end - data) return fail("a block runs past the data");
-    ++result.blocks;
+    if (++result.blocks > max_blocks) return fail("the installer has too many blocks");
     at = data + size;
 
     std::size_t produced = 0;
@@ -158,10 +160,14 @@ NsisScanResult ScanNsisBlocks(const std::string& path, const NsisBlockCallback& 
         continue;
       }
       produced = static_cast<std::size_t>(size);
+      inflated_total += produced;
+      if (inflated_total > max_inflated_bytes) return fail("the installer inflates to too much");
       if (!ReadAt(fd.get(), data, out.get(), produced)) return fail("cannot read the installer");
     } else {
       const auto inflated =
           Inflate(fd.get(), data, size, state.get(), input.get(), out.get(), max_block_bytes, &produced, canceled);
+      inflated_total += produced;
+      if (inflated_total > max_inflated_bytes) return fail("the installer inflates to too much");
       if (inflated == Inflated::kCanceled) {
         result.canceled = true;
         return fail("canceled");

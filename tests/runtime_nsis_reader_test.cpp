@@ -196,6 +196,24 @@ int main(int argc, char** argv) {
     Write(file, bytes);
     CHECK(!Scan(file).result.ok);
   }
+  // The whole walk is limited: more blocks than allowed, or more inflated in all (what a skipped block inflated before
+  // it was skipped counts too). Within the limits, the same installer is walked.
+  {
+    const auto limited = [&](std::size_t max_blocks, std::uint64_t max_inflated) {
+      return ScanNsisBlocks(file.string(), [](const std::string&, std::string_view) { return true; }, 1024 * 1024, {},
+                            {}, max_blocks, max_inflated);
+    };
+    Write(file, Installer({{alpha}, {beta, false}, {gamma}}));
+    CHECK(limited(3, 1 << 20).ok);
+    CHECK(limited(2, 1 << 20).reason == "the installer has too many blocks");
+    const std::uint64_t all = alpha.size() + beta.size() + gamma.size();
+    CHECK(limited(3, all).ok);
+    CHECK(limited(3, all - 1).reason == "the installer inflates to too much");
+    Write(file, Installer({{big}, {alpha}}));  // big is skipped at the 1 MiB cap, after inflating 1 MiB of it
+    CHECK(limited(2, 1024 * 1024 + alpha.size()).ok);
+    CHECK(limited(2, 1024 * 1024 + alpha.size() - 1).reason == "the installer inflates to too much");
+  }
+
   // A link is not followed.
   Write(file, Installer({{alpha}}));
   fs::create_symlink(file, root / "link.exe");

@@ -9,6 +9,7 @@
 #include <cerrno>
 #include <fcntl.h>
 #include <map>
+#include <set>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -136,18 +137,22 @@ PublisherVendorResult EnsurePublisherVendor(const PublisherVendorSpec& spec, con
   std::map<std::string, std::string> wanted;  // hash -> name
   for (const auto& [name, hashes] : spec.files)
     for (const auto& hash : hashes) wanted.emplace(hash, name);
+  // Each file is placed once (an installer may hold the same bytes twice), and the walk stops once all are.
+  std::set<std::string> missing;
+  for (const auto& [name, hashes] : spec.files) missing.insert(name);
   bool placed_all = true;
   const auto scan = ScanNsisBlocks(
       installer,
       [&](const std::string& hash, std::string_view bytes) {
         const auto name = wanted.find(hash);
-        if (name == wanted.end()) return true;
+        if (name == wanted.end() || !missing.count(name->second)) return true;
         if (!Place(directory, name->second, bytes)) {
           placed_all = false;
           return false;
         }
         result.taken.push_back(name->second);
-        return true;
+        missing.erase(name->second);
+        return !missing.empty();
       },
       kNsisDefaultMaxBlockBytes,
       [&](std::uint64_t done, std::uint64_t total) {
@@ -162,6 +167,7 @@ PublisherVendorResult EnsurePublisherVendor(const PublisherVendorSpec& spec, con
     const auto hash = HashArtifactFile(Join(directory, name));
     if (!hash || !Allowed(spec, name, *hash)) return fail("the download no longer holds " + name);
   }
+  if (progress) progress(*size * 2, *size * 2);  // the walk may have stopped early
   result.ok = true;
   return result;
 }
