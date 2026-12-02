@@ -575,6 +575,29 @@ void TestMissingBaseDepots() {
   CHECK(Select(with_dlc, {440, 459}, partial_with_dlc, "english", &selected, &reason));
   CHECK((Ids(selected) == U32s{232251, 460}));
   CHECK((MissingBaseDepots(with_dlc, partial_with_dlc, selected) == U32s{441, 450}));
+
+  // Dragon Ball Xenoverse 2: a license granting the 40 GB base content depot 454651 holds the game
+  // even when an unowned 95 GB alternate base depot 454654 is more than twice its size.
+  AppInfo xenoverse;
+  xenoverse.app_id = 454650;
+  DepotInfo xv_owned = content;
+  xv_owned.id = 454651;
+  xv_owned.size = 39'955'052'870ull;
+  DepotInfo xv_unowned = content;
+  xv_unowned.id = 454654;
+  xv_unowned.size = 94'854'910'710ull;
+  xenoverse.depots = {xv_owned, xv_unowned};
+  const std::set<std::uint32_t> xv_license{454651};
+  CHECK(Select(xenoverse, {454650}, xv_license, "english", &selected, &reason));
+  CHECK((Ids(selected) == U32s{454651}));
+  CHECK(MissingBaseDepots(xenoverse, xv_license, selected).empty());
+
+  // Counter-case: binaries plus a smaller extra base depot (100 MB vs 584 MB binaries) without
+  // the 31 GB main content depot must still report the missing content depot.
+  const std::set<std::uint32_t> binaries_and_extra{232251, 450};
+  CHECK(Select(app, {440}, binaries_and_extra, "english", &selected, &reason));
+  CHECK((Ids(selected) == U32s{232251, 450}));
+  CHECK((MissingBaseDepots(app, binaries_and_extra, selected) == U32s{441}));
 }
 
 std::string g_fixtures;
