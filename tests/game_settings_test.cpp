@@ -238,6 +238,24 @@ int main(int argc, char** argv) {
     CHECK(values.launch && values.launch->id == kProgramEntryId);
   }
 
+  // PlayerProgramKeepsPublisherArguments: the publisher's program saved as the player's own (before the pack named
+  // it) still starts with the arguments the pack gives it; another program, or the player's own arguments, don't.
+  {
+    GameRecipe chosen = hl2;
+    chosen.launch_entries = {{kPublisherEntryId, "farcry3_d3d11.exe", "bin/farcry3_d3d11.exe", "", "-upc_session_id playden"},
+                             {"launch-1", "Launcher", "FC3Updater.exe", "", ""}};
+    EffectiveSettings values;
+    SettingsError problem;
+    CHECK(BuildEffectiveSettings(chosen, nullptr, {{"program", "bin\\FarCry3_d3d11.exe"}}, KitCapabilities{}, &values,
+                                 &problem));
+    CHECK(values.launch && values.launch->id == kProgramEntryId && values.launch->arguments == "-upc_session_id playden");
+    CHECK(BuildEffectiveSettings(chosen, nullptr, {{"program", "bin/farcry3.exe"}}, KitCapabilities{}, &values, &problem));
+    CHECK(values.launch && values.launch->arguments.empty());
+    CHECK(BuildEffectiveSettings(chosen, nullptr, {{"program", "bin/farcry3_d3d11.exe"}, {"program_arguments", "-mine"}},
+                                 KitCapabilities{}, &values, &problem));
+    CHECK(values.launch && values.launch->arguments == "-mine");
+  }
+
   // RecipeArgumentsPreserved: with no overrides the HL2 recipe gives the owner-verified profile.
   const ProfileTarget target{"playden-steam-220", "/data/homebrew/FAKE77031/games/220"};
   EffectiveSettings settings;

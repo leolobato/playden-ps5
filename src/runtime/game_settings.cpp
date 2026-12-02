@@ -1642,6 +1642,14 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
       entry.label = slash == std::string::npos ? entry.executable : entry.executable.substr(slash + 1);
       launch = std::move(entry);
     }
+    // The publisher's own program picked by hand (or saved before the pack named it) still gets the arguments the
+    // publisher pack starts it with (Ubisoft Connect's -upc_session_id): without them its SDK starts its launcher.
+    if (launch->arguments.empty())
+      for (const auto& entry : recipe.launch_entries)
+        if (entry.id == kPublisherEntryId && same(entry)) {
+          launch->arguments = entry.arguments;
+          break;
+        }
     launch_row.value = kProgramEntryId;
     launch_row.source = program.source;
     if (listed) architecture_row.value = recipe.architecture, architecture_row.source = ValueSource::kRecipe;
