@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A publisher's own files taken from its NSIS installer (runtime/publisher_vendor.h), with a made-up installer served
-// by a fake ranged fetch.
+// by a fake ranged fetch. Also built as runtime_publisher_vendor_native_policy (PLAYDEN_PLATFORM_PS5=1): the console's
+// ManagedDirectory backend, which opens every folder by absolute path.
 #include "runtime/artifact_hash.h"
 #include "runtime/publisher_vendor.h"
 
@@ -92,7 +93,8 @@ int main() {
   char name[] = "/tmp/playden-vendor-XXXXXX";
   CHECK(::mkdtemp(name));
   const fs::path root = fs::canonical(name);
-  const auto directory = (root / "vendor/ubisoft").string();
+  const auto open_root = (root / "work").string();
+  const auto directory = (root / "work/vendor/ubisoft").string();
 
   const std::string real = "real DLL " + std::string(4000, 'r');
   const std::string aux = "aux DLL";
@@ -110,11 +112,11 @@ int main() {
 
   // Not ready, and without a fetch nothing is downloaded.
   CHECK(!PublisherVendorReady(spec, directory));
-  auto result = EnsurePublisherVendor(spec, directory, {}, progress, {});
+  auto result = EnsurePublisherVendor(spec, open_root, directory, {}, progress, {});
   CHECK(!result.ok && result.reason == "this Playden can't download it" && !fs::exists(directory));
 
   // The download: both files taken, the installer removed, the folder open.
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(result.ok && result.downloaded);
   CHECK((result.taken == std::vector<std::string>{"real.dll", "aux.dll"}));
   CHECK(Read(fs::path(directory) / "real.dll") == real && Read(fs::path(directory) / "aux.dll") == aux);
@@ -125,13 +127,13 @@ int main() {
 
   // Ready: nothing fetched again.
   server.sizes = server.ranges = 0;
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(result.ok && !result.downloaded && server.sizes == 0 && server.ranges == 0);
 
   // A file changed by hand is taken again.
   std::ofstream(fs::path(directory) / "aux.dll", std::ios::binary) << "edited";
   CHECK(!PublisherVendorReady(spec, directory));
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(result.ok && result.downloaded && Read(fs::path(directory) / "aux.dll") == aux);
 
   // The same bytes twice: each file is placed once, and the walk stops once both are (the damaged block after them is
@@ -149,43 +151,43 @@ int main() {
     PutU32(&bytes, value + 4);
     server.file.replace(512 + 24, 4, bytes);
   }
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(result.ok && (result.taken == std::vector<std::string>{"real.dll", "aux.dll"}));
   server.file = Installer({"script", real, "other", aux});
 
   // An installer that no longer holds a file: refused, and the file stays missing.
   fs::remove(fs::path(directory) / "real.dll");
   server.file = Installer({"script", aux});
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(!result.ok && result.reason == "the download no longer holds real.dll");
   CHECK(!fs::exists(fs::path(directory) / "real.dll") && !fs::exists(fs::path(directory) / ".installer"));
 
   // Too big, a failed range, not an installer, canceled.
   server.file = Installer({real, aux});
   spec.max_bytes = server.file.size() - 1;
-  CHECK(EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {}).reason == "the download is not the expected size");
+  CHECK(EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {}).reason == "the download is not the expected size");
   spec.max_bytes = 1 << 20;
   // A range that fails is asked for again; one that keeps failing ends the download.
   server.fail_ranges = 4;
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(!result.ok && result.reason == "the download failed (status 503)" && server.fail_ranges == 0);
   server.fail_ranges = 3;
   fs::remove(fs::path(directory) / "real.dll");
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(result.ok && result.downloaded && Read(fs::path(directory) / "real.dll") == real);
   fs::remove(fs::path(directory) / "real.dll");
   server.file = std::string(4096, 'x');
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(!result.ok && result.reason.find("can't be read") != std::string::npos);
   server.file = Installer({real, aux});
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, [] { return true; });
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, [] { return true; });
   CHECK(!result.ok && result.reason == "canceled" && !fs::exists(fs::path(directory) / ".installer"));
 
   // A link in the folder's place is not written through.
   fs::remove_all(directory);
   fs::create_directories(root / "elsewhere");
   fs::create_directory_symlink(root / "elsewhere", directory);
-  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  result = EnsurePublisherVendor(spec, open_root, directory, server.Fetch(), progress, {});
   CHECK(!result.ok && result.reason == "its folder can't be made" && fs::is_empty(root / "elsewhere"));
 
   fs::remove_all(root);

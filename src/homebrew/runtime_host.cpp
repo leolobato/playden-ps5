@@ -7895,7 +7895,7 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
       };
     }
     const auto made = rt::EnsurePublisherVendor(
-        *vendor, vendor_dir, fetch, [this](std::uint64_t done, std::uint64_t total) { ReportWork(done, total); },
+        *vendor, HostPath(config_.publisher_work_root).string(), vendor_dir, fetch, [this](std::uint64_t done, std::uint64_t total) { ReportWork(done, total); },
         [this] { return Stopping(); });
     if (!ready) {
       ClearWork();

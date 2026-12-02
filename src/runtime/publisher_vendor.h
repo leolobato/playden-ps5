@@ -34,13 +34,16 @@ struct PublisherVendorResult {
 // Every file of spec.files is in directory with bytes the manifest allows for it.
 bool PublisherVendorReady(const PublisherVendorSpec& spec, const std::string& directory);
 
-// Makes sure directory (an absolute path; the folders missing on the way made 0777, none of them a link) holds every file of spec.files: when one is
+// Makes sure directory holds every file of spec.files. directory is an absolute path under open_root (Playden's own
+// folder, the publisher work root), and every write goes through platform::ManagedDirectory (kOpenTree): open_root
+// and the folders below it are the app's, none of them a link, and the ones made are 0777 (#868). When a file is
 // missing or not allowed, downloads spec.url (at most spec.max_bytes) into directory/.installer, reads its blocks
 // (runtime/nsis_reader.h) and writes each allowed one under its name (through a temporary and a rename), then removes
 // the installer. A range that fails is asked for again a few times; a download is never resumed from an earlier
 // attempt. Without fetch.size or fetch.range nothing is
 // downloaded. progress: bytes of the download, then of the read.
-PublisherVendorResult EnsurePublisherVendor(const PublisherVendorSpec& spec, const std::string& directory,
+PublisherVendorResult EnsurePublisherVendor(const PublisherVendorSpec& spec, const std::string& open_root,
+                                            const std::string& directory,
                                             const PublisherVendorFetch& fetch,
                                             const std::function<void(std::uint64_t done, std::uint64_t total)>& progress,
                                             const std::function<bool()>& canceled);

@@ -182,7 +182,7 @@ target_include_directories(playden_runtime_publisher PUBLIC "${CMAKE_SOURCE_DIR}
 target_compile_features(playden_runtime_publisher PUBLIC cxx_std_17)
 # nsis_reader: a publisher's own NSIS installer, read block by block with miniz (Ubisoft Connect's SDK DLLs).
 target_link_libraries(playden_runtime_publisher PUBLIC playden_zstd playden_runtime_artifact_hash playden_steam_protocol
-    playden_storage playden_miniz)
+    playden_storage playden_miniz playden_managed_directory)
 # Puts a downloaded publisher pack archive in place (runtime/publisher_pack_install), through platform::ManagedDirectory.
 add_library(playden_runtime_publisher_install STATIC "${CMAKE_SOURCE_DIR}/src/runtime/publisher_pack_install.cpp")
 target_link_libraries(playden_runtime_publisher_install PUBLIC playden_runtime_publisher playden_managed_directory)
@@ -815,6 +815,11 @@ if(BUILD_TESTING)
     add_executable(runtime_publisher_vendor_test tests/runtime_publisher_vendor_test.cpp)
     target_link_libraries(runtime_publisher_vendor_test PRIVATE playden_runtime_publisher)
     add_test(NAME runtime_publisher_vendor COMMAND runtime_publisher_vendor_test)
+    add_executable(runtime_publisher_vendor_native_policy_test tests/runtime_publisher_vendor_test.cpp
+        "${CMAKE_SOURCE_DIR}/src/runtime/publisher_vendor.cpp" "${CMAKE_SOURCE_DIR}/src/platform/managed_directory.cpp")
+    target_compile_definitions(runtime_publisher_vendor_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1)
+    target_link_libraries(runtime_publisher_vendor_native_policy_test PRIVATE playden_runtime_publisher)
+    add_test(NAME runtime_publisher_vendor_native_policy COMMAND runtime_publisher_vendor_native_policy_test)
     add_executable(runtime_publisher_runtime_test tests/runtime_publisher_runtime_test.cpp)
     target_link_libraries(runtime_publisher_runtime_test PRIVATE playden_publisher_runtime)
     add_test(NAME runtime_publisher_runtime COMMAND runtime_publisher_runtime_test
