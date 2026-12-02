@@ -368,7 +368,7 @@ int main() {
     CHECK(cancelled.Snapshot().pack.error == "The Rockstar Games pack download was cancelled.");
     cancelled.Shutdown();
   }
-  // Two publishers' packs: each missing one in turn, one in place left alone, and a failure stops the ones after it.
+  // Two publishers' packs: each missing one in turn, one in place left alone, and a failure doesn't stop the others.
   {
     Fixture fixture;
     fixture.root = zip_fixture::TempFolder("pack-two");
@@ -384,20 +384,23 @@ int main() {
     rockstar.Configure(config);
     ubisoft.Configure(config);
 
-    // Rockstar's fails: Ubisoft's waits for the next check.
+    // Rockstar's fails: Ubisoft's is installed all the same, and counted, while the snapshot shows the failure.
     rockstar.install_ok = false;
     UpdateService first(config);
     first.CheckPack(); Wait(first);
     CHECK(first.Snapshot().pack.phase == PackInstallPhase::kFailed && first.Snapshot().pack.name == "Rockstar Games pack");
-    CHECK(rockstar.installed.size() == 1 && ubisoft.installed.empty());
+    CHECK(rockstar.installed.size() == 1 && ubisoft.installed.size() == 1 && first.Snapshot().packs_installed == 1);
     first.Shutdown();
 
     // Both missing: both installed, the last one named.
     rockstar.install_ok = true;
     rockstar.installed.clear();
+    ubisoft.installed.clear();
+    ubisoft.ready = false;
     UpdateService both(config);
     both.CheckPack(); Wait(both);
     CHECK(both.Snapshot().pack.phase == PackInstallPhase::kInstalled && both.Snapshot().pack.name == "Ubisoft Connect pack");
+    CHECK(both.Snapshot().packs_installed == 2);
     CHECK(rockstar.installed == std::vector<std::string>{rockstar.bytes} && ubisoft.installed == std::vector<std::string>{ubisoft.bytes});
     both.Shutdown();
 

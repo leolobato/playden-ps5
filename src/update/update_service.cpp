@@ -1035,15 +1035,20 @@ void UpdateService::DoPack() {
   const auto phase = Snapshot().phase;
   // A staged update may pin other packs: the new Playden checks its own when it starts.
   if (phase == UpdatePhase::kStaged || phase == UpdatePhase::kDownloading || phase == UpdatePhase::kUnpacking) return;
-  // Each publisher's archive in turn; one that fails stops the rest until the next check (they share the version's
-  // folder, and the next check finds the ones still missing).
-  bool installed_any = false;
+  // Each publisher's archive in turn: one that fails doesn't keep the others from installing (a cancel stops them
+  // all), and the failure is what the snapshot shows at the end. Every install counts in packs_installed, so a
+  // success is seen even when a later failure replaced it in the snapshot.
+  bool tried = false;
+  std::optional<PackInstallSnapshot> failed;
   for (const auto& pack : config_.packs) {
     if (pack.url.empty() || !pack.ready || !pack.install || pack.ready()) continue;
-    if (!InstallPack(pack)) return;
-    installed_any = true;
+    tried = true;
+    if (InstallPack(pack)) continue;
+    failed = Snapshot().pack;
+    if (shared_->cancel) break;
   }
-  if (installed_any) return;
+  if (failed) Set([&](UpdateSnapshot& s) { s.pack = *failed; });
+  if (tried) return;
   Set([](UpdateSnapshot& s) { s.pack = {}; s.pack.phase = PackInstallPhase::kNotNeeded; });
 }
 
@@ -1089,6 +1094,7 @@ bool UpdateService::InstallPack(const UpdateConfig::PublisherPack& pack) {
   Set([](UpdateSnapshot& s) {
     s.pack.phase = PackInstallPhase::kInstalled;
     s.pack.done = s.pack.total;
+    ++s.packs_installed;
   });
   return true;
 }

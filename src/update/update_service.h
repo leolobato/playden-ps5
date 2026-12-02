@@ -171,6 +171,8 @@ struct UpdateSnapshot {
   bool finished_failed = false;
   KitInstallSnapshot kit;
   PackInstallSnapshot pack;
+  // Publisher packs installed since Playden started: the runtime looks for them again whenever this grows.
+  std::uint64_t packs_installed = 0;
 };
 
 class UpdateService {

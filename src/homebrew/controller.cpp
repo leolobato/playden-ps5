@@ -3922,10 +3922,12 @@ void Controller::TickSelfUpdate() {
     kit_reload_asked_ = true;
     runtime_->ReloadKit();
   }
-  // A pack put in place: the runtime looks for it again (as after an upload while Playden runs).
-  const bool pack_installed = snapshot.pack.phase == update::PackInstallPhase::kInstalled;
-  if (pack_installed && !pack_refresh_asked_ && runtime_) runtime_->RefreshPublishers();
-  pack_refresh_asked_ = pack_installed;
+  // A pack put in place: the runtime looks for it again (as after an upload while Playden runs), also when another
+  // publisher's pack failed after it.
+  if (snapshot.packs_installed != packs_refreshed_ && runtime_) {
+    runtime_->RefreshPublishers();
+    packs_refreshed_ = snapshot.packs_installed;
+  }
   const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
       std::chrono::steady_clock::now().time_since_epoch()).count();
   const bool kit_downloading = snapshot.kit.phase == update::KitInstallPhase::kDownloading;
