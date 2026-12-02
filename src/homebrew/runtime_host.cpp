@@ -57,6 +57,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -342,6 +343,35 @@ std::optional<std::int64_t> SessionReportEnd(const std::filesystem::path& data_r
   return end;
 }
 
+// How long the session `session_id` ran (SessionRunSeconds), from this run's session reports: those changed since
+// `started` (unix seconds), at most a few megabytes read. Nothing when none shows it.
+std::optional<double> SessionReportRunSeconds(const std::filesystem::path& data_root, std::int64_t started,
+                                              const std::string& session_id) {
+  namespace fs = std::filesystem;
+  std::error_code error;
+  std::size_t seen = 0, read = 0;
+  for (fs::directory_iterator it(data_root / "library/logs", error), stop; !error && it != stop && ++seen <= 1024;
+       it.increment(error)) {
+    const auto name = it->path().filename().string();
+    constexpr std::string_view kChunk = ".previous.log";
+    if (name.rfind("session-", 0) != 0 ||
+        (name.size() >= kChunk.size() && name.compare(name.size() - kChunk.size(), kChunk.size(), kChunk) == 0))
+      continue;
+    struct stat info {};
+    if (::lstat(it->path().c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_mtime < started) continue;
+    // A report chunk holds at most a megabyte, and the title keeps eight (TELEMETRY.md). A session whose running
+    // record rotated into its older chunk isn't read: it wrote a megabyte, so it ran for a while.
+    if (info.st_size > 2 * 1024 * 1024 || ++read > 8) continue;
+    std::FILE* file = std::fopen(it->path().c_str(), "rb");
+    if (!file) continue;
+    std::string text(static_cast<std::size_t>(info.st_size), '\0');
+    text.resize(std::fread(text.data(), 1, text.size(), file));
+    std::fclose(file);
+    if (const auto seconds = SessionRunSeconds(text, session_id)) return seconds;
+  }
+  return std::nullopt;
+}
+
 std::optional<std::string> NewestSessionLog(const std::filesystem::path& data_root,
                                             const std::filesystem::path& program) {
   namespace fs = std::filesystem;
@@ -426,6 +456,42 @@ std::optional<std::string> NewestSessionLog(const std::filesystem::path& data_ro
 }
 
 std::optional<std::string> RandomUuid() { return playden::RandomUuid(); }
+
+std::optional<double> SessionRunSeconds(std::string_view report, std::string_view session_id) {
+  if (session_id.empty()) return std::nullopt;
+  // A record's time: "REC seq=<n> t=<seconds> <record>".
+  const auto time_of = [](std::string_view line) -> std::optional<double> {
+    if (line.rfind("REC ", 0) != 0) return std::nullopt;
+    const auto at = line.find(" t=");
+    if (at == std::string_view::npos) return std::nullopt;
+    const auto end = line.find(' ', at + 3);
+    const std::string text(line.substr(at + 3, end == std::string_view::npos ? std::string_view::npos : end - at - 3));
+    char* stop = nullptr;
+    const double value = std::strtod(text.c_str(), &stop);
+    if (text.empty() || stop != text.c_str() + text.size() || !std::isfinite(value) || value < 0) return std::nullopt;
+    return value;
+  };
+  const std::string running = "PW_WINE64 session id=" + std::string(session_id) + " phase=running";
+  std::optional<double> started;
+  for (std::size_t position = 0; position < report.size();) {
+    auto next = report.find('\n', position);
+    if (next == std::string_view::npos) next = report.size();
+    const auto line = report.substr(position, next - position);
+    position = next + 1;
+    if (!started) {
+      if (line.find(running) != std::string_view::npos &&
+          (line.size() == line.find(running) + running.size() || line[line.find(running) + running.size()] == ' '))
+        started = time_of(line);
+    } else if (line.find("PW_WINE64 session_end") != std::string_view::npos) {
+      // A launcher's handoff to its game ends this report, not the session: the game's own report says how it went.
+      if (line.find(" reason=exec-chain") != std::string_view::npos) return std::nullopt;
+      const auto ended = time_of(line);
+      if (!ended || *ended < *started) return std::nullopt;
+      return *ended - *started;
+    }
+  }
+  return std::nullopt;
+}
 
 // A game whose publisher's files Playden places: the publisher and its title folder (host path), found
 // in the game folder the record named then (install_path).
@@ -4571,9 +4637,11 @@ rt::LaunchEvidence RuntimeHost::Evidence(Composition& c, const rt::RuntimeInstal
   return evidence;
 }
 
-void RuntimeHost::PublishLaunch(Composition& c, const rt::LaunchSnapshot& launch, std::optional<std::int64_t> played_seconds) {
+void RuntimeHost::PublishLaunch(Composition& c, const rt::LaunchSnapshot& launch, std::optional<std::int64_t> played_seconds,
+                                std::optional<double> run_seconds) {
   RuntimeLaunchView view;
   view.played_seconds = played_seconds;
+  view.run_seconds = run_seconds;
   view.install_id = launch.install_id;
   view.state = launch.state;
   view.code = launch.code;
@@ -4586,8 +4654,10 @@ void RuntimeHost::PublishLaunch(Composition& c, const rt::LaunchSnapshot& launch
   }
   Publish([&](RuntimeSnapshot& s) {
     // The ended session's play time stays with it until another session starts.
-    if (!view.played_seconds && s.launch && s.launch->install_id == view.install_id && s.launch->state == view.state)
+    if (!view.played_seconds && s.launch && s.launch->install_id == view.install_id && s.launch->state == view.state) {
       view.played_seconds = s.launch->played_seconds;
+      view.run_seconds = s.launch->run_seconds;
+    }
     s.handoff_ready = launch.state == rt::LaunchState::kReadyToHandoff;
     if (launch.state == rt::LaunchState::kIdle && launch.install_id.empty()) s.launch.reset();
     else s.launch = view;
@@ -4802,6 +4872,8 @@ bool RuntimeHost::PollLaunch(Composition& c) {
         (played_seconds ? " played_s=" + std::to_string(*played_seconds) : std::string()));
     // A program's run ended (one closed from the PS5 menu is seen only now, after a restart): the game's own
     // settings go back at once, so its Home tile starts the game again.
+    bool setup_run = false;
+    if (const auto record = c.records.Find(snapshot.install_id)) setup_run = !record->setup_program.empty();
     if (finished.accepted)
       if (const auto record = c.records.Find(snapshot.install_id);
           record && !record->setup_program.empty() && MaintenanceRefusal(c, *record).empty()) {
@@ -4825,7 +4897,18 @@ bool RuntimeHost::PollLaunch(Composition& c) {
         const auto seconds = ended > started ? static_cast<std::uint64_t>(ended - started) : 0;
         if (ended > 0 && RecordPlay(play_history_, GameOf(*record), ended, seconds)) CommitPlayHistory();
       }
-    PublishLaunch(c, snapshot, played_seconds);
+    // How long the game itself ran, for a start that quit at once (a Steam CEG program to restore, say).
+    // A one-off setup program's run isn't the game's.
+    std::optional<double> run_seconds;
+    if (snapshot.state == rt::LaunchState::kExited && handoff_ms > 0 && !setup_run)
+      if (const auto record = c.records.Find(snapshot.install_id))
+        run_seconds = SessionReportRunSeconds(HostPath(record->data_root), handoff_ms / 1000, snapshot.session_id);
+    if (run_seconds) {
+      char ran[32];
+      std::snprintf(ran, sizeof ran, "%.1f", *run_seconds);
+      Log("play session install=" + snapshot.install_id + " ran_s=" + ran);
+    }
+    PublishLaunch(c, snapshot, played_seconds, run_seconds);
     return !finished.accepted;
   }
   PublishLaunch(c, snapshot);

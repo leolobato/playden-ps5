@@ -286,6 +286,163 @@ void live_probe_only(const std::filesystem::path& base) {
 
 }  // namespace
 
+// Steam CEG (DeathSpank): Steam's DRM completes a game's program once and won't redo it, so a completed program that
+// stopped passing quits the game a few seconds after it gets going. Maintenance downloads the program again for Steam
+// to complete; a CEG game that quits that soon offers it once instead of asking how it ran.
+void live_ceg_restore(const std::filesystem::path& base) {
+    using playden::homebrew::InstallRequestKind;
+    std::filesystem::create_directories(base);
+    Simulation model(base / "fixtures-that-do-not-exist", base / "missing" / "profile.json", ModelMode::Live);
+    model.SetGameSettingsFile(base / "ceg-settings.json");
+    model.SetSettingsData({{"playden-default", "Playden default", "Most games", "", {}}}, {});
+    model.UpdateAccount({AuthState::SignedIn, "account", "Owner", {}, {}, false});
+    playden::GameSummary ceg, plain;
+    ceg.id = SteamId(18040);
+    ceg.title = "DeathSpank";
+    plain.id = SteamId(220);
+    plain.title = "Half-Life 2";
+    check(model.UpdateLibrary({{ceg, plain}, false, {}, false, true, 100}), "library delivered");
+    model.UpdateInstalls({}, {{SteamId(18040), 1024, "internal", true}, {SteamId(220), 1024, "internal", true}});
+    std::vector<playden::homebrew::LiveRuntimeGame> runtimes;
+    for (const auto id : {SteamId(18040), SteamId(220)}) {
+        playden::homebrew::LiveRuntimeGame runtime;
+        runtime.game_id = id;
+        runtime.prepared = runtime.has_title = true;
+        runtime.launch_entry_id = "game";
+        runtime.activity = playden::homebrew::TitleActivity::Stopped;
+        runtimes.push_back(runtime);
+    }
+    model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, runtimes);
+    playden::runtime::GameRecipe own;
+    own.id = playden::GeneratedRecipeId(SteamId(18040));
+    own.version = 1;
+    own.app_id = 18040;
+    own.name = "DeathSpank";
+    own.launch_entries = {{"game", "DeathSpank", "DeathSpank.exe", ""}};
+    own.graphics = "dxvk";
+    own.detected = "d3d9,steam-ceg graphics=dxvk";
+    model.SetGeneratedRecipes({own});
+    // "Did it start?" can be asked: the votes and the compatibility list are known.
+    model.UpdateVoteMemory({});
+    {
+        auto listed = model.state().community;
+        listed.compat = std::map<playden::GameRef, playden::homebrew::CommunityListing>{};
+        model.UpdateCommunityCatalog(listed);
+    }
+    const auto top_modal = [&]() -> std::string {
+        return model.state().navigation.modals.empty() ? std::string() : model.state().navigation.modals.back().title;
+    };
+    const auto open_maintenance = [&](const char* game) {
+        while (!model.state().navigation.modals.empty()) model.action("circle");
+        check(model.action(std::string("details:") + game), "open the game's page");
+        check(model.action("focus:details-more") && model.action("cross"), "More opens");
+        check(model.action("focus:game-maintenance") && model.action("cross"), "Maintenance opens");
+        // The sheet asks whether the title runs; the runtime answers that it doesn't.
+        (void)model.TakeActivityRequests();
+        model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, runtimes);
+    };
+
+    // Maintenance offers it for the CEG game only, after the repairs.
+    open_maintenance("220");
+    check(!find_row(model, "maintenance-drm"), "a game without CEG has no program to download again");
+    open_maintenance("18040");
+    const auto* row = find_row(model, "maintenance-drm");
+    check(row && row->title == "Download program again\xE2\x80\xA6" && row->enabled, "Maintenance offers the program");
+    const auto& actions = model.state().navigation.modals.back().action_keys;
+    check(std::find(actions.begin(), actions.end(), "maintenance-drm") <
+              std::find(actions.begin(), actions.end(), "maintenance-update"),
+          "the row is with the repairs, before Update runtime kit");
+    check(model.action("focus:maintenance-drm") && model.action("cross") &&
+              model.state().navigation.modals.back().title == "Download the program again?",
+          "it asks first");
+    check(model.TakeInstallRequests().empty(), "nothing queued before the answer");
+    check(model.action("focus:confirm-destructive") && model.action("cross"), "confirm");
+    auto requests = model.TakeInstallRequests();
+    check(requests.size() == 1 && requests[0].kind == InstallRequestKind::RestoreDrmPrograms &&
+              requests[0].game_id == SteamId(18040),
+          "the download goes to the Queue");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+
+    // A job for the game in the Queue: the row waits for it.
+    playden::homebrew::LiveInstallJob job;
+    job.game_id = SteamId(18040);
+    job.update = job.program_restore = true;
+    job.state = playden::homebrew::JobState::Downloading;
+    model.UpdateInstalls({job}, {{SteamId(18040), 1024, "internal", true}, {SteamId(220), 1024, "internal", true}});
+    open_maintenance("18040");
+    row = find_row(model, "maintenance-drm");
+    check(row && !row->enabled, "not while the game is in the Queue");
+    const auto queued = std::find_if(model.state().jobs.begin(), model.state().jobs.end(),
+                                     [](const auto& entry) { return entry.game_id == SteamId(18040); });
+    check(queued != model.state().jobs.end() && queued->stage_text == "Downloading program",
+          "the Queue calls it a program download, not an update");
+    // Finished: the Completed entry left in the Queue doesn't hold the row.
+    job.state = playden::homebrew::JobState::Downloaded;
+    model.UpdateInstalls({job}, {{SteamId(18040), 1024, "internal", true}, {SteamId(220), 1024, "internal", true}});
+    open_maintenance("18040");
+    row = find_row(model, "maintenance-drm");
+    check(row && row->enabled, "a finished download doesn't hold the row");
+    model.UpdateInstalls({}, {{SteamId(18040), 1024, "internal", true}, {SteamId(220), 1024, "internal", true}});
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+
+    // A CEG game that ran longer, or a game without CEG that quit at once: "Did it start?" as usual, no offer.
+    model.NotifySessionEnded(SteamId(18040), 600, 300.0);
+    check(!top_modal().empty() && top_modal().find("quit right after") == std::string::npos,
+          "a CEG game that ran for a while is asked how it ran");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    model.NotifySessionEnded(SteamId(220), 30, 7.7);
+    check(!top_modal().empty() && top_modal().find("quit right after") == std::string::npos,
+          "a game without CEG that quit at once is asked how it ran");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    // Exactly the limit is no quick exit.
+    model.NotifySessionEnded(SteamId(18040), 30, playden::homebrew::kDrmQuickExitSeconds);
+    check(top_modal().find("quit right after") == std::string::npos, "30 seconds is not quitting at once");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    // Without the run's time (a report without it): nothing to go on.
+    model.NotifySessionEnded(SteamId(18040), 30, std::nullopt);
+    for (const auto& modal : model.state().navigation.modals)
+        check(modal.title.find("quit right after") == std::string::npos, "no offer without the run's time");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+
+    // It quit 8 seconds in: the offer, with Download again focused. Not now leaves it.
+    model.NotifySessionEnded(SteamId(18040), 264, 7.7);
+    check(!model.state().navigation.modals.empty() &&
+              model.state().navigation.modals.back().title == "DeathSpank quit right after it started" &&
+              (model.state().navigation.modals.back().action_keys == std::vector<std::string>{"drm-restore-later", "drm-restore-run"}),
+          "a CEG game that quit at once is offered its program again");
+    check(find_row(model, "drm-restore-run") && find_row(model, "drm-restore-run")->title == "Download again", "the button");
+    // A library refresh under it leaves it open.
+    check(model.UpdateLibrary({{ceg, plain}, false, {}, false, true, 101}), "library refreshed");
+    check(top_modal() == "DeathSpank quit right after it started", "the offer stays through a library refresh");
+    check(model.action("focus:drm-restore-run") && model.action("cross"), "Download again");
+    requests = model.TakeInstallRequests();
+    check(model.state().navigation.modals.empty() && requests.size() == 1 &&
+              requests[0].kind == InstallRequestKind::RestoreDrmPrograms && requests[0].game_id == SteamId(18040),
+          "Download again queues it, as Maintenance does");
+    // Once while Playden runs: a start that quits again afterwards doesn't ask again.
+    model.NotifySessionEnded(SteamId(18040), 30, 7.7);
+    check(model.state().navigation.modals.empty(), "asked once; and not how it ran either");
+
+    // Playden starts and learns of the exit before it knows the game's files: it asks once they are known.
+    Simulation cold(base / "fixtures-that-do-not-exist", base / "missing" / "profile2.json", ModelMode::Live);
+    cold.SetGameSettingsFile(base / "ceg-settings.json");
+    cold.SetSettingsData({{"playden-default", "Playden default", "Most games", "", {}}}, {});
+    cold.UpdateAccount({AuthState::SignedIn, "account", "Owner", {}, {}, false});
+    cold.UpdateVoteMemory({});
+    check(cold.UpdateLibrary({{ceg, plain}, false, {}, false, true, 100}), "cold: library delivered");
+    cold.UpdateRuntime(playden::homebrew::RuntimeState::Ready, runtimes);
+    cold.NotifySessionEnded(SteamId(18040), 264, 7.7);
+    check(cold.state().navigation.modals.empty(), "cold: nothing before the game's files are known");
+    cold.UpdateInstalls({}, {{SteamId(18040), 1024, "internal", true}, {SteamId(220), 1024, "internal", true}});
+    check(cold.state().navigation.modals.empty(), "cold: still waiting for the recipes");
+    cold.SetGeneratedRecipes({own});
+    // (The test's settings file doesn't exist yet: that alert comes first.)
+    while (!cold.state().navigation.modals.empty() &&
+           cold.state().navigation.modals.back().title != "DeathSpank quit right after it started")
+        cold.action("cross");
+    check(!cold.state().navigation.modals.empty(), "cold: the offer once the game's files are known");
+}
+
 int main(int argc, char** argv) {
     const std::filesystem::path fixtures = argc > 1 ? argv[1] : "fixtures/ui-comparison";
     const auto base = std::filesystem::temp_directory_path() / ("playden-drm-notices-" + std::to_string(::getpid()));
@@ -294,6 +451,7 @@ int main(int argc, char** argv) {
     fixture_cases(fixtures, base / "profile.json");
     live_cases(base / "live");
     live_probe_only(base / "probe-only");
+    live_ceg_restore(base / "ceg-restore");
     std::filesystem::remove_all(base);
     std::puts("drm notices tests passed");
     return 0;

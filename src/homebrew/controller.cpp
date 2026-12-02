@@ -1710,7 +1710,9 @@ void Controller::TickRuntime() {
       // handoff to when the runtime noticed the exit, so it includes time Playden was suspended or
       // closed while the game ran: an upper bound. Neither RuntimeLaunchView nor the launch journal
       // records when the game itself ended, so nothing here can narrow it.
-      if (snapshot.launch->played_seconds) model_.NotifySessionEnded(current.first, *snapshot.launch->played_seconds);
+      // How long the game itself ran (its session report) tells a Steam CEG program its DRM stopped at once.
+      if (snapshot.launch->played_seconds)
+        model_.NotifySessionEnded(current.first, *snapshot.launch->played_seconds, snapshot.launch->run_seconds);
       // An update waiting for the game to close tries again now rather than after its wait.
       if (installs_) installs_->RetryWaiting(current.first.store);
     }
@@ -2774,6 +2776,15 @@ void Controller::TickInstalls() {
           model_.NotifyUpdateRefused(request.game_id, refused);
         break;
       }
+      case InstallRequestKind::RestoreDrmPrograms: {
+        // The game's Steam CEG programs as the depot has them, with the record's branch and language; nothing reserved
+        // (a program or two). Other changed files come too, as with any update.
+        steam::InstallOptions options;
+        options.restore_drm_programs = true;
+        if (const auto refused = installs_->Update(request.game_id, options); !refused.empty())
+          model_.NotifyUpdateRefused(request.game_id, refused, "Can't download the program again");
+        break;
+      }
       case InstallRequestKind::ChangeWorkshop: {
         // Workshop items: the whole choice of items turned off, saved beside the items by the job; nothing is reserved
         // on the game's drive (the items go to its bottle). Online: every item, and the saved choice is left alone.
@@ -2996,6 +3007,7 @@ void Controller::TickInstalls() {
     live.estimated_bytes = job.estimated_bytes;
     live.dlc_change = job.dlc_change;
     live.workshop_change = job.workshop_change;
+    live.program_restore = job.program_restore;
     if (move) {
       using Step = LiveInstallJob::MoveStep;
       live.move = true;

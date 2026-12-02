@@ -13441,9 +13441,42 @@ void StatusOfAPendingSessionIsNotAHomeStart() {
   CHECK(!f.Logged("from Home"));
 }
 
+// How long a session ran, from its report (as a Steam CEG game that quits at once writes it): from its own
+// phase=running record to the session_end after it.
+void SessionRunSecondsFromReport() {
+  const std::string id = "15e14840-fdf7-4503-bca8-9cfdece9c3c2";
+  const std::string report =
+      "PW_REPORT/1 build=b100f9e profile=playden-steam-18040 cycle=1 pid=94 time=1764686950\n"
+      "REC seq=1 t=59250.100000000 PW_WINE64 session id=" + id + " origin=playden phase=starting\n"
+      "REC seq=677 t=59266.587634509 PW_WINE64 session id=" + id + " phase=running evidence=graphics status=0\n"
+      "REC seq=696 t=59274.320512395 PW_WINE64 exit sink_calls=421\n"
+      "REC seq=697 t=59274.366361860 PW_WINE64 session_end reason=wine64-exit\n";
+  const auto seconds = SessionRunSeconds(report, id);
+  CHECK(seconds && *seconds > 7.7 && *seconds < 7.8);
+  // Another session's report, a session that never got going, or one whose end isn't written yet: nothing.
+  CHECK(!SessionRunSeconds(report, "0d20418a-5721-4b0d-a21f-f53505674438"));
+  CHECK(!SessionRunSeconds(report, id.substr(0, 20)));
+  CHECK(!SessionRunSeconds(report, ""));
+  CHECK(!SessionRunSeconds(report.substr(0, report.find("REC seq=677")), id));
+  CHECK(!SessionRunSeconds(report.substr(0, report.find("REC seq=697")), id));
+  // Records without a readable time don't count.
+  CHECK(!SessionRunSeconds("PW_WINE64 session id=" + id + " phase=running\nREC seq=2 t=9 PW_WINE64 session_end\n", id));
+  CHECK(!SessionRunSeconds("REC seq=1 t=x PW_WINE64 session id=" + id + " phase=running\nREC seq=2 t=9 PW_WINE64 session_end\n", id));
+  CHECK(!SessionRunSeconds("REC seq=1 t=5 PW_WINE64 session id=" + id + " phase=running\nREC seq=2 t=1e999 PW_WINE64 session_end\n", id));
+  CHECK(!SessionRunSeconds("REC seq=1 t=5 PW_WINE64 session id=" + id + " phase=running\nREC seq=2 t=inf PW_WINE64 session_end\n", id));
+  // A launcher that handed off to its game: its report's end is not the session's.
+  CHECK(!SessionRunSeconds("REC seq=1 t=5 PW_WINE64 session id=" + id + " phase=running\n"
+                           "REC seq=2 t=9 PW_WINE64 session_end reason=exec-chain\n", id));
+  // A long session ran as long as its records say.
+  const auto long_run = SessionRunSeconds("REC seq=1 t=100 PW_WINE64 session id=" + id + " phase=running evidence=graphics\n"
+                                          "REC seq=9 t=2100.5 PW_WINE64 session_end reason=wine64-exit\n", id);
+  CHECK(long_run && *long_run == 2000.5);
+}
+
 int main(int argc, char** argv) {
   CHECK(argc == 2);
   g_runtime_dir = argv[1];
+  SessionRunSecondsFromReport();
   // The Online cases run with the experimental feature on; one case turns it off.
   SetOnlineSteamEnabled(true);
   PlayerPresetsResolveRecords(false);

@@ -968,7 +968,7 @@ std::string action_label(const std::string& key) {
         {"cancel", "Cancel"}, {"confirm-destructive", "Confirm"}, {"layout-template-confirm", "Use this layout"}, {"mytemplate-delete-confirm", "Delete"}, {"runtime-batch-free", "Free up space"}, {"ready-later", "Later"}, {"update-ready-later", "Not now"}, {"update-ready-play", "Play"}, {"alert-ok", "OK"}, {"alert-settings", "Game settings"}, {"start-failed-settings", "Change settings"},
         {"start-failed-report", "Report the problem"}, {"start-failed-logs", "Open logs"}, {"runtime-cleanup-confirm", "Clean up"}, {"quit-to-home", "Play"}, {"favorite", "Favorite"},
         {"collection", "Collections"}, {"compatibility", "Compatibility"}, {"note", "Note"}, {"verify", "Verify files"},
-        {"uninstall", "Uninstall…"}, {"import-remove", "Remove from library…"}, {"uninstall-delete-saves", "Delete saves too"}, {"remove-playden-delete-saves", "Delete saves too"}, {"remove-playden-confirm", "Uninstall Playden"}, {"run-once-dont-show", "Don't show again"}, {"launcher-help-dont-show", "Don't show again"}, {"launcher-help-on", "Turn on"}, {"launcher-hint-later", "Not now"}, {"launcher-hint-on", "Turn on and play"}, {"folder-recipe-skip", "Don't use it"}, {"folder-recipe-use", "Use the recipe"}, {"logs", "Open logs"}, {"logs-back", "Back"},
+        {"uninstall", "Uninstall…"}, {"import-remove", "Remove from library…"}, {"uninstall-delete-saves", "Delete saves too"}, {"remove-playden-delete-saves", "Delete saves too"}, {"remove-playden-confirm", "Uninstall Playden"}, {"run-once-dont-show", "Don't show again"}, {"launcher-help-dont-show", "Don't show again"}, {"launcher-help-on", "Turn on"}, {"launcher-hint-later", "Not now"}, {"launcher-hint-on", "Turn on and play"}, {"drm-restore-later", "Not now"}, {"drm-restore-run", "Download again"}, {"folder-recipe-skip", "Don't use it"}, {"folder-recipe-use", "Use the recipe"}, {"logs", "Open logs"}, {"logs-back", "Back"},
         {"logs-pick", "Logs"}, {"log-install", "Install log"}, {"log-auth", "Sign-in log"},
         {"log-launch", "Launch log"}, {"log-cloud", "Cloud saves log"}, {"logs-refresh", "Refresh"},
         {"cloud-sync", "Cloud saves"}, {"cloud-choose", "Cloud saves"}, {"cloud-use-cloud", "Use Cloud saves"},
@@ -3866,6 +3866,9 @@ void Simulation::close_game_modals() {
     auto& modals = state_.navigation.modals;
     modals.erase(std::remove_if(modals.begin(), modals.end(), [](const ModalEntry& modal) {
         if (modal.id == "feedback" || modal.id == "start-failed") return false;
+        // The offer after a game that quit at once is about the game played, as the question after a game is.
+        if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "drm-restore-run") != modal.action_keys.end())
+            return false;
         // Not about the game on screen: the folder recipe question waits for its answer.
         if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "folder-recipe-use") != modal.action_keys.end())
             return false;
@@ -4152,7 +4155,8 @@ void Simulation::show_alert_prompt() {
     // "Couldn't start" names the game: it waits while the game's store hasn't delivered its library yet, without holding
     // up the alerts behind it, and is dropped once that library came without the game.
     const auto waiting = [this](const AlertPrompt& alert) {
-        return (alert.start_failed || !alert.folder_recipe.empty()) && live() && !find_game(state_, alert.settings_game);
+        return (alert.start_failed || alert.drm_restore || !alert.folder_recipe.empty()) && live() &&
+               !find_game(state_, alert.settings_game);
     };
     // A folder recipe's game was just added: its store's library lists it once it loads again.
     std::erase_if(alert_prompts_, [&](const AlertPrompt& alert) {
@@ -4186,6 +4190,14 @@ void Simulation::show_alert_prompt() {
                           0, false};
         failed.body = alert.body;
         open_modal(std::move(failed));
+        return;
+    }
+    if (alert.drm_restore) {
+        const auto* game = find_game(state_, alert.settings_game);
+        ModalEntry offer{"confirmation", (game ? game->title : std::string("The game")) + " quit right after it started",
+                         state_.navigation.focus_key, {"drm-restore-later", "drm-restore-run"}, 1, false};
+        offer.body = alert.body;
+        open_modal(std::move(offer));
         return;
     }
     std::vector<std::string> actions = {"alert-ok"};
@@ -4233,6 +4245,7 @@ void Simulation::UpdateCloud(const std::vector<LiveCloudGame>& games) {
 void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const std::vector<LiveInstalledGame>& installed,
                                 const std::vector<LiveCompletedDownload>& completed) {
     if (!live()) return;
+    installs_seen_ = true;
     std::map<GameId, JobState> job_states;
     for (const auto& job : jobs) job_states[job.game_id] = job.state;
     std::set<GameId> installed_ids;
@@ -4287,7 +4300,8 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
             // player is told in a corner instead of a dialog that stops what they are doing.
             push_notice({"install-" + ToKey(job.game_id),
                          job.move ? "Move failed" : job.workshop_change ? "Workshop items failed"
-                         : job.dlc_change ? "DLC change failed" : job.update ? "Update failed" : "Download failed", "", false,
+                         : job.dlc_change ? "DLC change failed" : job.program_restore ? "Program download failed"
+                         : job.update ? "Update failed" : "Download failed", "", false,
                          kLiveNoticeSeconds * 2, true,
                          title(job.game_id) + (job.failure.empty() ? std::string() : " · " + job.failure), false});
         }
@@ -4343,9 +4357,11 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
         job.update = live_job.update;
         job.dlc_change = live_job.dlc_change;
         job.workshop_change = live_job.workshop_change;
+        job.program_restore = live_job.program_restore;
         job.locked = live_job.locked;
         if (live_job.update) {
-            job.stage_text = live_job.workshop_change ? "Workshop items" : live_job.dlc_change ? "Changing DLC" : "Updating";
+            job.stage_text = live_job.workshop_change ? "Workshop items" : live_job.dlc_change ? "Changing DLC"
+                           : live_job.program_restore ? "Downloading program" : "Updating";
             if (live_job.state == JobState::Downloading && live_job.checking_files) job.state_text = "Checking files";
             else if (live_job.state == JobState::Downloading && live_job.applying) job.state_text = "Applying";
         }
@@ -4405,6 +4421,7 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
     // With nothing installed the screen has nothing to manage: back to where it was opened.
     if (state_.navigation.route == Route::ManageGames && state_.installations.empty() && state_.navigation.modals.empty())
         close_manage_games();
+    resolve_quick_exits();
     rebuild_view();
 }
 
@@ -5648,7 +5665,9 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
     captured_organization_.selected_game_id = state_.navigation.selected_game_id;
     // A prompt after a game, and "couldn't start", wait for the library to list that game (its name is the title).
     if (std::any_of(alert_prompts_.begin(), alert_prompts_.end(),
-                    [](const AlertPrompt& alert) { return alert.start_failed || !alert.folder_recipe.empty(); }))
+                    [](const AlertPrompt& alert) {
+                        return alert.start_failed || alert.drm_restore || !alert.folder_recipe.empty();
+                    }))
         show_alert_prompt();
     show_feedback_prompt();
     rebuild_view();
@@ -10093,7 +10112,18 @@ void Simulation::rebuild_view() {
                 std::string closed_reason;
                 const bool closed = game_closed(settings_game, &closed_reason);
                 const bool busy = runtime && runtime->maintenance_running;
-                if (action_key == "maintenance-reset") {
+                if (action_key == "maintenance-drm") {
+                    const bool queued = std::any_of(state_.jobs.begin(), state_.jobs.end(), [&](const Job& job) {
+                        return job.game_id == settings_game && job.state != JobState::Downloaded &&
+                               job.state != JobState::Cancelled;
+                    });
+                    item.title = "Download program again…";
+                    item.subtitle = "Steam's DRM sets up the game's program again at its next start. Downloads from Steam.";
+                    item.badge = "Game must be closed";
+                    item.enabled = closed && !busy && !queued;
+                    if (!closed) item.subtitle = closed_reason;
+                    else if (queued) item.subtitle = "Wait for the game's download in the Queue to finish.";
+                } else if (action_key == "maintenance-reset") {
                     item.title = "Reset settings…";
                     item.subtitle = "Removes your changes, the program you chose too; the preset stays.";
                     item.enabled = can_reset_settings(settings_game);
@@ -10910,7 +10940,8 @@ void Simulation::rebuild_view() {
                     progress = std::to_string(static_cast<int>(100.0 * static_cast<double>(job->completed_bytes) /
                                                                static_cast<double>(job->total_bytes))) + "%";
                 auto& note = row("details-updating", RowKind::Status,
-                                 job->workshop_change ? "Workshop items" : job->dlc_change ? "Changing DLC" : "Updating", "");
+                                 job->workshop_change ? "Workshop items" : job->dlc_change ? "Changing DLC"
+                                 : job->program_restore ? "Downloading program" : "Updating", "");
                 note.value = progress;
                 if (!job->failure.empty()) note.subtitle = job->failure;
                 note.enabled = false;
@@ -14384,8 +14415,12 @@ void Simulation::activate() {
             pending_runtime_play_requests_.push_back(game);
         }
     } else if (action_name == "ready-later" || action_name == "alert-ok" || action_name == "launcher-hint-later" ||
-               action_name == "update-ready-later") {
+               action_name == "update-ready-later" || action_name == "drm-restore-later") {
         close_modal();
+    } else if (action_name == "drm-restore-run") {
+        const auto game = alert_settings_game_;
+        close_modal();
+        if (game.valid() && drm_programs_restorable(game)) request_drm_program_restore(game);
     } else if (action_name == "folder-recipe-skip" || action_name == "folder-recipe-use") {
         const auto game = std::exchange(folder_recipe_game_, GameId{});
         const auto revision = std::exchange(folder_recipe_revision_, std::string());
@@ -14661,7 +14696,10 @@ void Simulation::activate() {
                         : chosen == "maintenance-register" ? MaintenanceKind::RegisterAgain
                         : chosen == "maintenance-publisher" ? MaintenanceKind::RepairPublisher
                                                            : MaintenanceKind::ApplySettings;
-        if (chosen == "maintenance-reset") {
+        if (chosen == "maintenance-drm") {
+            if (drm_programs_restorable(state_.navigation.selected_game_id))
+                request_drm_program_restore(state_.navigation.selected_game_id);
+        } else if (chosen == "maintenance-reset") {
             auto& record = state_.game_settings[state_.navigation.selected_game_id];
             if (can_reset_settings(state_.navigation.selected_game_id) && can_change_game_settings()) {
                 record.overrides = reset_overrides(state_.navigation.selected_game_id);
@@ -14973,6 +15011,11 @@ void Simulation::activate() {
         } else if (action_name == "maintenance-backup") {
             heading = "Back up saves?";
             body = "The Windows user folders of " + title + " are copied aside on this console. Playden keeps the newest 3 backups. Saves the game keeps in its own folder are not included.";
+        } else if (action_name == "maintenance-drm" && drm_programs_restorable(game)) {
+            heading = "Download the program again?";
+            body = "Playden downloads " + title + "'s program from Steam again, in the Queue. Steam's DRM (Steam CEG) sets it "
+                   "up again the next time the game starts. Game files that changed since the install are downloaded "
+                   "again too, as an update would. Saves and settings are kept.";
         } else if (action_name == "maintenance-publisher" && publisher_of(game)) {
             const auto& name = publisher_of(game)->name;
             heading = "Repair the " + name + " files?";
@@ -17228,16 +17271,20 @@ void Simulation::SetKitCapabilities(rt::KitCapabilities kit) {
 }
 
 void Simulation::SetGeneratedRecipes(const std::vector<rt::GameRecipe>& recipes) {
+    generated_recipes_seen_ = true;
     std::map<GameId, rt::GameRecipe> generated;
     for (const auto& recipe : recipes) generated[rt::RecipeGame(recipe)] = recipe;
     if (generated.size() == generated_recipes_.size() &&
         std::equal(generated.begin(), generated.end(), generated_recipes_.begin(), [](const auto& a, const auto& b) {
             return a.first == b.first && rt::SerializeGameRecipe(a.second) == rt::SerializeGameRecipe(b.second);
-        }))
+        })) {
+        resolve_quick_exits();
         return;
+    }
     generated_recipes_ = std::move(generated);
     refresh_game_settings();
     refresh_drm_notices_row();
+    resolve_quick_exits();
     rebuild_view();
 }
 
@@ -19007,6 +19054,9 @@ std::vector<std::string> Simulation::maintenance_actions() const {
     // A game that starts through its publisher also has the publisher's files in its folder: after Repair.
     if (publisher_of(state_.navigation.selected_game_id))
         actions.insert(std::find(actions.begin(), actions.end(), "maintenance-repair") + 1, "maintenance-publisher");
+    // A Steam CEG game: its programs as Steam has them, for Steam's DRM to set up again. After the repairs.
+    if (drm_programs_restorable(state_.navigation.selected_game_id))
+        actions.insert(std::find(actions.begin(), actions.end(), "maintenance-update"), "maintenance-drm");
     return actions;
 }
 
@@ -19050,6 +19100,24 @@ bool Simulation::settings_closed(GameId id, std::string* reason) const {
             return true;
     }
     return game_closed(id, reason);
+}
+
+bool Simulation::drm_programs_restorable(GameId id) const {
+    if (!id.steam_app()) return false;
+    if (live() && !find_installation(state_, id)) return false;
+    return rt::SummaryHasFact(probed_summary(id), "steam-ceg");
+}
+
+void Simulation::request_drm_program_restore(GameId id) {
+    const auto* game = find_game(state_, id);
+    const std::string title = game ? game->title : std::string("The game");
+    if (!live()) {
+        push_notice({"drm-restore-" + ToKey(id), "Program queued", "", false, kLiveNoticeSeconds, false, "Simulated"});
+        return;
+    }
+    pending_install_requests_.push_back({InstallRequestKind::RestoreDrmPrograms, id});
+    push_notice({"drm-restore-" + ToKey(id), "Downloading the program again", "", false, kLiveNoticeSeconds, false,
+                 title + " \xC2\xB7 in the Queue. Then play it once with Steam online."});
 }
 
 void Simulation::request_maintenance(GameId id, MaintenanceKind kind) {
@@ -20709,8 +20777,41 @@ void Simulation::NotifyStartFailed(GameId id, std::string message) {
     rebuild_view();
 }
 
-void Simulation::NotifySessionEnded(GameId id, std::int64_t played_seconds) {
+void Simulation::resolve_quick_exits() {
+    for (auto it = quick_exits_waiting_.begin(); it != quick_exits_waiting_.end();) {
+        const auto id = it->first;
+        if (probed_summary(id).empty() && !(generated_recipes_seen_ && installs_seen_)) { ++it; continue; }
+        const auto [played, ran] = it->second;
+        it = quick_exits_waiting_.erase(it);
+        NotifySessionEnded(id, played, ran);
+    }
+}
+
+void Simulation::NotifySessionEnded(GameId id, std::int64_t played_seconds, std::optional<double> run_seconds) {
     if (!id.valid() || played_seconds < 0) return;
+    // A Steam CEG game that quit at once: its DRM check most likely stopped it. Playden offers the program again instead
+    // of asking how it ran; once per game while Playden runs, so a start that fails after it doesn't ask again.
+    const bool quick = run_seconds && *run_seconds < kDrmQuickExitSeconds;
+    // Playden just started: whether the game has Steam CEG is known once its recipes and installs are.
+    if (quick && live() && id.steam_app() && probed_summary(id).empty() && !(generated_recipes_seen_ && installs_seen_)) {
+        quick_exits_waiting_[id] = {played_seconds, *run_seconds};
+        return;
+    }
+    if (quick && drm_programs_restorable(id)) {
+        std::erase_if(feedback_prompts_, [id](const FeedbackPrompt& prompt) { return prompt.game == id; });
+        // Asked once while Playden runs; a later quick exit asks neither this nor how the game ran.
+        if (!drm_restores_offered_.insert(id).second) return;
+        AlertPrompt offer;
+        offer.settings_game = id;
+        offer.drm_restore = true;
+        offer.body = "Steam's DRM (Steam CEG) may no longer accept the game's program. Playden can download the program "
+                     "from Steam again, and Steam sets it up again at the next start. Saves and settings are kept.\n\n"
+                     "This is also in Maintenance as Download program again.";
+        alert_prompts_.push_back(std::move(offer));
+        show_alert_prompt();
+        rebuild_view();
+        return;
+    }
     feedback_prompts_.push_back({id, played_seconds, state_.clock_ticks});
     show_feedback_prompt();
     rebuild_view();

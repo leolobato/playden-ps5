@@ -99,8 +99,14 @@ enum class LogState { Loading, Ready, Failed };
 // Update: an installed game's update (or DLC bought since), from its details page. Move: an installed game to
 // another drive (volume_id). ChangeDlc: an installed game's DLC from Manage DLC, as an update with excluded_dlc.
 // ChangeWorkshop: an installed Steam game's Workshop items (#856), with workshop_off.
+// RestoreDrmPrograms: an installed Steam CEG game's programs downloaded again, as an update (InstallOptions::
+// restore_drm_programs), from Maintenance or the dialog after a start that quit at once.
+// A Steam CEG game that quit within this many seconds of getting going (its title's session report) is offered its
+// program again. A stopped CEG check quits about 8 seconds in; a player who quits that soon is asked too.
+inline constexpr double kDrmQuickExitSeconds = 30;
 enum class InstallRequestKind { Install, Pause, Resume, DownloadNow, MoveUp, MoveDown, Cancel, Uninstall, SetDefaultVolume,
-                                DismissCompleted, ClearCompleted, Update, Move, ChangeDlc, ChangeWorkshop };
+                                DismissCompleted, ClearCompleted, Update, Move, ChangeDlc, ChangeWorkshop,
+                                RestoreDrmPrograms };
 struct InstallRequest {
     InstallRequestKind kind = InstallRequestKind::Install;
     GameId game_id;
@@ -162,6 +168,7 @@ struct LiveInstallJob {
     std::optional<std::uint64_t> estimated_bytes;  // what the job was asked with, DLC choice included
     bool dlc_change = false;  // an update that changes the game's DLC (Manage DLC)
     bool workshop_change = false;  // an update of the game's Workshop items only, not of the game
+    bool program_restore = false;  // an update that downloads the game's Steam DRM programs again
 };
 struct LiveInstalledGame {
     GameId game_id;
@@ -1010,6 +1017,7 @@ struct Job {
     bool update = false;  // an installed game's update (kind stays "install": a game's download)
     bool dlc_change = false;  // live: the update changes the game's DLC (Manage DLC)
     bool workshop_change = false;  // live: the update brings the game's Workshop items in line, not the game
+    bool program_restore = false;  // live: the update downloads the game's Steam DRM programs again
     bool locked = false;  // the update is putting its files in place, or the move must finish: Play waits for it
     bool move = false;    // an installed game moving to volume_id from from_volume_id: Play waits while it runs
     std::string from_volume_id;
@@ -1877,7 +1885,11 @@ public:
     void SetSharingContext(std::string firmware, std::string playden_version);
     // A session of a game Playden started ended after played_seconds: Playden may ask how it ran
     // (community::NextFeedbackQuestion); with a community recipe in use the answer is also its vote.
-    void NotifySessionEnded(GameId id, std::int64_t played_seconds);
+    // `run_seconds`: how long the game itself ran (RuntimeLaunchView::run_seconds). A Steam CEG game that quit within
+    // kDrmQuickExitSeconds of getting going asks instead whether to download its program again (once per game while
+    // Playden runs): Steam's DRM stops a program it completed once that no longer passes, and completes it again only
+    // as the depot has it.
+    void NotifySessionEnded(GameId id, std::int64_t played_seconds, std::optional<double> run_seconds = std::nullopt);
     // A game Playden handed off to exited with an error before it got going (`message`: the runtime's reason, may be
     // empty). Playden already knows the answer to "Did it start?": it says the game couldn't start and offers Change
     // settings, Report the problem and Open logs instead of asking.
@@ -2363,6 +2375,7 @@ private:
         GameId settings_game;
         bool launcher_hint = false;
         bool start_failed = false;  // "<game> couldn't start": titled when shown, once the library names the game
+        bool drm_restore = false;  // "<game> quit right after it started": offers to download its program again
         // "Use the recipe in the game's folder?" for settings_game: the kept recipe's revision. Titled when shown, once
         // the library names the game.
         std::string folder_recipe;
@@ -2376,6 +2389,13 @@ private:
     // Games whose start failure has its own dialog, and when (clock seconds): the runtime's "Could not start" for that
     // failure, arriving within a minute, raises no notice too. Older marks are for an outcome long past.
     std::map<GameId, std::int64_t> start_failures_told_;
+    std::set<GameId> drm_restores_offered_;  // games asked whether to download their DRM program again, once per run
+    // Sessions that quit at once, of games whose files' facts aren't known yet (Playden just started): they wait for
+    // the generated recipes and the installs, then ask as NotifySessionEnded would have. By game: played, ran seconds.
+    std::map<GameId, std::pair<std::int64_t, double>> quick_exits_waiting_;
+    bool generated_recipes_seen_ = false;
+    bool installs_seen_ = false;
+    void resolve_quick_exits();
     GameId alert_settings_game_;  // the game the open failure dialog's "Game settings" opens
     // Games refused at Prepare whose program or "Try anyway" the player changed since: their page
     // no longer shows the old refusal.
@@ -2759,6 +2779,10 @@ private:
     // Opens the page's Game actions (Options on the page or its More button).
     void open_game_actions();
     void request_maintenance(GameId id, MaintenanceKind kind);
+    // A Steam CEG game whose programs Playden can download again: installed from Steam, and the probe found CEG.
+    [[nodiscard]] bool drm_programs_restorable(GameId id) const;
+    // Queues downloading the game's Steam DRM programs again (InstallRequestKind::RestoreDrmPrograms).
+    void request_drm_program_restore(GameId id);
     // Rows the preset chooser compares: Current → This preset for the focused preset.
     void build_preset_comparison(GameId id, const std::string& preset_id);
     [[nodiscard]] const playden::runtime::SettingsPreset* preset_for(GameId id) const;

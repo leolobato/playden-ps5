@@ -36,6 +36,7 @@
 #include <optional>
 #include <pthread.h>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -389,6 +390,9 @@ struct RuntimeLaunchView {
   // of the play time: on the console Playden may only see the end when the player comes back to it).
   // Nothing while it runs, or when the handoff time isn't known.
   std::optional<std::int64_t> played_seconds;
+  // A session that ended: seconds from when the title saw the game get going (its "phase=running" record) to the
+  // session's end, from the title's session report (SessionRunSeconds). Nothing when the report doesn't show both.
+  std::optional<double> run_seconds;
 };
 
 enum class RuntimeHostStatus { kStarting, kUnavailable, kReady, kStopped };
@@ -1253,7 +1257,8 @@ class RuntimeHost {
   // Returns true while a session is still undecided.
   bool PollLaunch(Composition& composition);
   void PublishLaunch(Composition& composition, const runtime::LaunchSnapshot& launch,
-                     std::optional<std::int64_t> played_seconds = std::nullopt);
+                     std::optional<std::int64_t> played_seconds = std::nullopt,
+                     std::optional<double> run_seconds = std::nullopt);
   // Settings request files that no record's journal names; with remove, deletes them.
   std::size_t LeftoverRequests(Composition& composition, bool remove);
   void RemoveFinishedRequests(Composition& composition);
@@ -1466,5 +1471,11 @@ class RuntimeHost {
 
 // Canonical random (version 4) UUID from /dev/urandom, or nothing (platform/random_id.h).
 std::optional<std::string> RandomUuid();
+
+// How long a session ran, in seconds, from a title's session report (library/logs/session-N.log, TELEMETRY.md):
+// from the "PW_WINE64 session id=<session_id> phase=running" record to the first "PW_WINE64 session_end" record after
+// it, by their "REC ... t=<seconds>" times. Nothing when the report doesn't hold both: another session's report, a
+// session that didn't get going, or a long one whose start moved to the older chunk (session-N.previous.log).
+std::optional<double> SessionRunSeconds(std::string_view report, std::string_view session_id);
 
 }  // namespace playden::homebrew
