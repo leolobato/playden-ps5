@@ -1623,6 +1623,11 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   if (const auto* entry = FindEntry(recipe, launch_row.value)) launch = *entry;
   auto& architecture_row = out.values["architecture"];
   const auto& program = out.values["program"];
+  const auto same_program = [](const LaunchEntry& a, const LaunchEntry& b) {
+    const auto left = steam::RelativeGamePath(a.executable);
+    const auto right = steam::RelativeGamePath(b.executable);
+    return left && right && LowerAscii(*left) == LowerAscii(*right);
+  };
   if (!program.value.empty()) {
     const auto same = [&](const LaunchEntry& entry) {
       const auto listed = steam::RelativeGamePath(entry.executable);
@@ -1642,14 +1647,6 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
       entry.label = slash == std::string::npos ? entry.executable : entry.executable.substr(slash + 1);
       launch = std::move(entry);
     }
-    // The publisher's own program picked by hand (or saved before the pack named it) still gets the arguments the
-    // publisher pack starts it with (Ubisoft Connect's -upc_session_id): without them its SDK starts its launcher.
-    if (launch->arguments.empty())
-      for (const auto& entry : recipe.launch_entries)
-        if (entry.id == kPublisherEntryId && same(entry)) {
-          launch->arguments = entry.arguments;
-          break;
-        }
     launch_row.value = kProgramEntryId;
     launch_row.source = program.source;
     if (listed) architecture_row.value = recipe.architecture, architecture_row.source = ValueSource::kRecipe;
@@ -1658,6 +1655,15 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
     architecture_row.value = recipe.architecture;
     architecture_row.source = ValueSource::kRecipe;
   }
+  // The publisher's own program picked by hand, or saved as another launch option for it (before the pack named it),
+  // still gets the arguments the publisher pack starts it with (Ubisoft Connect's -upc_session_id): without them its
+  // SDK starts its launcher. An entry with arguments of its own keeps them.
+  if (launch && launch->id != kPublisherEntryId && launch->arguments.empty())
+    for (const auto& entry : recipe.launch_entries)
+      if (entry.id == kPublisherEntryId && same_program(entry, *launch)) {
+        launch->arguments = entry.arguments;
+        break;
+      }
   out.architecture = architecture_row.value;
   auto& folder = out.values["program_folder"];
   auto& own_arguments = out.values["program_arguments"];

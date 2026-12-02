@@ -254,6 +254,16 @@ int main(int argc, char** argv) {
     CHECK(BuildEffectiveSettings(chosen, nullptr, {{"program", "bin/farcry3_d3d11.exe"}, {"program_arguments", "-mine"}},
                                  KitCapabilities{}, &values, &problem));
     CHECK(values.launch && values.launch->arguments == "-mine");
+    // A saved launch option for the same program (Steam's entry for it, without arguments) gets them too; one that
+    // has its own arguments keeps them.
+    chosen.launch_entries.push_back({"launch-2", "Far Cry 3", "bin\\FARCRY3_D3D11.exe", "", ""});
+    chosen.launch_entries.push_back({"launch-3", "Far Cry 3 (safe)", "bin/farcry3_d3d11.exe", "", "-safe"});
+    CHECK(BuildEffectiveSettings(chosen, nullptr, {{"launch_option", "launch-2"}}, KitCapabilities{}, &values, &problem));
+    CHECK(values.launch && values.launch->id == "launch-2" && values.launch->arguments == "-upc_session_id playden");
+    CHECK(BuildEffectiveSettings(chosen, nullptr, {{"launch_option", "launch-3"}}, KitCapabilities{}, &values, &problem));
+    CHECK(values.launch && values.launch->arguments == "-safe");
+    CHECK(BuildEffectiveSettings(chosen, nullptr, {{"launch_option", "launch-1"}}, KitCapabilities{}, &values, &problem));
+    CHECK(values.launch && values.launch->arguments.empty());
   }
 
   // RecipeArgumentsPreserved: with no overrides the HL2 recipe gives the owner-verified profile.
