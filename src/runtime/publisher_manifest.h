@@ -54,16 +54,20 @@ struct PublisherTitleSpec {
   // would start the game as another process), relative to the game's install root (not the
   // title folder). "" = Steam's.
   std::string program;
+  // Arguments for program, on the game's command line ("" = none). Only with program.
+  std::string program_args;
   // "status": "untested": nobody has played it through the pack yet. Playden tells the player so once,
   // before the first Play, and reports name it. Absent = tested (every title of an older pack). An older
   // Playden ignores the key: title objects don't refuse keys they don't know.
   bool untested = false;
 };
 
-// One file placed in the title folder: a file of the unpacked pack (source) or literal text.
+// One file placed in the title folder: a file of the unpacked pack (source), literal text, or a file Playden took
+// from the publisher's own download (vendor: a name of the vendor section's files).
 struct PublisherStageFile {
   std::optional<std::string> source;
   std::optional<std::string> text;
+  std::optional<std::string> vendor;
   std::string target;
   std::string keep_original;      // "" = none
   std::optional<StageArch> arch;  // none = every title
@@ -113,7 +117,27 @@ struct PublisherRefreshSpec {
   std::uint32_t before_launch_minutes = 0;  // 0-1440: renew before placing the credential; 0 = not then
 };
 
+// A machine registry value (HKLM, both registry views) the game needs before it starts, written into the game's
+// bottle at each Play. value may use ${title_folder}: the Windows path of the title folder, without a trailing
+// backslash.
+struct PublisherRegistryValue {
+  std::string key;  // below HKLM, starting with "Software\"
+  std::string name;
+  std::string value;
+};
+
+// Files the publisher's own installer carries, which Playden never hosts: the console downloads the installer from
+// the publisher (url, at most max_bytes) and keeps only the files whose SHA-256 is listed for a name. The installer's
+// format is NSIS (runtime/nsis_reader.h); its own bytes are not pinned, the files' are.
+struct PublisherVendorSpec {
+  std::string label;  // UI text: "Ubisoft Connect"
+  std::string url;    // https://
+  std::uint64_t max_bytes = 0;
+  std::map<std::string, std::vector<std::string>> files;  // name -> accepted SHA-256 (lowercase hex)
+};
+
 struct PublisherStageManifest {
+  // A publisher without sign-in (no account and no credential_file) has an empty account: needs_account() is false.
   PublisherAccountSpec account;
   std::string signin_page;  // "" = none
   std::optional<PublisherRefreshSpec> refresh;
@@ -127,10 +151,15 @@ struct PublisherStageManifest {
   // runtime's installers: the game's install scripts don't need to run them.
   std::vector<std::string> covered_installers;
   std::optional<PublisherHelperSpec> helper;
+  std::vector<PublisherRegistryValue> registry;
+  std::optional<PublisherVendorSpec> vendor;
+
+  bool needs_account() const { return !credential_file.empty(); }
 };
 
-// Parses and validates a manifest. Required: version (1), account, titles, files and
-// credential_file; signin, refresh, runtime, ini, status, covered_installers and helper are optional. Paths are relative with '/'
+// Parses and validates a manifest. Required: version (1), titles and files. account and credential_file come
+// together or not at all (a publisher without sign-in, which then has no signin, refresh or status either);
+// runtime, ini, covered_installers, helper, registry and vendor are optional. Paths are relative with '/'
 // separators and no empty, "." or ".." parts, drive, backslash or control characters. On
 // failure, reason says what is wrong.
 bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* manifest, std::string* reason);
@@ -142,6 +171,11 @@ bool LoadPublisherStageManifest(const std::string& directory, PublisherStageMani
 // runtime_path is the Windows path of the runtime's version folder ("" when there is none). An
 // unknown variable, ${runtime} without a runtime, or a value with a line break is an error. The
 // parser accepts ${title.<key>} only when every title defines that key.
+// The registry values with ${title_folder} replaced by title_folder (a Windows path, no trailing backslash). A
+// value with a line break is an error.
+bool ExpandPublisherRegistry(const PublisherStageManifest& manifest, const std::string& title_folder,
+                             std::vector<PublisherRegistryValue>* values, std::string* reason);
+
 bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const PublisherTitleSpec& title,
                              const std::string& runtime_path, std::vector<std::string>* lines, std::string* reason);
 

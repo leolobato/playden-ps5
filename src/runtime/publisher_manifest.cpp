@@ -124,7 +124,8 @@ bool Arch(const Value& parent, const char* key, std::optional<StageArch>* out, b
 
 bool ParseAccount(const Value& root, PublisherAccountSpec* account, std::string* reason) {
   const Value* object = nullptr;
-  if (!Object(root, "account", true, &object, "", reason)) return false;
+  if (!Object(root, "account", false, &object, "", reason)) return false;
+  if (!object) return true;  // a publisher without sign-in
   const std::string at = "account.";
   if (!String(*object, "name", true, &account->name, at, reason)) return false;
   if (account->name.empty() || HasControl(account->name)) return Fail(reason, "account.name must be a name");
@@ -194,6 +195,10 @@ bool ParseTitles(const Value& root, std::map<std::string, PublisherTitleSpec>* t
       return false;
     if (HasControl(title.args)) return Fail(reason, at + "args holds a control character");
     if (!Path(value, "program", false, &title.program, at, reason)) return false;
+    if (!String(value, "program_args", false, &title.program_args, at, reason)) return false;
+    if (HasControl(title.program_args) || title.program_args.size() > kMaxTitleVarBytes)
+      return Fail(reason, at + "program_args must be a single line of up to 256 bytes");
+    if (value.Find("program_args") && title.program.empty()) return Fail(reason, at + "program_args needs program");
     if (const auto* status = value.Find("status")) {
       if (!status->is_string() || status->text() != "untested") return Fail(reason, at + "status must be \"untested\"");
       title.untested = true;
@@ -236,7 +241,12 @@ bool ParseFiles(const Value& root, std::vector<PublisherStageFile>* files, std::
       if (!String(entry, "text", true, &text, at, reason)) return false;
       file.text = std::move(text);
     }
-    if (file.source.has_value() == file.text.has_value()) return Fail(reason, at + "needs exactly one of source and text");
+    if (entry.Find("vendor")) {
+      file.vendor.emplace();
+      if (!String(entry, "vendor", true, &*file.vendor, at, reason)) return false;
+    }
+    if (file.source.has_value() + file.text.has_value() + file.vendor.has_value() != 1)
+      return Fail(reason, at + "needs exactly one of source, text and vendor");
     if (!Path(entry, "target", true, &file.target, at, reason) ||
         !Path(entry, "keep_original", false, &file.keep_original, at, reason) ||
         !Arch(entry, "arch", &file.arch, false, at, reason))
@@ -459,6 +469,110 @@ bool ParseHelper(const Value& root, std::optional<PublisherHelperSpec>* helper, 
   return true;
 }
 
+// A registry value's text with ${title_folder} replaced; any other ${...} is an error.
+bool ExpandRegistryText(const std::string& text, const std::string& title_folder, std::string* out, std::string* reason) {
+  out->clear();
+  std::size_t at = 0;
+  for (;;) {
+    const auto open = text.find("${", at);
+    out->append(text, at, open == std::string::npos ? std::string::npos : open - at);
+    if (open == std::string::npos) return true;
+    const auto close = text.find('}', open + 2);
+    if (close == std::string::npos || text.compare(open + 2, close - open - 2, "title_folder") != 0)
+      return Fail(reason, "registry values may only use ${title_folder}: " + text);
+    out->append(title_folder);
+    at = close + 1;
+  }
+}
+
+bool ParseRegistry(const Value& root, std::vector<PublisherRegistryValue>* registry, std::string* reason) {
+  const auto* list = root.Find("registry");
+  if (!list) return true;
+  if (!list->is_array() || list->array().empty() || list->array().size() > kMaxFieldNames)
+    return Fail(reason, "registry must be a list of 1 to 16 values");
+  for (std::size_t index = 0; index < list->array().size(); ++index) {
+    const auto& entry = list->array()[index];
+    const std::string at = "registry[" + std::to_string(index) + "].";
+    if (!entry.is_object() || !UniqueKeys(entry)) return Fail(reason, "registry[" + std::to_string(index) + "] must be an object");
+    for (const auto& member : entry.object())
+      if (member.first != "key" && member.first != "name" && member.first != "value")
+        return Fail(reason, "unknown key " + at + member.first);
+    PublisherRegistryValue value;
+    if (!String(entry, "key", true, &value.key, at, reason) || !String(entry, "name", true, &value.name, at, reason) ||
+        !String(entry, "value", true, &value.value, at, reason))
+      return false;
+    // Machine keys below Software only, each part named: "Software\\Publisher\\Launcher".
+    bool parts = value.key.size() <= 256 && !HasControl(value.key) && value.key.find('/') == std::string::npos &&
+                 Lower(value.key).rfind("software\\", 0) == 0 && value.key.back() != '\\';
+    for (std::size_t i = 1; parts && i < value.key.size(); ++i)
+      if (value.key[i] == '\\' && value.key[i - 1] == '\\') parts = false;
+    if (!parts) return Fail(reason, at + "key must be a key below Software\\");
+    if (value.name.empty() || value.name.size() > 64 || HasControl(value.name))
+      return Fail(reason, at + "name must be a name of up to 64 bytes");
+    std::string expanded;
+    if (value.value.size() > 512 || HasControl(value.value)) return Fail(reason, at + "value must be a single line of up to 512 bytes");
+    if (!ExpandRegistryText(value.value, "", &expanded, reason)) return false;
+    registry->push_back(std::move(value));
+  }
+  return true;
+}
+
+bool Sha256Hex(std::string_view text) {
+  return text.size() == 64 &&
+         std::all_of(text.begin(), text.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); });
+}
+
+bool ParseVendor(const Value& root, std::optional<PublisherVendorSpec>* vendor, std::string* reason) {
+  const Value* object = nullptr;
+  if (!Object(root, "vendor", false, &object, "", reason)) return false;
+  if (!object) return true;
+  for (const auto& entry : object->object())
+    if (entry.first != "label" && entry.first != "url" && entry.first != "max_bytes" && entry.first != "format" &&
+        entry.first != "files")
+      return Fail(reason, "unknown key vendor." + entry.first);
+  PublisherVendorSpec spec;
+  std::string format;
+  if (!String(*object, "label", true, &spec.label, "vendor.", reason) ||
+      !String(*object, "url", true, &spec.url, "vendor.", reason) ||
+      !String(*object, "format", true, &format, "vendor.", reason))
+    return false;
+  if (spec.label.empty() || HasControl(spec.label)) return Fail(reason, "vendor.label must be a name");
+  if (spec.url.size() > 2048 || spec.url.rfind("https://", 0) != 0 || spec.url.size() == 8 || HasControl(spec.url) ||
+      spec.url.find(' ') != std::string::npos)
+    return Fail(reason, "vendor.url must be an https:// address without spaces");
+  if (format != "nsis") return Fail(reason, "vendor.format must be nsis");
+  const auto* max = object->Find("max_bytes");
+  const auto bytes = max ? max->AsUint64() : std::nullopt;
+  if (!bytes || *bytes == 0 || *bytes > (1ull << 30)) return Fail(reason, "vendor.max_bytes must be 1 to 1073741824");
+  spec.max_bytes = *bytes;
+  const Value* files = nullptr;
+  if (!Object(*object, "files", true, &files, "vendor.", reason)) return false;
+  if (files->object().empty() || files->object().size() > kMaxFieldNames)
+    return Fail(reason, "vendor.files must name 1 to 16 files");
+  for (const auto& [name, hashes] : files->object()) {
+    const bool plain = !name.empty() && name.size() <= 64 && name != "." && name != ".." &&
+                       std::all_of(name.begin(), name.end(), [](unsigned char c) {
+                         return std::isalnum(c) || c == '.' || c == '_' || c == '-';
+                       });
+    if (!plain) return Fail(reason, "vendor.files keys must be plain file names: " + name);
+    if (!hashes.is_array() || hashes.array().empty() || hashes.array().size() > kMaxFieldNames)
+      return Fail(reason, "vendor.files." + name + " must list 1 to 16 SHA-256 values");
+    auto& accepted = spec.files[name];
+    for (const auto& hash : hashes.array()) {
+      if (!hash.is_string() || !Sha256Hex(hash.text()))
+        return Fail(reason, "vendor.files." + name + " must hold lowercase hex SHA-256 values");
+      accepted.push_back(hash.text());
+    }
+  }
+  // A block of the installer becomes the file whose list holds its hash: one hash can't name two files.
+  std::set<std::string> seen;
+  for (const auto& [name, accepted] : spec.files)
+    for (const auto& hash : accepted)
+      if (!seen.insert(hash).second) return Fail(reason, "vendor.files lists a SHA-256 twice");
+  *vendor = std::move(spec);
+  return true;
+}
+
 }  // namespace
 
 bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* manifest, std::string* reason) {
@@ -470,7 +584,7 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
   if (!parsed->is_object() || !UniqueKeys(*parsed)) return Fail(reason, "must be a JSON object");
   static const std::set<std::string_view> kKeys = {"version", "account", "signin", "refresh", "runtime", "titles",
                                                    "files", "ini", "credential_file", "status",
-                                                   "covered_installers", "helper"};
+                                                   "covered_installers", "helper", "registry", "vendor"};
   for (const auto& entry : parsed->object())
     if (!kKeys.count(entry.first)) return Fail(reason, "unknown key " + entry.first);
   const auto* version = parsed->Find("version");
@@ -484,9 +598,19 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
   if (!ParseRefresh(*parsed, result.account, &result.refresh, reason)) return false;
   if (!ParseRuntime(*parsed, &result.runtime, reason) || !ParseTitles(*parsed, &result.titles, reason) ||
       !ParseFiles(*parsed, &result.files, reason) || !ParseIni(*parsed, result, &result.ini, reason) ||
-      !Path(*parsed, "credential_file", true, &result.credential_file, "", reason) ||
-      !ParseStatus(*parsed, &result.status, reason) || !ParseHelper(*parsed, &result.helper, reason))
+      !Path(*parsed, "credential_file", false, &result.credential_file, "", reason) ||
+      !ParseStatus(*parsed, &result.status, reason) || !ParseHelper(*parsed, &result.helper, reason) ||
+      !ParseRegistry(*parsed, &result.registry, reason) || !ParseVendor(*parsed, &result.vendor, reason))
     return false;
+  // Sign-in: an account and the file its credential goes to, or neither (and then nothing that needs a sign-in).
+  const bool account = parsed->Find("account") != nullptr;
+  if (account != (parsed->Find("credential_file") != nullptr))
+    return Fail(reason, account ? "credential_file is missing" : "account is missing");
+  if (!account && (signin || result.refresh || result.status))
+    return Fail(reason, "signin, refresh and status need an account");
+  for (const auto& file : result.files)
+    if (file.vendor && (!result.vendor || !result.vendor->files.count(*file.vendor)))
+      return Fail(reason, "files names a vendor file the vendor section doesn't list: " + *file.vendor);
   if (const auto* covered = parsed->Find("covered_installers")) {
     if (!covered->is_array() || covered->array().size() > kMaxFieldNames)
       return Fail(reason, "covered_installers must be a list of up to 16 paths");
@@ -514,7 +638,8 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
       return Fail(reason, "the title folder path " + file.keep_original + " is used twice");
   }
   if (result.ini && !claim(result.ini->target)) return Fail(reason, "the title folder path " + result.ini->target + " is used twice");
-  if (!claim(result.credential_file)) return Fail(reason, "the title folder path " + result.credential_file + " is used twice");
+  if (!result.credential_file.empty() && !claim(result.credential_file))
+    return Fail(reason, "the title folder path " + result.credential_file + " is used twice");
   if (result.status && !claim(result.status->file)) return Fail(reason, "the title folder path " + result.status->file + " is used twice");
   if (result.status && !result.status->detail.empty() && !claim(result.status->detail))
     return Fail(reason, "the title folder path " + result.status->detail + " is used twice");
@@ -547,6 +672,21 @@ bool LoadPublisherStageManifest(const std::string& directory, PublisherStageMani
   ::close(fd);
   if (!ok) return Fail(reason, "cannot read " + path);
   return ParsePublisherStageManifest(bytes, manifest, reason);
+}
+
+bool ExpandPublisherRegistry(const PublisherStageManifest& manifest, const std::string& title_folder,
+                             std::vector<PublisherRegistryValue>* values, std::string* reason) {
+  values->clear();
+  if (HasControl(title_folder)) return Fail(reason, "the title folder holds a line break");
+  for (const auto& value : manifest.registry) {
+    PublisherRegistryValue expanded = value;
+    if (!ExpandRegistryText(value.value, title_folder, &expanded.value, reason)) {
+      values->clear();
+      return false;
+    }
+    values->push_back(std::move(expanded));
+  }
+  return true;
 }
 
 bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const PublisherTitleSpec& title,

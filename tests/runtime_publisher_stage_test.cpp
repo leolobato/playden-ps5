@@ -370,6 +370,47 @@ void RestoreTakesBackEntriesTheManifestDropped() {
 
 }  // namespace
 
+// A publisher without sign-in whose files partly come from its own download (vendor), kept in a folder of Playden's.
+void VendorFilesAndNoAccount() {
+  Fixture f;
+  const std::string manifest_text = std::string(R"({
+    "version": 1,
+    "titles": { "5000": { "arch": "x86", "args": "" } },
+    "files": [
+      { "source": "proxy32.dll", "target": ".pub/proxy.dll" },
+      { "vendor": "real.dll", "target": ".pub/proxy_real.dll" }
+    ],
+    "vendor": { "label": "Pub", "url": "https://example.com/s.exe", "max_bytes": 1000, "format": "nsis",
+                "files": { "real.dll": [")") + std::string(64, 'a') + R"("] } }
+  })";
+  PublisherStageManifest manifest;
+  std::string reason;
+  CHECK(ParsePublisherStageManifest(manifest_text, &manifest, &reason));
+  const auto vendor = f.root / "vendor";
+  Write(vendor / "real.dll", "vendor-real");
+  // Without the vendor folder the stage fails and places nothing of the vendor's.
+  auto result = ApplyPublisherStage(manifest, f.pack.string(), f.title.string(), "5000", "");
+  CHECK(!result.ok && result.message.find("real.dll") != std::string::npos);
+  CHECK(!fs::exists(f.title / ".pub/proxy_real.dll"));
+  result = ApplyPublisherStage(manifest, f.pack.string(), f.title.string(), "5000", "", vendor.string());
+  CHECK(result.ok);
+  CHECK(Read(f.title / ".pub/proxy.dll") == "proxy-32" && Read(f.title / ".pub/proxy_real.dll") == "vendor-real");
+  // No account: writing a credential is refused, removing one is nothing to do.
+  std::string value = "secret";
+  CHECK(!WritePublisherCredential(manifest, f.title.string(), value, &reason) && value.find("secret") == std::string::npos);
+  CHECK(RemovePublisherCredential(manifest, f.title.string(), &reason));
+  // Restore without the vendor folder (its download gone): the record says the file is Playden's.
+  result = RestorePublisherStage(manifest, f.pack.string(), f.title.string(), "5000");
+  CHECK(result.ok);
+  CHECK(!fs::exists(f.title / ".pub/proxy_real.dll") && !fs::exists(f.title / ".pub/proxy.dll"));
+  CHECK(fs::exists(f.title / "game.exe"));
+  // A vendor target the game holds with other bytes stays.
+  CHECK(ApplyPublisherStage(manifest, f.pack.string(), f.title.string(), "5000", "", vendor.string()).ok);
+  Write(f.title / ".pub/proxy_real.dll", "game-own");
+  CHECK(RestorePublisherStage(manifest, f.pack.string(), f.title.string(), "5000").ok);
+  CHECK(Read(f.title / ".pub/proxy_real.dll") == "game-own");
+}
+
 int main() {
   FirstStagePlacesEverything();
   ExistingFolderModesStay();
@@ -388,6 +429,7 @@ int main() {
   IdenticalGameFileIsNotRecorded();
   RestoreFromTheRecordAlone();
   RestoreTakesBackEntriesTheManifestDropped();
+  VendorFilesAndNoAccount();
   std::puts("runtime_publisher_stage_test passed");
   return 0;
 }

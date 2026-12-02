@@ -14,8 +14,9 @@ namespace playden::runtime {
 // publisher-pack-download feature is on (runtime/publisher_pack_install.h). Each Playden build
 // accepts exactly one pack version, pinned below: one helper release, whose tree hash is computed
 // as the macOS Playden's PublisherAssetCache does.
-enum class Publisher { kRockstar };
-inline constexpr Publisher kPublishers[] = {Publisher::kRockstar};
+// Ubisoft Connect's games need no account: its pack answers the game offline (stage manifest without sign-in).
+enum class Publisher { kRockstar, kUbisoft };
+inline constexpr Publisher kPublishers[] = {Publisher::kRockstar, Publisher::kUbisoft};
 
 struct PublisherRelease {
   Publisher publisher = Publisher::kRockstar;
@@ -32,8 +33,8 @@ inline constexpr const char* kPublisherPackRoot = "/data/playden/publisher";
 inline constexpr const char* kPublisherWorkRoot = "/data/playden/publisher-work";
 inline constexpr const char* kPublisherCacheRoot = "/data/playden/publisher-work/cache";
 const std::vector<PublisherRelease>& PinnedPublisherReleases();
-// The pin of one publisher's archive: every publisher has one.
-const PublisherRelease& PinnedPublisherRelease(Publisher publisher);
+// The pin of one publisher's archive; nullptr when this build pins none for it (its games can't be staged yet).
+const PublisherRelease* PinnedPublisherRelease(Publisher publisher);
 const char* PublisherName(Publisher publisher);  // "Rockstar"
 
 // A pack an earlier Playden build pinned: its version folder name and its archive's pins.

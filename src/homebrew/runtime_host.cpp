@@ -143,6 +143,7 @@ std::string SteamLibraryFolder(const rt::KitCapabilities& kit, const rt::Runtime
 std::string PublisherDisplayName(rt::Publisher publisher) {
   switch (publisher) {
     case rt::Publisher::kRockstar: return "Rockstar Games";
+    case rt::Publisher::kUbisoft: return "Ubisoft Connect";
   }
   return rt::PublisherName(publisher);
 }
@@ -7571,7 +7572,13 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
     if (!record.launch_path.empty()) targets.push_back(record.launch_path);
     const auto root = HostPath(record.install_path);
     const auto detected = rt::DetectPublisher(root.string(), targets);
-    if (detected.found) {
+    // A publisher this build has no pack for (Ubisoft before its pack is pinned) leaves its games as they were.
+    if (detected.found && !config_.publisher_release && !rt::PinnedPublisherRelease(detected.publisher) &&
+        std::none_of(config_.earlier_publisher_packs.begin(), config_.earlier_publisher_packs.end(),
+                     [&](const rt::PublisherPackPin& pin) { return pin.release.publisher == detected.publisher; })) {
+      Log("publisher app=" + std::to_string(record.runtime_number) + " publisher=" + rt::PublisherSlug(detected.publisher) +
+          " ignored: this Playden has no pack for it evidence=" + detected.evidence);
+    } else if (detected.found) {
       result = InstallPublisher{detected.publisher,
                                 (detected.title_directory.empty() ? root : root / detected.title_directory).string(),
                                 record.install_path};
@@ -7627,10 +7634,11 @@ void RuntimeHost::OfferPublisherHints(Composition& c, rt::Publisher publisher) {
 
 std::string RuntimeHost::LoadPublisher(Composition& c, rt::Publisher publisher) {
   // This build's archive as it is on disk: its size and time, or "" when it isn't there.
+  const auto* pinned_release = rt::PinnedPublisherRelease(publisher);
   const auto pinned_stamp = [&] {
     struct stat info{};
-    const auto pinned = HostPath(config_.publisher_root) / rt::kPublisherPackVersion /
-                        rt::PinnedPublisherRelease(publisher).archive;
+    if (!pinned_release) return std::string();
+    const auto pinned = HostPath(config_.publisher_root) / rt::kPublisherPackVersion / pinned_release->archive;
     if (lstat(pinned.c_str(), &info) != 0 || !S_ISREG(info.st_mode)) return std::string();
     return std::to_string(static_cast<std::uint64_t>(info.st_size)) + ":" +
            std::to_string(static_cast<std::int64_t>(info.st_mtime));
@@ -7654,7 +7662,10 @@ std::string RuntimeHost::LoadPublisher(Composition& c, rt::Publisher publisher) 
     const auto root = HostPath(config_.publisher_root).string();
     // The check hashes every archive of the pack: once while it passes. A pack that is missing
     // costs nothing to look for again (the player may upload it while Playden runs).
-    if (!c.publisher_pack || !rt::PublisherSupported(*c.publisher_pack, publisher)) {
+    if (!pinned_release) {
+      // This build has no pack for the publisher yet (nor did an earlier one).
+      release.message = "This Playden can't start games from " + name + " yet.";
+    } else if (!c.publisher_pack || !rt::PublisherSupported(*c.publisher_pack, publisher)) {
       auto status = rt::CheckPublisherPack(root);
       Log("publisher pack " + status.message);
       if (!rt::PublisherSupported(status, publisher) && config_.publisher_pack_download)
@@ -7672,7 +7683,7 @@ std::string RuntimeHost::LoadPublisher(Composition& c, rt::Publisher publisher) 
       const auto cache = HostPath(config_.publisher_cache_root.empty() ? config_.publisher_work_root + "/cache"
                                                                        : config_.publisher_cache_root);
       std::string directory, reason;
-      if (rt::PreparePublisherRelease(root, cache.string(), rt::PinnedPublisherRelease(publisher), &directory, &reason)) {
+      if (rt::PreparePublisherRelease(root, cache.string(), *pinned_release, &directory, &reason)) {
         release.ok = true;
         release.directory = directory;
       } else {
@@ -7930,6 +7941,8 @@ std::string RuntimeHost::PlacePublisherCredential(Composition& c, const rt::Runt
       return "This game hasn't been tested with Playden yet.";
     }
   }
+  // A publisher without sign-in (Ubisoft Connect offline): nothing to place.
+  if (!loaded.manifest.needs_account()) return {};
   // The game gets a credential only minutes old when the pack can renew it (an expired one is refused below).
   RenewPublisher(c, game->publisher, true);
   const auto account = rt::LoadPublisherAccount(root, game->publisher);
@@ -8230,6 +8243,7 @@ void RuntimeHost::PublishPublishers(Composition& c) {
       if (!manifest.signin_page.empty()) view.signin_page = loaded->second.directory + "/" + manifest.signin_page;
       if (manifest.runtime) view.runtime_label = manifest.runtime->label;
       view.launcher = manifest.helper.has_value();
+      view.needs_account = manifest.needs_account();
       for (const auto& [app, title] : manifest.titles) {
         const auto number = static_cast<std::uint32_t>(std::stoul(app));  // the parser keeps ids within 32 bits
         view.listed_titles.insert(number);

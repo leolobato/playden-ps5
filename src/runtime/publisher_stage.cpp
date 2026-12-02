@@ -197,11 +197,19 @@ bool WriteAt(const std::string& dir, const std::string& name, const std::string&
   return ok;
 }
 
-// The bytes a files entry places: the pack file or the literal text.
-bool Content(const PublisherStageFile& file, const std::string& pack, std::string* bytes, std::string* reason) {
+// The bytes a files entry places: the pack file, the literal text, or the publisher's own file Playden keeps in
+// vendor_dir.
+bool Content(const PublisherStageFile& file, const std::string& pack, const std::string& vendor_dir, std::string* bytes,
+             std::string* reason) {
   if (file.text) {
     *bytes = *file.text;
     return true;
+  }
+  if (file.vendor) {
+    errno = 0;
+    if (!vendor_dir.empty() && ReadAt(vendor_dir, *file.vendor, kMaxSourceBytes, bytes)) return true;
+    *reason = "the publisher file " + *file.vendor + " is missing or unreadable" + Why(errno);
+    return false;
   }
   std::string name;
   const Folder dir = OpenParent(Folder{pack, true, 0}, *file.source, false, &name);
@@ -397,7 +405,7 @@ bool RestoreUnlisted(const Folder& root, const StageRecord& record, const std::s
 
 PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
                                          const std::string& title_folder, const std::string& app_id,
-                                         const std::string& runtime_path) {
+                                         const std::string& runtime_path, const std::string& vendor_dir) {
   PublisherStageResult result;
   const auto title = manifest.titles.find(app_id);
   if (title == manifest.titles.end()) return Failed(std::move(result), "the pack doesn't list app " + app_id);
@@ -412,7 +420,7 @@ PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest,
     if (file.target == kPublisherStageRecordName || file.keep_original == kPublisherStageRecordName)
       return Failed(std::move(result), file.target + " is Playden's own record");
     std::string bytes, reason, name;
-    if (!Content(file, pack.get(), &bytes, &reason)) return Failed(std::move(result), reason);
+    if (!Content(file, pack.get(), vendor_dir, &bytes, &reason)) return Failed(std::move(result), reason);
     const auto hash = HashArtifactBytes(bytes).value_or(std::string());
     if (hash.empty()) return Failed(std::move(result), "the pack file for " + file.target + " can't be hashed");
     const Folder dir = OpenParent(root, file.target, true, &name);
@@ -489,7 +497,8 @@ PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest,
 }
 
 PublisherStageResult RestorePublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
-                                           const std::string& title_folder, const std::string& app_id) {
+                                           const std::string& title_folder, const std::string& app_id,
+                                           const std::string& vendor_dir) {
   PublisherStageResult result;
   const auto listed = manifest.titles.find(app_id);
   const PublisherTitleSpec* title = listed == manifest.titles.end() ? nullptr : &listed->second;
@@ -507,12 +516,14 @@ PublisherStageResult RestorePublisherStage(const PublisherStageManifest& manifes
   for (auto file = manifest.files.rbegin(); file != manifest.files.rend(); ++file) {
     if (!ArchMatches(*file, title)) continue;
     std::string bytes, reason, name;
-    if (!Content(*file, pack.get(), &bytes, &reason)) return Failed(std::move(result), reason);
+    // A publisher's own file Playden no longer has is known by the record alone.
+    const bool known = Content(*file, pack.get(), vendor_dir, &bytes, &reason);
+    if (!known && !file->vendor) return Failed(std::move(result), reason);
     bool missing = false;
     Folder dir = OpenParent(root, file->target, false, &name, &missing);
     if (!dir.ok() && !missing)
       return Failed(std::move(result), "the folder of " + file->target + " can't be used" + Why(dir.error));
-    auto found = missing ? Found::kMissing : Compare(dir.get(), name, bytes);
+    auto found = missing ? Found::kMissing : known ? Compare(dir.get(), name, bytes) : Found::kDifferent;
     if (found == Found::kNotFile) return Failed(std::move(result), file->target + " is not a plain file");
     // A file an earlier pack placed (the record has its hash) is ours as well.
     if (const auto recorded = record.placed.find(file->target);
@@ -553,7 +564,7 @@ PublisherStageResult RestorePublisherStage(const PublisherStageManifest& manifes
   if (!RestoreUnlisted(root, record, known, &result.changed, &reason)) return Failed(std::move(result), reason);
   if (manifest.ini && !RemoveRegular(root, manifest.ini->target, &result.changed, &reason))
     return Failed(std::move(result), reason);
-  if (!RemoveRegular(root, manifest.credential_file, &result.changed, &reason))
+  if (!manifest.credential_file.empty() && !RemoveRegular(root, manifest.credential_file, &result.changed, &reason))
     return Failed(std::move(result), reason);
   if (!record.credential.empty() && record.credential != manifest.credential_file &&
       !RemoveRegular(root, record.credential, &result.changed, &reason))
@@ -587,6 +598,11 @@ bool WritePublisherCredential(const PublisherStageManifest& manifest, const std:
                               std::string& value, std::string* reason) {
   std::string bytes = value + "\n";
   ZeroizeSecret(value);
+  if (manifest.credential_file.empty()) {
+    ZeroizeSecret(bytes);
+    if (reason) *reason = "the pack has no credential file";
+    return false;
+  }
   const auto fail = [&](std::string text) {
     ZeroizeSecret(bytes);
     if (reason) *reason = std::move(text);
@@ -607,6 +623,7 @@ bool WritePublisherCredential(const PublisherStageManifest& manifest, const std:
 
 bool RemovePublisherCredential(const PublisherStageManifest& manifest, const std::string& title_folder,
                                std::string* reason) {
+  if (manifest.credential_file.empty()) return true;
   const Folder root = OpenFolder(title_folder);
   if (!root.ok()) {
     if (root.error == ENOENT) return true;

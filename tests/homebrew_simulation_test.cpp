@@ -2036,6 +2036,13 @@ void publisher_sign_in_scenarios(const std::filesystem::path& fixtures, const st
           "publisher: signed in");
     check(simulation.scenario("publisher-account-expired") && row("settings-publisher-rockstar")->value == "Sign-in expired",
           "publisher: expired");
+    // A publisher without sign-in (Ubisoft Connect, offline): a status row with nothing to choose.
+    check(simulation.scenario("publisher-no-sign-in") && row("settings-publisher-ubisoft") &&
+              row("settings-publisher-ubisoft")->value == "No sign-in needed" &&
+              row("settings-publisher-ubisoft")->kind == RowKind::Status && !row("settings-publisher-ubisoft")->enabled &&
+              row("settings-publisher-ubisoft")->action.empty() &&
+              row("settings-publisher-rockstar")->value == "Not signed in",
+          "publisher: no sign-in needed");
     const std::pair<const char*, const char*> screens[] = {
         {"publisher-sign-in", "Waiting for the page to open"}, {"publisher-sign-in-connected", "Page opened"},
         {"publisher-sign-in-checking", "Checking your Rockstar Games account"},

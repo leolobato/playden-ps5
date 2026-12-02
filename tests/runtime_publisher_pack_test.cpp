@@ -259,14 +259,15 @@ int main(int argc, char** argv) {
       CHECK(order(pin.version) < previous);
       previous = order(pin.version);
       CHECK(pin.release.archive == "playden-rgschost-" + pin.version + ".tzst");
-      CHECK(pin.release.archive != PinnedPublisherRelease(pin.release.publisher).archive);
+      CHECK(!PinnedPublisherRelease(pin.release.publisher) ||
+            pin.release.archive != PinnedPublisherRelease(pin.release.publisher)->archive);
       CHECK(pin.release.sha256.size() == 64 && pin.release.tree_sha256.size() == 64 && pin.release.size > 0);
     }
   }
 
   // The pinned releases: the Rockstar archive alone.
   CHECK(PinnedPublisherReleases().size() == 1);
-  CHECK(PinnedPublisherRelease(Publisher::kRockstar).archive == "playden-rgschost-20261126.1.tzst");
+  CHECK(PinnedPublisherRelease(Publisher::kRockstar)->archive == "playden-rgschost-20261126.1.tzst");
   CHECK(std::string(kPublisherPackVersion) == "20261126.1");
   // dependencies.lock.json (read by the upload tool) pins the same pack.
   if (argc > 1) {

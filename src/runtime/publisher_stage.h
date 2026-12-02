@@ -29,18 +29,21 @@ struct PublisherStageResult {
 // already exists. Otherwise it is the game's own file (or its update) and moves to keep_original
 // first, replacing an older copy there. runtime_path is the Windows path of the runtime's version folder ("" when
 // the manifest has no runtime). A title the manifest doesn't list is refused. pack_dir: the
-// unpacked release the sources come from. The credential file is not written here.
+// unpacked release the sources come from; vendor_dir: the folder holding the publisher's own files (vendor entries),
+// "" when the manifest has none. The credential file is not written here.
 PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
                                          const std::string& title_folder, const std::string& app_id,
-                                         const std::string& runtime_path);
+                                         const std::string& runtime_path, const std::string& vendor_dir = {});
 
 // Undoes ApplyPublisherStage: for each files entry in reverse, its keep_original goes back over
 // the target, or a target with the pack's bytes (or the bytes the record says Playden placed) is
 // removed; then the ini, the credential file and the record are removed. A target the game changed
 // since (other bytes) stays, and so does its kept copy.
-// Folders stay. With an app id the manifest lists, only entries of its arch are undone.
+// Folders stay. With an app id the manifest lists, only entries of its arch are undone. A vendor entry whose file
+// vendor_dir doesn't hold is removed when it still has the bytes the record says Playden placed.
 PublisherStageResult RestorePublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
-                                           const std::string& title_folder, const std::string& app_id);
+                                           const std::string& title_folder, const std::string& app_id,
+                                           const std::string& vendor_dir = {});
 
 // Undoes what the record in the title folder lists, without a manifest (the pack can't be loaded):
 // each recorded target gets its kept original back, or is removed when it still holds the bytes

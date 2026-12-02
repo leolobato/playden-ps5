@@ -90,6 +90,39 @@ int main() {
   Write(base / "title.rgl", "RGLM");
   CHECK(!Detect(root, {"../x.exe"}).found);
 
+  // Ubisoft Connect: a loader beside the launch target (Far Cry 3: bin\upc_r1_loader.dll), names and folders matched
+  // without case; its files go in the root.
+  root = fresh();
+  Write(root / "bin/FC3UpdaterSteam.exe", "MZ");
+  Write(root / "bin/upc_r1_loader.dll", "MZ");
+  found = Detect(root, {"bin\\FC3UpdaterSteam.exe"});
+  CHECK(found.found && found.publisher == Publisher::kUbisoft && found.title_directory.empty());
+  CHECK(found.evidence == "Ubisoft: bin/upc_r1_loader.dll");
+  CHECK(Detect(root, {"BIN/fc3updatersteam.exe"}).publisher == Publisher::kUbisoft);
+  CHECK(Detect(root, {"./bin/x.exe"}).found);
+  // Not in other folders, nor through a target that climbs out or a publisher URI.
+  CHECK(!Detect(root).found);
+  CHECK(!Detect(root, {"../bin/x.exe"}).found);
+  CHECK(!Detect(root, {"uplay://launch/46/0"}).found);
+  CHECK(!Detect(root, {"missing/x.exe"}).found);
+  // In the root, any loader of the list, any case.
+  for (const char* name : {"upc_r2_loader64.dll", "UPC_R2_LOADER.DLL", "uplay_r1_loader64.dll", "uplay_r1_loader.dll",
+                           "ubiorbitapi_r2_loader.dll"}) {
+    root = fresh();
+    Write(root / name, "MZ");
+    found = Detect(root);
+    CHECK(found.found && found.publisher == Publisher::kUbisoft);
+  }
+  // EA wins, then Rockstar.
+  CHECK(!Detect(root, {"link2ea://x"}).found);
+  Write(root / "socialclub.dll", "MZ");
+  CHECK(Detect(root).publisher == Publisher::kRockstar);
+  // A loader folder reached through a link is not used.
+  root = fresh();
+  Write(base / "ubi/upc_r1_loader.dll", "MZ");
+  fs::create_directory_symlink(base / "ubi", root / "bin");
+  CHECK(!Detect(root, {"bin/game.exe"}).found);
+
   // A missing folder is simply not a publisher game.
   CHECK(!Detect(base / "missing").found);
 

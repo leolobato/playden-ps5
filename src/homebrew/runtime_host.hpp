@@ -407,6 +407,7 @@ struct RuntimePublisherView {
   std::string signin_page;    // the pack's sign-in page (host path), "" when it has none
   std::string runtime_label;  // the runtime the pack makes from games' installers, "" when none
   bool launcher = false;      // the pack runs a launcher beside its games (stage manifest "helper")
+  bool needs_account = true;  // false: the pack starts its games without a sign-in (no account in its manifest)
   std::set<std::uint32_t> listed_titles;    // Steam app ids the pack lists (once the pack is loaded)
   std::set<std::uint32_t> untested_titles;  // of those, the ones it marks untested
 };

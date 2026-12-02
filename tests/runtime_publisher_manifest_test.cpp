@@ -344,9 +344,83 @@ int main() {
                             "\"program\": \"L.exe\", \"ready\": \"r\", \"identity\": \"steam\""})
       CHECK(!Parses(helper(bad)));
   }
+  // A publisher without sign-in: no account and no credential file, with registry values and files taken from the
+  // publisher's own installer (vendor).
+  {
+    const std::string kHash1(64, 'a'), kHash2(64, 'b'), kHash3(64, 'c');
+    const std::string open_manifest = R"({
+      "version": 1,
+      "titles": {
+        "5000": { "arch": "x86", "args": "", "program": "bin/game.exe", "program_args": "-session one",
+                  "vars": { "appid": "5000" } }
+      },
+      "files": [
+        { "source": "proxy.dll", "target": ".pub/proxy.dll", "arch": "x86" },
+        { "vendor": "real.dll", "target": ".pub/proxy_real.dll", "arch": "x86" }
+      ],
+      "ini": { "target": ".pub/proxy.ini", "lines": ["appid=${title.appid}"] },
+      "registry": [ { "key": "Software\\Pub\\Launcher", "name": "InstallDir", "value": "${title_folder}\\.pub\\" } ],
+      "vendor": {
+        "label": "Pub Connect", "url": "https://example.com/setup.exe", "max_bytes": 400000000, "format": "nsis",
+        "files": { "real.dll": [")" + kHash1 + R"(", ")" + kHash2 + R"("], "other.dll": [")" + kHash3 + R"("] }
+      },
+      "covered_installers": ["PubSetup.exe"]
+    })";
+    PublisherStageManifest open;
+    CHECK(ParsePublisherStageManifest(open_manifest, &open, &reason));
+    CHECK(!open.needs_account() && open.credential_file.empty() && open.account.name.empty());
+    CHECK(open.titles.at("5000").program == "bin/game.exe" && open.titles.at("5000").program_args == "-session one");
+    CHECK(open.files.size() == 2 && open.files[1].vendor == std::optional<std::string>("real.dll") && !open.files[1].source);
+    CHECK(open.registry.size() == 1 && open.registry[0].key == "Software\\Pub\\Launcher" && open.registry[0].name == "InstallDir");
+    CHECK(open.vendor && open.vendor->label == "Pub Connect" && open.vendor->max_bytes == 400000000);
+    CHECK((open.vendor->files.at("real.dll") == std::vector<std::string>{kHash1, kHash2}));
+    std::vector<PublisherRegistryValue> values;
+    CHECK(ExpandPublisherRegistry(open, "D:\\games\\5000", &values, &reason));
+    CHECK(values.size() == 1 && values[0].value == "D:\\games\\5000\\.pub\\");
+    CHECK(!ExpandPublisherRegistry(open, "D:\\a\nb", &values, &reason) && values.empty());
+    CHECK(manifest.needs_account() && manifest.registry.empty() && !manifest.vendor);
+
+    // Account and credential file together, and nothing that needs a sign-in without them.
+    CHECK(!Parses(Replace(open_manifest, R"("covered_installers")", R"("credential_file": "c.txt", "covered_installers")"), &reason));
+    CHECK(reason.find("account is missing") != std::string::npos);
+    CHECK(!Parses(Replace(kManifest, "\"credential_file\": \"credential.txt\",", ""), &reason));
+    CHECK(reason.find("credential_file is missing") != std::string::npos);
+    CHECK(!Parses(Replace(open_manifest, R"("covered_installers")", R"("signin": {"page": "p.html"}, "covered_installers")"), &reason));
+    CHECK(reason.find("need an account") != std::string::npos);
+    CHECK(!Parses(Replace(open_manifest, R"("covered_installers")",
+                          R"("status": {"file": ".pub/s", "expired": "x"}, "covered_installers")"), &reason));
+    // program_args only with a program, on one line.
+    CHECK(!Parses(Replace(open_manifest, R"("program": "bin/game.exe", )", ""), &reason));
+    CHECK(reason.find("program_args needs program") != std::string::npos);
+    CHECK(!Parses(Replace(open_manifest, "-session one", "-a\\nb")));
+    // Files: one source kind, and a vendor name the vendor section lists.
+    CHECK(!Parses(Replace(open_manifest, R"({ "vendor": "real.dll",)", R"({ "vendor": "real.dll", "text": "",)"), &reason));
+    CHECK(reason.find("exactly one of source, text and vendor") != std::string::npos);
+    CHECK(!Parses(Replace(open_manifest, R"("vendor": "real.dll")", R"("vendor": "missing.dll")"), &reason));
+    CHECK(reason.find("doesn't list") != std::string::npos);
+    // Registry: machine keys below Software, ${title_folder} only.
+    for (const char* bad : {R"("key": "System\\Pub")", R"("key": "Software\\")", R"("key": "Software\\\\Pub")",
+                            R"("key": "Software/Pub")", R"("key": "Software\\Pub\nX")"})
+      CHECK(!Parses(Replace(open_manifest, R"("key": "Software\\Pub\\Launcher")", bad)));
+    CHECK(!Parses(Replace(open_manifest, "${title_folder}", "${runtime}"), &reason));
+    CHECK(reason.find("${title_folder}") != std::string::npos);
+    CHECK(!Parses(Replace(open_manifest, R"("name": "InstallDir")", R"("name": "")")));
+    CHECK(!Parses(Replace(open_manifest, R"("name": "InstallDir")", R"("name": "InstallDir", "type": "dword")")));
+    CHECK(!Parses(Replace(open_manifest, R"([ { "key")", R"([ 1, { "key")")));
+    // Vendor: https, the NSIS format, a size cap, plain names and distinct lowercase SHA-256 values.
+    CHECK(!Parses(Replace(open_manifest, "https://example.com/setup.exe", "http://example.com/setup.exe")));
+    CHECK(!Parses(Replace(open_manifest, R"("format": "nsis")", R"("format": "7z")")));
+    CHECK(!Parses(Replace(open_manifest, "400000000", "0")));
+    CHECK(!Parses(Replace(open_manifest, "400000000", "2000000000")));
+    CHECK(!Parses(Replace(open_manifest, R"("other.dll")", R"("../other.dll")")));
+    CHECK(!Parses(Replace(open_manifest, kHash3, std::string(64, 'C'))));
+    CHECK(!Parses(Replace(open_manifest, kHash3, std::string(63, 'c'))));
+    CHECK(!Parses(Replace(open_manifest, kHash3, kHash1), &reason));
+    CHECK(reason.find("twice") != std::string::npos);
+    CHECK(!Parses(Replace(open_manifest, R"("format": "nsis")", R"("format": "nsis", "sha256": "x")")));
+  }
   CHECK(!Parses("[]"));
   CHECK(!Parses("{"));
-  CHECK(!Parses(Replace(kManifest, "\"credential_file\": \"credential.txt\",", "")));
   CHECK(!Parses(Replace(kManifest, "\"max_bytes\": 4096", "\"max_bytes\": \"4096\"")));
   CHECK(!Parses(Replace(kManifest, "\"max_bytes\": 4096", "\"max_bytes\": 32")));  // below stage max
   CHECK(!Parses(Replace(kManifest, "\"max_bytes\": 4096", "\"max_bytes\": 70000")));

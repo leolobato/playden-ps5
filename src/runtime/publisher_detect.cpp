@@ -61,6 +61,38 @@ bool StartsWithNoCase(const std::string& text, const std::string& prefix) {
   return text.size() >= prefix.size() && Lower(text.substr(0, prefix.size())) == prefix;
 }
 
+// The folder of a relative launch target ("bin\\Game.exe" -> "bin"), each part matched without case and never through
+// a link; nullopt when a part is missing, "..", or the target is not a relative path.
+std::optional<std::string> TargetFolder(const std::string& install_root, std::string target) {
+  std::replace(target.begin(), target.end(), '\\', '/');
+  if (target.empty() || target.front() == '/' || target.find("://") != std::string::npos || target.find(':') != std::string::npos)
+    return std::nullopt;
+  const auto slash = target.rfind('/');
+  if (slash == std::string::npos) return std::string();
+  std::string folder;
+  std::size_t begin = 0;
+  const auto parent = target.substr(0, slash);
+  for (;;) {
+    const auto end = parent.find('/', begin);
+    const auto part = parent.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
+    if (part == "..") return std::nullopt;
+    if (!part.empty() && part != ".") {
+      const auto listing = List(folder.empty() ? install_root : install_root + "/" + folder);
+      const auto wanted = Lower(part);
+      const auto match = std::find_if(listing.folders.begin(), listing.folders.end(),
+                                      [&](const std::string& name) { return Lower(name) == wanted; });
+      if (match == listing.folders.end()) return std::nullopt;
+      folder += (folder.empty() ? "" : "/") + *match;
+    }
+    if (end == std::string::npos) return folder;
+    begin = end + 1;
+  }
+}
+
+// The loaders Ubisoft Connect's SDK ships beside a game's program (the macOS PublisherPreparation list).
+constexpr const char* kUbisoftLoaders[] = {"upc_r2_loader64.dll", "upc_r2_loader.dll",    "upc_r1_loader.dll",
+                                           "uplay_r1_loader64.dll", "uplay_r1_loader.dll", "ubiorbitapi_r2_loader.dll"};
+
 }  // namespace
 
 PublisherDetection DetectPublisher(const std::string& install_root, const std::vector<std::string>& launch_targets) {
@@ -104,6 +136,21 @@ PublisherDetection DetectPublisher(const std::string& install_root, const std::v
       return found("title.rgl", candidate);
     for (const char* name : {"socialclub.dll", "socialclub64.dll"})
       if (FindFile(listing, name)) return found(name, candidate);
+  }
+
+  // Ubisoft Connect: a loader in the root or beside a launch target. Its files go in the root (title folder "").
+  std::vector<std::string> folders{""};
+  for (const auto& target : launch_targets)
+    if (const auto folder = TargetFolder(install_root, target);
+        folder && std::find(folders.begin(), folders.end(), *folder) == folders.end())
+      folders.push_back(*folder);
+  for (const auto& folder : folders) {
+    const auto listing = folder.empty() ? root : List(install_root + "/" + folder);
+    for (const char* name : kUbisoftLoaders)
+      if (const auto file = FindFile(listing, name)) {
+        detection.publisher = Publisher::kUbisoft;
+        return found("Ubisoft: " + (folder.empty() ? *file : folder + "/" + *file), "");
+      }
   }
 
   return detection;

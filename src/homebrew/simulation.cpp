@@ -8324,6 +8324,13 @@ bool Simulation::scenario(const std::string& name) {
         state_.navigation.route = Route::Settings;
         state_.navigation.focus_key = "settings-publisher-rockstar";
         if (name == "publisher-account" || name == "publisher-account-signed-in" || name == "publisher-account-expired") {
+        } else if (name == "publisher-no-sign-in") {
+            // Ubisoft Connect's pack starts its games offline: no account to sign in to. The game is Ubisoft's.
+            LivePublisher ubisoft{"ubisoft", "Ubisoft Connect", "Ubisoft", PublisherAccountState::SignedOut, {}, 0, true};
+            ubisoft.needs_account = false;
+            ubisoft.pack_ready = ubisoft.pack_checked = true;
+            state_.publishers.publishers.push_back(ubisoft);
+            if (game.valid()) state_.publishers.games[game] = "ubisoft";
         } else if (name == "publisher-play") {
             state_.navigation.route = Route::Details;
             state_.navigation.detail_id = game;
@@ -11056,7 +11063,8 @@ void Simulation::rebuild_view() {
                     // A game that starts through its publisher needs the player's account there.
                     if (const auto* publisher = publisher_of(game->id)) {
                         auto& account = row("details-publisher", RowKind::Status, publisher->name + " account", "");
-                        account.value = publisher->account == PublisherAccountState::SignedIn
+                        account.value = !publisher->needs_account ? "No sign-in needed"
+                            : publisher->account == PublisherAccountState::SignedIn
                             ? (publisher->display.empty() ? "Signed in" : publisher->display)
                             : publisher->account == PublisherAccountState::Expired ? "Sign-in expired" : "Sign in required";
                         account.enabled = false;
@@ -11631,7 +11639,14 @@ void Simulation::rebuild_view() {
             if (!publisher.shown) continue;
             auto& item = add("settings-publisher-" + publisher.slug, RowKind::Action, publisher.name,
                              "publisher-account:" + publisher.slug);
-            if (publisher.account == PublisherAccountState::SignedIn) {
+            if (!publisher.needs_account) {
+                // Its games start offline: nothing to sign in to.
+                item.value = "No sign-in needed";
+                item.subtitle = "Its games start offline, without an account";
+                item.kind = RowKind::Status;
+                item.action.clear();
+                item.enabled = false;
+            } else if (publisher.account == PublisherAccountState::SignedIn) {
                 item.value = publisher.display.empty() ? "Signed in" : "Signed in as " + publisher.display;
                 if (publisher.obtained_at > 0)
                     item.subtitle = "Since " + playden::app::FormatLogTimestamp(publisher.obtained_at).substr(0, 10);

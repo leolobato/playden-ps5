@@ -616,7 +616,7 @@ int main() {
         // place without asking whenever it isn't there.
         if (features.publisher_pack_download) {
             namespace rt = playden::runtime;
-            const auto& release = rt::PinnedPublisherRelease(rt::Publisher::kRockstar);
+            const auto& release = *rt::PinnedPublisherRelease(rt::Publisher::kRockstar);
             auto& pack = update_config.pack;
             pack.name = "Rockstar Games pack";
             pack.url = rt::PublisherArchiveUrl(rt::kPublisherPackVersion, release);

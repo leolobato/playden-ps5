@@ -247,16 +247,17 @@ const std::vector<PublisherPackPin>& EarlierPublisherPacks() {
   return pins;
 }
 
-const PublisherRelease& PinnedPublisherRelease(Publisher publisher) {
+const PublisherRelease* PinnedPublisherRelease(Publisher publisher) {
   const auto& releases = PinnedPublisherReleases();
   const auto found = std::find_if(releases.begin(), releases.end(),
                                   [&](const PublisherRelease& release) { return release.publisher == publisher; });
-  return found != releases.end() ? *found : releases.front();
+  return found != releases.end() ? &*found : nullptr;
 }
 
 const char* PublisherName(Publisher publisher) {
   switch (publisher) {
     case Publisher::kRockstar: return "Rockstar";
+    case Publisher::kUbisoft: return "Ubisoft";
   }
   return "";
 }

@@ -11733,7 +11733,8 @@ struct PublisherFixture {
     Write(pack / "helper.dll", "helper", 0644);
     Write(pack / "page/index.html", "<html></html>", 0644);
     config.publisher_release = [pack = pack, releases = releases](Publisher publisher) {
-      CHECK(publisher == Publisher::kRockstar);
+      // Startup looks for every publisher's pack: this fixture has Rockstar's only.
+      if (publisher != Publisher::kRockstar) return PublisherReleaseResult{false, {}, "no pack"};
       ++*releases;
       return PublisherReleaseResult{true, pack.string(), {}};
     };
@@ -12573,7 +12574,7 @@ void PublisherGameStartsWithAnEarlierPack() {
 
   // This build's archive shows up (here a damaged one): Play checks it once, and the earlier pack stays.
   const auto pinned = f.fixture.root / "data/playden/publisher" / playden::runtime::kPublisherPackVersion /
-                      playden::runtime::PinnedPublisherRelease(Publisher::kRockstar).archive;
+                      playden::runtime::PinnedPublisherRelease(Publisher::kRockstar)->archive;
   Write(pinned, "not the pack", 0644);
   const auto checks = [&] {
     std::lock_guard<std::mutex> lock(*f.log_mutex);

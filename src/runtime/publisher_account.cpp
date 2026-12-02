@@ -263,6 +263,7 @@ const char* PublisherRefreshResultName(PublisherRefreshResult result) {
 const char* PublisherSlug(Publisher publisher) {
   switch (publisher) {
     case Publisher::kRockstar: return "rockstar";
+    case Publisher::kUbisoft: return "ubisoft";
   }
   return "";
 }
