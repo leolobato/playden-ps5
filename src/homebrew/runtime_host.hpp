@@ -182,6 +182,11 @@ struct RuntimeHostConfig {
   std::function<std::optional<std::string>(const std::string& url, std::uint64_t offset, std::uint64_t length,
                                            const std::atomic<bool>& cancel, std::string* error)>
       fetch_range;
+  // The length of the file at an HTTPS url (one ranged GET, its Content-Range): with fetch_range, how Playden downloads
+  // a publisher's installer its pack takes files from (stage manifest "vendor"). Worker only, for work the player
+  // started. Empty: nothing is downloaded, and those games can't be prepared.
+  std::function<std::optional<std::uint64_t>(const std::string& url, const std::atomic<bool>& cancel, std::string* error)>
+      fetch_size;
   // One HTTPS GET of a small file of unknown length (at most max_bytes): Valve's Steam client manifest, read at a Play of
   // an Online game to take Valve's current client. Empty: the installed client stays, and none is downloaded.
   std::function<std::optional<std::string>(const std::string& url, std::size_t max_bytes, const std::atomic<bool>& cancel,
@@ -1124,6 +1129,7 @@ class RuntimeHost {
   std::string InstallScriptsStep(Composition& composition, const GameFiles& files);  // and redistributables
   // A GOG game's setRegistry values (its products' goggame-<id>.script), after RecipeRegistryStep.
   std::string GogRegistryStep(const GameFiles& files);
+  std::string PublisherRegistryStep(Composition& composition, const GameFiles& files);
   // A GOG game's redistributables (its .playden-gog/redist.list), at InstallScriptsStep's end; the outcomes go to log.
   void GogRedistStep(const GameFiles& files, const std::string& install_dir, const runtime::RedistProgress& progress,
                      const std::function<void(const runtime::RedistInstallResult&)>& log);
@@ -1262,8 +1268,10 @@ class RuntimeHost {
   std::string LoadPublisher(Composition& composition, runtime::Publisher publisher);
   std::string StagePublisher(Composition& composition, const runtime::RuntimeInstall& record);
   // The program the publisher's pack names for a game (titles[<app>].program, relative to the
-  // install root), or "" when it names none or the pack can't be used yet (staging says why).
-  std::string PublisherProgram(Composition& composition, std::uint32_t app_id, runtime::Publisher publisher);
+  // install root), or "" when it names none or the pack can't be used yet (staging says why). *arguments, when given:
+  // the arguments it starts with (titles[<app>].program_args).
+  std::string PublisherProgram(Composition& composition, std::uint32_t app_id, runtime::Publisher publisher,
+                               std::string* arguments = nullptr);
   // The launcher a publisher's pack runs beside the game (stage manifest "helper"), set on the profile target
   // when the game is a staged publisher game whose pack names one.
   void PublisherHelperTarget(Composition& composition, const runtime::RuntimeInstall& record, runtime::ProfileTarget* target);
@@ -1272,6 +1280,8 @@ class RuntimeHost {
   // unless the player chose a program. Empty on success or with nothing to do, otherwise why the
   // game can't start.
   std::string AdoptPublisherProgram(Composition& composition, const runtime::RuntimeInstall& record);
+  // Where a publisher's own files (stage manifest "vendor") are kept: <publisher_work_root>/vendor/<slug> (host path).
+  std::string PublisherVendorDirectory(runtime::Publisher publisher) const;
   // The default ensure_publisher_runtime: extracts below <publisher_work_root>/runtime/<slug>/, one
   // extraction per folder at a time, reporting its progress as work.
   PublisherRuntimeResult EnsurePublisherRuntime(const runtime::PublisherRuntimeSpec& spec,

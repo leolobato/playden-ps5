@@ -994,6 +994,48 @@ int main() {
                 *error = "too many redirects";
                 return std::nullopt;
             };
+            // The length of a publisher's installer (Ubisoft Connect's): one byte asked for, the total read from
+            // Content-Range. Redirects only to other HTTPS addresses; the files taken from it are checked by hash.
+            config.fetch_size = [client = std::make_shared<std::unique_ptr<playden::steam::HttpClient>>(),
+                                 trust = paths.trust_store](const std::string& url, const std::atomic<bool>& cancel,
+                                                            std::string* error) -> std::optional<std::uint64_t> {
+                if (!*client) *client = std::make_unique<playden::steam::HttpClient>(trust);
+                std::string target = url;
+                for (int hop = 0; hop <= 5; ++hop) {
+                    if (target.rfind("https://", 0) != 0) {
+                        *error = "redirected to an address Playden doesn't follow";
+                        return std::nullopt;
+                    }
+                    playden::steam::HttpRequest request;
+                    request.url = target;
+                    request.headers = {{"User-Agent", "Playden"}, {"Range", "bytes=0-0"}};
+                    request.timeout_ms = playden::steam::kMaxHttpTimeoutMs;
+                    request.max_response_bytes = 2;
+                    const auto response = (*client)->Perform(request, cancel);
+                    const long status = response.status_code;
+                    std::string location, range;
+                    for (const auto& [name, value] : response.headers) {
+                        if (strcasecmp(name.c_str(), "location") == 0) location = value;
+                        if (strcasecmp(name.c_str(), "content-range") == 0) range = value;
+                    }
+                    if (status == 301 || status == 302 || status == 303 || status == 307 || status == 308) {
+                        target = location;
+                        continue;
+                    }
+                    // "bytes 0-0/<total>"
+                    const auto slash = range.rfind('/');
+                    if (!response.ok() || status != 206 || range.rfind("bytes 0-0/", 0) != 0 || slash == std::string::npos ||
+                        slash + 1 >= range.size() || range.size() - slash - 1 > 15 ||
+                        range.find_first_not_of("0123456789", slash + 1) != std::string::npos) {
+                        *error = "status " + std::to_string(status) + " error " +
+                                 std::to_string(static_cast<int>(response.error));
+                        return std::nullopt;
+                    }
+                    return static_cast<std::uint64_t>(std::strtoull(range.c_str() + slash + 1, nullptr, 10));
+                }
+                *error = "too many redirects";
+                return std::nullopt;
+            };
             // Valve's Steam client manifest (a few KB, its length unknown): one HTTPS GET on the worker, redirects only to
             // other HTTPS addresses; Playden reads the version and the package's SHA-256 from it.
             config.fetch_text = [client = std::make_shared<std::unique_ptr<playden::steam::HttpClient>>(),

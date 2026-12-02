@@ -176,7 +176,8 @@ add_library(playden_runtime_publisher STATIC "${CMAKE_SOURCE_DIR}/src/runtime/tz
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_manifest.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_account.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_stage.cpp"
-    "${CMAKE_SOURCE_DIR}/src/runtime/nsis_reader.cpp")
+    "${CMAKE_SOURCE_DIR}/src/runtime/nsis_reader.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/publisher_vendor.cpp")
 target_include_directories(playden_runtime_publisher PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_runtime_publisher PUBLIC cxx_std_17)
 # nsis_reader: a publisher's own NSIS installer, read block by block with miniz (Ubisoft Connect's SDK DLLs).
@@ -811,6 +812,9 @@ if(BUILD_TESTING)
     add_executable(runtime_nsis_reader_test tests/runtime_nsis_reader_test.cpp)
     target_link_libraries(runtime_nsis_reader_test PRIVATE playden_runtime_publisher)
     add_test(NAME runtime_nsis_reader COMMAND runtime_nsis_reader_test)
+    add_executable(runtime_publisher_vendor_test tests/runtime_publisher_vendor_test.cpp)
+    target_link_libraries(runtime_publisher_vendor_test PRIVATE playden_runtime_publisher)
+    add_test(NAME runtime_publisher_vendor COMMAND runtime_publisher_vendor_test)
     add_executable(runtime_publisher_runtime_test tests/runtime_publisher_runtime_test.cpp)
     target_link_libraries(runtime_publisher_runtime_test PRIVATE playden_publisher_runtime)
     add_test(NAME runtime_publisher_runtime COMMAND runtime_publisher_runtime_test

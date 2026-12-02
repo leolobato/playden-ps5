@@ -381,12 +381,18 @@ void VendorFilesAndNoAccount() {
       { "vendor": "real.dll", "target": ".pub/proxy_real.dll" }
     ],
     "vendor": { "label": "Pub", "url": "https://example.com/s.exe", "max_bytes": 1000, "format": "nsis",
-                "files": { "real.dll": [")") + std::string(64, 'a') + R"("] } }
+                "files": { "real.dll": [")") + *HashArtifactBytes("vendor-real") + R"("] } }
   })";
   PublisherStageManifest manifest;
   std::string reason;
   CHECK(ParsePublisherStageManifest(manifest_text, &manifest, &reason));
   const auto vendor = f.root / "vendor";
+  Write(vendor / "real.dll", "vendor-real");
+  // Bytes the manifest doesn't allow for the name are refused.
+  Write(vendor / "real.dll", "vendor-other");
+  auto refused = ApplyPublisherStage(manifest, f.pack.string(), f.title.string(), "5000", "", vendor.string());
+  CHECK(!refused.ok && refused.message.find("not one the pack allows") != std::string::npos);
+  CHECK(!fs::exists(f.title / ".pub/proxy_real.dll"));
   Write(vendor / "real.dll", "vendor-real");
   // Without the vendor folder the stage fails and places nothing of the vendor's.
   auto result = ApplyPublisherStage(manifest, f.pack.string(), f.title.string(), "5000", "");

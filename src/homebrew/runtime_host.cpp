@@ -23,6 +23,7 @@
 #include "runtime/publisher_detect.h"
 #include "runtime/publisher_runtime.h"
 #include "runtime/publisher_stage.h"
+#include "runtime/publisher_vendor.h"
 #include "runtime/settings_publication_journal.h"
 #include "runtime/dotnet_heap.h"
 #include "runtime/recipe_files.h"
@@ -2147,6 +2148,46 @@ std::string RuntimeHost::GogRegistryStep(const GameFiles& files) {
   return {};
 }
 
+// Publisher step: the machine registry values a publisher's pack names (stage manifest "registry"), at every Play, for
+// a game the pack lists: Ubisoft Connect's loader finds its SDK DLL through HKLM Software\Ubisoft\Launcher InstallDir.
+// Both registry views, as for an install script's HKLM keys.
+std::string RuntimeHost::PublisherRegistryStep(Composition& c, const GameFiles& files) {
+  const auto& record = files.record;
+  const auto* game = PublisherOf(c, record);
+  if (!game) return {};
+  const auto loaded = c.publishers.find(game->publisher);
+  if (loaded == c.publishers.end() || loaded->second.manifest.registry.empty() ||
+      !loaded->second.manifest.titles.count(std::to_string(record.runtime_number)))
+    return {};
+  // The title folder as the game sees it: the install root's Windows path and the folder below it.
+  const auto folder = std::filesystem::path(game->title_folder).lexically_relative(HostPath(record.install_path));
+  const auto root = rt::ProsperoWindowsPath(record.install_path);
+  if (!root || folder.empty() || folder.generic_string().rfind("..", 0) == 0)
+    return "The " + PublisherDisplayName(game->publisher) + " registry values can't name the game's folder.";
+  std::string windows = *root;
+  for (const auto& part : folder)
+    if (part != ".") windows += "\\" + part.string();
+  std::vector<rt::PublisherRegistryValue> values;
+  std::string reason;
+  if (!rt::ExpandPublisherRegistry(loaded->second.manifest, windows, &values, &reason))
+    return "The " + PublisherDisplayName(game->publisher) + " registry values could not be made: " + reason + ".";
+  std::vector<rt::RegistryValue> machine;
+  for (const auto& value : values)
+    for (const auto& key : rt::InstallScriptKeys(true, value.key))
+      rt::SetRegistryValue(&machine, {key, value.name, rt::RegistryString(value.value), false});
+  struct stat info {};
+  std::string failure;
+  if (::lstat((files.prefix + "/system.reg").c_str(), &info) != 0)
+    failure = "the bottle has no system.reg";
+  else if (!rt::ApplyBottleRegistryValues(machine, files.prefix, config_.unix_time(), "system.reg", &reason))
+    failure = reason;
+  Log("publisher registry app=" + std::to_string(record.runtime_number) + " values=" + std::to_string(machine.size()) +
+      (failure.empty() ? std::string() : " failed=" + failure));
+  if (!failure.empty())
+    return "The " + PublisherDisplayName(game->publisher) + " registry values could not be written: " + failure + ".";
+  return {};
+}
+
 // GOG step: the redistributables a GOG build names, downloaded into .playden-gog/redist/ with the game (its
 // redist.list says which program runs each, with which arguments). Installed into the bottle as a Steam script's are,
 // and a Burn bundle's Windows Installer packages too (.NET desktop runtimes); what Wine provides is skipped. Only the
@@ -2864,6 +2905,7 @@ std::string RuntimeHost::ApplyPreparationSteps(Composition& c, const rt::Runtime
   ProcessorStep(files);
   if (auto refused = RecipeRegistryStep(c, files); !refused.empty()) return refused;
   if (auto refused = GogRegistryStep(files); !refused.empty()) return refused;
+  if (auto refused = PublisherRegistryStep(c, files); !refused.empty()) return refused;
   if (auto refused = RecipeIniStep(files); !refused.empty()) return refused;
   SavedGpuIdStep(files);
   GogScriptStep(files);
@@ -5301,8 +5343,9 @@ const rt::GameRecipe* RuntimeHost::GenerateRecipeForPrepare(Composition& c, cons
     std::vector<std::string> targets;
     for (const auto& launch : request.launches) targets.push_back(launch.executable);
     const auto detected = rt::DetectPublisher(root.string(), targets);
+    std::string arguments;
     if (detected.found)
-      if (auto program = PublisherProgram(c, request.runtime_number, detected.publisher); !program.empty()) {
+      if (auto program = PublisherProgram(c, request.runtime_number, detected.publisher, &arguments); !program.empty()) {
         Log("publisher program app=" + std::to_string(request.runtime_number) + " program=" + program);
         if (rt::GameProgramArchitecture(root.string(), program).empty()) {
           *reason = "The " + PublisherDisplayName(detected.publisher) + " game program " + program +
@@ -5310,6 +5353,7 @@ const rt::GameRecipe* RuntimeHost::GenerateRecipeForPrepare(Composition& c, cons
           return nullptr;
         }
         choices.publisher_program = std::move(program);
+        choices.publisher_program_arguments = std::move(arguments);
       }
   }
   // Steam's options all for other branches: the program the player chose goes first, and with no
@@ -7763,6 +7807,10 @@ PublisherRuntimeResult RuntimeHost::EnsurePublisherRuntime(const rt::PublisherRu
   return result;
 }
 
+std::string RuntimeHost::PublisherVendorDirectory(rt::Publisher publisher) const {
+  return (HostPath(config_.publisher_work_root) / "vendor" / rt::PublisherSlug(publisher)).string();
+}
+
 std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall& record) {
   const auto* game = PublisherOf(c, record);
   if (!game) return {};
@@ -7779,6 +7827,45 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
   if (!loaded.manifest.titles.count(app)) {
     Log("publisher stage app=" + app + " publisher=" + slug + " skipped: not in the pack");
     return {};
+  }
+  std::string vendor_dir;
+  if (const auto& vendor = loaded.manifest.vendor) {
+    // The publisher's own files (Ubisoft Connect's SDK DLLs), from its installer once per console.
+    vendor_dir = PublisherVendorDirectory(game->publisher);
+    const auto lock = RuntimeRootLock(vendor_dir);
+    std::lock_guard<std::mutex> held(*lock);
+    const auto words = "Downloading " + vendor->label + "'s files";
+    Publish([&](RuntimeSnapshot& s) { s.work_app = record.runtime_number; s.work_step = words; });
+    rt::PublisherVendorFetch fetch;
+    if (config_.fetch_size && config_.fetch_range) {
+      fetch.size = [this](const std::string& url, std::string* error) -> std::optional<std::uint64_t> {
+        if (cancel_downloads_) {
+          *error = "Playden is closing";
+          return std::nullopt;
+        }
+        return config_.fetch_size(url, cancel_downloads_, error);
+      };
+      fetch.range = [this](const std::string& url, std::uint64_t offset, std::uint64_t length,
+                           std::string* error) -> std::optional<std::string> {
+        if (cancel_downloads_) {
+          *error = "Playden is closing";
+          return std::nullopt;
+        }
+        return config_.fetch_range(url, offset, length, cancel_downloads_, error);
+      };
+    }
+    const auto made = rt::EnsurePublisherVendor(
+        *vendor, vendor_dir, fetch, [this](std::uint64_t done, std::uint64_t total) { ReportWork(done, total); },
+        [this] { return Stopping(); });
+    ClearWork();
+    Publish([](RuntimeSnapshot& s) { s.work_app.reset(); s.work_step.clear(); });
+    Log("publisher vendor app=" + app + " publisher=" + slug + " ok=" + std::to_string(made.ok) +
+        " downloaded=" + std::to_string(made.downloaded) + " taken=" + Joined(made.taken) +
+        (made.ok ? std::string() : " reason=" + made.reason));
+    if (!made.ok)
+      return Stopping() ? "Preparation was interrupted."
+                        : vendor->label + "'s files could not be downloaded (" + made.reason +
+                              "). Check the network connection and try again.";
   }
   std::string runtime_path;
   if (const auto& runtime = loaded.manifest.runtime) {
@@ -7807,7 +7894,8 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
     if (!windows) return runtime->label + " can't be reached from the game.";
     runtime_path = *windows;
   }
-  const auto staged = rt::ApplyPublisherStage(loaded.manifest, loaded.directory, game->title_folder, app, runtime_path);
+  const auto staged =
+      rt::ApplyPublisherStage(loaded.manifest, loaded.directory, game->title_folder, app, runtime_path, vendor_dir);
   Log("publisher stage app=" + app + " publisher=" + slug + " changed=" + Joined(staged.changed) +
       (staged.ok ? std::string() : " failed=" + staged.message));
   if (!staged.ok)
@@ -7816,13 +7904,17 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
   return {};
 }
 
-std::string RuntimeHost::PublisherProgram(Composition& c, std::uint32_t app_id, rt::Publisher publisher) {
+std::string RuntimeHost::PublisherProgram(Composition& c, std::uint32_t app_id, rt::Publisher publisher,
+                                          std::string* arguments) {
+  if (arguments) arguments->clear();
   const auto failed = LoadPublisher(c, publisher);
   PublishPublishers(c);
   if (!failed.empty()) return {};
   const auto& titles = c.publishers.at(publisher).manifest.titles;
   const auto title = titles.find(std::to_string(app_id));
-  return title == titles.end() ? std::string() : title->second.program;
+  if (title == titles.end()) return {};
+  if (arguments) *arguments = title->second.program_args;
+  return title->second.program;
 }
 
 void RuntimeHost::PublisherHelperTarget(Composition& c, const rt::RuntimeInstall& record, rt::ProfileTarget* target) {
@@ -7850,7 +7942,8 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
   if (!recipe) return {};  // publication reports the missing recipe
   const auto* game = PublisherOf(c, record);
   if (!game) return {};
-  const auto program = PublisherProgram(c, record.runtime_number, game->publisher);
+  std::string arguments;
+  const auto program = PublisherProgram(c, record.runtime_number, game->publisher, &arguments);
   if (program.empty()) return {};
   const auto lower = [](std::string path) {
     std::replace(path.begin(), path.end(), '\\', '/');
@@ -7859,7 +7952,8 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
     return path;
   };
   for (const auto& entry : recipe->launch_entries)
-    if (entry.id == rt::kPublisherEntryId && lower(entry.executable) == lower(program)) return {};
+    if (entry.id == rt::kPublisherEntryId && lower(entry.executable) == lower(program) && entry.arguments == arguments)
+      return {};
   // A program the player chose wins; the publisher's is only the default.
   const auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
   const bool chosen = saved && (saved->overrides.count("launch_option") || saved->overrides.count("program"));
@@ -7885,7 +7979,7 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
                 entries.end());
   const auto slash = program.rfind('/');
   rt::LaunchEntry entry{rt::kPublisherEntryId, slash == std::string::npos ? program : program.substr(slash + 1), program,
-                        "", ""};
+                        "", arguments};
   // Before Steam's entries, after a program the player chose: the default launch entry.
   entries.insert(std::find_if(entries.begin(), entries.end(),
                               [](const rt::LaunchEntry& listed) { return listed.id != rt::kProgramEntryId; }),
@@ -8217,8 +8311,9 @@ std::string RuntimeHost::RestorePublisher(Composition& c, const rt::RuntimeInsta
     return recorded.ok ? std::string() : recorded.message;
   }
   const auto& loaded = c.publishers.at(game->publisher);
-  const auto restored =
-      rt::RestorePublisherStage(loaded.manifest, loaded.directory, game->title_folder, std::to_string(record.runtime_number));
+  const auto restored = rt::RestorePublisherStage(loaded.manifest, loaded.directory, game->title_folder,
+                                                  std::to_string(record.runtime_number),
+                                                  PublisherVendorDirectory(game->publisher));
   Log("publisher restore app=" + std::to_string(record.runtime_number) + " changed=" + Joined(restored.changed) +
       (restored.ok ? std::string() : " failed=" + restored.message));
   if (!restored.ok)

@@ -734,6 +734,7 @@ struct RecipeChoices {
   // Game-relative .exe a publisher's pack starts instead of Steam's launcher (entry
   // kPublisherEntryId, after the player's program and before Steam's, so it is the default).
   std::string publisher_program;
+  std::string publisher_program_arguments;  // that entry's own arguments (Ubisoft Connect's -upc_session_id)
   bool try_anyway = false;  // soft refusals (.NET, a shared section) do not skip a program
 };
 // The player's choices from a settings record.

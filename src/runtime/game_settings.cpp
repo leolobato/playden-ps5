@@ -3360,7 +3360,8 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
   if (!choices.program.empty()) candidates.push_back({LaunchEntry{"", "", choices.program, "", ""}, true});
   // A publisher's program (marked by its id) comes before Steam's and is started as named.
   if (!choices.publisher_program.empty())
-    candidates.push_back({LaunchEntry{kPublisherEntryId, "", choices.publisher_program, "", ""}, false});
+    candidates.push_back({LaunchEntry{kPublisherEntryId, "", choices.publisher_program, "",
+                                      choices.publisher_program_arguments}, false});
   for (const auto& launch : launches) {
     auto steam = launch;
     if (steam.id == kPublisherEntryId) steam.id.clear();

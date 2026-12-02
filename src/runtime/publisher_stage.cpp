@@ -4,6 +4,7 @@
 #include "steam/backend/json.h"
 #include "steam/secret.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstring>
 #include <map>
@@ -199,15 +200,26 @@ bool WriteAt(const std::string& dir, const std::string& name, const std::string&
 
 // The bytes a files entry places: the pack file, the literal text, or the publisher's own file Playden keeps in
 // vendor_dir.
-bool Content(const PublisherStageFile& file, const std::string& pack, const std::string& vendor_dir, std::string* bytes,
-             std::string* reason) {
+bool Content(const PublisherStageManifest& manifest, const PublisherStageFile& file, const std::string& pack,
+             const std::string& vendor_dir, std::string* bytes, std::string* reason) {
   if (file.text) {
     *bytes = *file.text;
     return true;
   }
   if (file.vendor) {
     errno = 0;
-    if (!vendor_dir.empty() && ReadAt(vendor_dir, *file.vendor, kMaxSourceBytes, bytes)) return true;
+    if (!vendor_dir.empty() && ReadAt(vendor_dir, *file.vendor, kMaxSourceBytes, bytes)) {
+      // Only bytes the manifest allows for that name, whatever the folder holds.
+      if (manifest.vendor) {
+        const auto allowed = manifest.vendor->files.find(*file.vendor);
+        const auto hash = HashArtifactBytes(*bytes).value_or(std::string());
+        if (allowed != manifest.vendor->files.end() && !hash.empty() &&
+            std::find(allowed->second.begin(), allowed->second.end(), hash) != allowed->second.end())
+          return true;
+      }
+      *reason = "the publisher file " + *file.vendor + " is not one the pack allows";
+      return false;
+    }
     *reason = "the publisher file " + *file.vendor + " is missing or unreadable" + Why(errno);
     return false;
   }
@@ -420,7 +432,7 @@ PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest,
     if (file.target == kPublisherStageRecordName || file.keep_original == kPublisherStageRecordName)
       return Failed(std::move(result), file.target + " is Playden's own record");
     std::string bytes, reason, name;
-    if (!Content(file, pack.get(), vendor_dir, &bytes, &reason)) return Failed(std::move(result), reason);
+    if (!Content(manifest, file, pack.get(), vendor_dir, &bytes, &reason)) return Failed(std::move(result), reason);
     const auto hash = HashArtifactBytes(bytes).value_or(std::string());
     if (hash.empty()) return Failed(std::move(result), "the pack file for " + file.target + " can't be hashed");
     const Folder dir = OpenParent(root, file.target, true, &name);
@@ -517,7 +529,7 @@ PublisherStageResult RestorePublisherStage(const PublisherStageManifest& manifes
     if (!ArchMatches(*file, title)) continue;
     std::string bytes, reason, name;
     // A publisher's own file Playden no longer has is known by the record alone.
-    const bool known = Content(*file, pack.get(), vendor_dir, &bytes, &reason);
+    const bool known = Content(manifest, *file, pack.get(), vendor_dir, &bytes, &reason);
     if (!known && !file->vendor) return Failed(std::move(result), reason);
     bool missing = false;
     Folder dir = OpenParent(root, file->target, false, &name, &missing);

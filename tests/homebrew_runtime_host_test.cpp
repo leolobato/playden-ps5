@@ -18,6 +18,8 @@
 #include "runtime/steam_stub.h"
 #include "runtime/publisher_account.h"
 
+#include <miniz.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -12675,6 +12677,117 @@ struct PublisherProgramFixture {
 };
 }  // namespace
 
+namespace {
+// A made-up NSIS installer: the first header at 512, raw Deflate blocks, a CRC.
+std::string NsisInstaller(const std::vector<std::string>& blocks) {
+  const auto put = [](std::string* out, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i) out->push_back(static_cast<char>((value >> (8 * i)) & 0xff));
+  };
+  std::string data;
+  for (const auto& block : blocks) {
+    std::size_t size = 0;
+    void* heap = tdefl_compress_mem_to_heap(block.data(), block.size(), &size, 128);
+    CHECK(heap);
+    put(&data, static_cast<std::uint32_t>(size) | 0x80000000u);
+    data.append(static_cast<const char*>(heap), size);
+    mz_free(heap);
+  }
+  std::string out(512, 'S');
+  put(&out, 0);
+  put(&out, 0xDEADBEEFu);
+  out += "NullsoftInst";
+  put(&out, 0);
+  put(&out, static_cast<std::uint32_t>(28 + data.size() + 4));
+  return out + data + "CRC!";
+}
+}  // namespace
+
+// A Ubisoft Connect game (its loader beside Steam's program): the pack needs no account. Prepare downloads the
+// publisher's installer once and takes the allowed DLL from it, stages it with the pack's files, writes the pack's
+// machine registry value with the title folder, and the pack's program starts with its arguments. Play needs no
+// sign-in, and doesn't download again.
+void UbisoftGamePreparesAndPlaysWithoutSignIn() {
+  PublisherFixture f;
+  const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(game / "bin/Start.exe", pe, 0644);
+  Write(game / "bin/game64.exe", pe + "game", 0644);
+  Write(game / "bin/upc_r1_loader.dll", "loader", 0644);
+  CHECK(chmod(game.c_str(), 0755) == 0);
+  const std::string real = "Ubisoft's own DLL " + std::string(3000, 'u');
+  Write(f.pack / "stage.json", R"({
+  "version": 1,
+  "titles": { "4300": { "arch": "x64", "args": "", "program": "bin/game64.exe",
+                        "program_args": "-upc_session_id playden" } },
+  "files": [
+    { "source": "helper.dll", "target": ".pub/uplay_r1.dll" },
+    { "vendor": "real.dll", "target": ".pub/uplay_r1_real.dll" }
+  ],
+  "registry": [ { "key": "Software\\Ubisoft\\Launcher", "name": "InstallDir", "value": "${title_folder}\\.pub\\" } ],
+  "vendor": { "label": "Ubisoft Connect", "url": "https://example.com/setup.exe", "max_bytes": 1048576,
+              "format": "nsis", "files": { "real.dll": [")" + *HashArtifactBytes(real) + R"("] } }
+})", 0644);
+  f.config.publisher_release = [pack = f.pack](Publisher publisher) {
+    if (publisher != Publisher::kUbisoft) return PublisherReleaseResult{false, {}, "no pack"};
+    return PublisherReleaseResult{true, pack.string(), {}};
+  };
+  const auto installer = NsisInstaller({"script", real, "other"});
+  auto fetches = std::make_shared<std::atomic<int>>(0);
+  f.config.fetch_size = [installer, fetches](const std::string& url, const std::atomic<bool>&,
+                                             std::string*) -> std::optional<std::uint64_t> {
+    CHECK(url == "https://example.com/setup.exe");
+    ++*fetches;
+    return installer.size();
+  };
+  f.config.fetch_range = [installer](const std::string&, std::uint64_t offset, std::uint64_t length,
+                                     const std::atomic<bool>&, std::string*) -> std::optional<std::string> {
+    return installer.substr(offset, length);
+  };
+  RuntimeHost host(f.config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  RuntimePrepareRequest request{4300, "/data/homebrew/FAKE77031/games/4300", "internal", "Example Title"};
+  request.launches = {{"", "Play", "bin/Start.exe", "", ""}};
+  host.Prepare(request);
+  auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(4300) ||
+                                (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (done.refusals.count(4300)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4300).c_str());
+  CHECK(done.installs.size() == 1 && done.installs[0].publisher == Publisher::kUbisoft);
+  CHECK(*fetches == 1);
+  CHECK(f.Logged("publisher vendor app=4300 publisher=ubisoft ok=1 downloaded=1 taken=real.dll"));
+  // The DLL is kept once per console and staged with the pack's file; the installer is gone.
+  const auto vendor = f.fixture.root / "data/playden/publisher-work/vendor/ubisoft";
+  CHECK(Read(vendor / "real.dll") == real && !fs::exists(vendor / ".installer"));
+  CHECK(Read(game / ".pub/uplay_r1_real.dll") == real && Read(game / ".pub/uplay_r1.dll") == "helper");
+  // The pack's program, with its arguments, is the default entry.
+  const auto& entries = done.generated_recipes.at(0).launch_entries;
+  CHECK(entries[0].id == "publisher" && entries[0].executable == "bin/game64.exe" &&
+        entries[0].arguments == "-upc_session_id playden");
+  // The machine registry value names the title folder as the game sees it, in both views.
+  const auto system = Read(f.fixture.root / "data/playden/games/steam-4300/library/prefixes/game/system.reg");
+  const std::string value = R"("InstallDir"="Z:\\data\\homebrew\\FAKE77031\\games\\4300\\.pub\\")";
+  CHECK(system.find("[Software\\\\Ubisoft\\\\Launcher]") != std::string::npos);
+  CHECK(system.find("[Software\\\\Wow6432Node\\\\Ubisoft\\\\Launcher]") != std::string::npos);
+  CHECK(system.find(value) != std::string::npos);
+  // No account: Settings says so, and Play goes on without a sign-in or a credential.
+  const auto snapshot = WaitFor(host, [](const RuntimeSnapshot& s) {
+    return s.publishers.count(Publisher::kUbisoft) && s.publishers.at(Publisher::kUbisoft).pack_checked;
+  });
+  CHECK(!snapshot.publishers.at(Publisher::kUbisoft).needs_account);
+  CHECK(snapshot.publishers.at(Publisher::kUbisoft).name == "Ubisoft Connect");
+  host.Play(4300);
+  const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
+  if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+  CHECK(played.handoff_ready && !played.play_refusals.count(4300));
+  CHECK(*fetches == 1);  // kept: nothing downloaded again
+  CHECK(host.Handoff());
+  host.Shutdown();
+}
+
 // A publisher pack that names the game's program for a title makes it the default launch entry of a
 // game prepared fresh; Steam's launcher stays a choice, and a program chosen in Game settings wins.
 void PublisherProgramStartsAFreshlyPreparedGame() {
@@ -13336,6 +13449,7 @@ int main(int argc, char** argv) {
   UntestedPublisherTitleStartsFromHome();
   UntestedNoticeSeenWithoutTheFile();
   PublisherProgramStartsAFreshlyPreparedGame();
+  UbisoftGamePreparesAndPlaysWithoutSignIn();
   PublisherProgramReachesAPreparedGame();
   PublisherGameWithoutPackSaysWhy();
   PublisherGameWithoutPackPointsToTheDownload();
