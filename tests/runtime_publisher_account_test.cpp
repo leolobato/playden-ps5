@@ -225,6 +225,23 @@ int main() {
     Write(title / ".examplepub/detail", "code=NotAllowed.TitleAccessToken call=Get http=200 xcode=1\n");
     CHECK(ReadPublisherSessionStatus(title.string(), full, &session, &reason));
     CHECK(session.detail == "error=NotAllowed.TitleAccessToken call=Get http=200 xcode=1");
+    // #1275: the title isn't on the Rockstar account only when GetTitleLaunchData answered NotAllowed.TitleAccessToken.
+    CHECK(!PublisherTitleNotActivated(session));
+    Write(title / ".examplepub/detail", "call=GetTitleLaunchData http=200 code=NotAllowed.TitleAccessToken\n");
+    CHECK(ReadPublisherSessionStatus(title.string(), full, &session, &reason));
+    CHECK(PublisherTitleNotActivated(session));
+    Write(title / ".examplepub/detail", "call=GetTitleLaunchDataX http=200 code=NotAllowed.TitleAccessToken\n");
+    CHECK(ReadPublisherSessionStatus(title.string(), full, &session, &reason));
+    CHECK(!PublisherTitleNotActivated(session));
+    Write(title / ".examplepub/detail", "call=GetTitleLaunchData http=200 code=NotAllowed.Title\n");
+    CHECK(ReadPublisherSessionStatus(title.string(), full, &session, &reason));
+    CHECK(!PublisherTitleNotActivated(session));
+    {
+      PublisherSessionStatus expired_session = session;
+      expired_session.verdict = PublisherSessionVerdict::kExpired;
+      expired_session.detail = "call=GetTitleLaunchData http=200 error=NotAllowed.TitleAccessToken";
+      CHECK(!PublisherTitleNotActivated(expired_session));
+    }
     // Without "refused" in the manifest it is just another status; Apply leaves the account and removes both.
     CHECK(ReadPublisherSessionStatus(title.string(), status, &session, &reason));
     CHECK(session.verdict == PublisherSessionVerdict::kNone && session.detail.empty());

@@ -965,7 +965,7 @@ bool SheetDecoration(const std::string& key) {
 
 std::string action_label(const std::string& key) {
     static const std::map<std::string, std::string> labels = {
-        {"cancel", "Cancel"}, {"confirm-destructive", "Confirm"}, {"layout-template-confirm", "Use this layout"}, {"mytemplate-delete-confirm", "Delete"}, {"runtime-batch-free", "Free up space"}, {"ready-later", "Later"}, {"update-ready-later", "Not now"}, {"update-ready-play", "Play"}, {"alert-ok", "OK"}, {"alert-settings", "Game settings"}, {"start-failed-settings", "Change settings"},
+        {"cancel", "Cancel"}, {"confirm-destructive", "Confirm"}, {"layout-template-confirm", "Use this layout"}, {"mytemplate-delete-confirm", "Delete"}, {"runtime-batch-free", "Free up space"}, {"ready-later", "Later"}, {"update-ready-later", "Not now"}, {"update-ready-play", "Play"}, {"alert-ok", "OK"}, {"not-activated-ok", "OK"}, {"alert-settings", "Game settings"}, {"start-failed-settings", "Change settings"},
         {"start-failed-report", "Report the problem"}, {"start-failed-logs", "Open logs"}, {"runtime-cleanup-confirm", "Clean up"}, {"quit-to-home", "Play"}, {"favorite", "Favorite"},
         {"collection", "Collections"}, {"compatibility", "Compatibility"}, {"note", "Note"}, {"verify", "Verify files"},
         {"uninstall", "Uninstall…"}, {"import-remove", "Remove from library…"}, {"uninstall-delete-saves", "Delete saves too"}, {"remove-playden-delete-saves", "Delete saves too"}, {"remove-playden-confirm", "Uninstall Playden"}, {"run-once-dont-show", "Don't show again"}, {"launcher-help-dont-show", "Don't show again"}, {"launcher-help-on", "Turn on"}, {"launcher-hint-later", "Not now"}, {"launcher-hint-on", "Turn on and play"}, {"drm-restore-later", "Not now"}, {"drm-restore-run", "Download again"}, {"folder-recipe-skip", "Don't use it"}, {"folder-recipe-use", "Use the recipe"}, {"logs", "Open logs"}, {"logs-back", "Back"},
@@ -3869,6 +3869,9 @@ void Simulation::close_game_modals() {
         // The offer after a game that quit at once is about the game played, as the question after a game is.
         if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "drm-restore-run") != modal.action_keys.end())
             return false;
+        // About the game played: "Activate <game> first" stays until OK.
+        if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "not-activated-ok") != modal.action_keys.end())
+            return false;
         // Not about the game on screen: the folder recipe question waits for its answer.
         if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "folder-recipe-use") != modal.action_keys.end())
             return false;
@@ -4155,7 +4158,7 @@ void Simulation::show_alert_prompt() {
     // "Couldn't start" names the game: it waits while the game's store hasn't delivered its library yet, without holding
     // up the alerts behind it, and is dropped once that library came without the game.
     const auto waiting = [this](const AlertPrompt& alert) {
-        return (alert.start_failed || alert.drm_restore || !alert.folder_recipe.empty()) && live() &&
+        return (alert.start_failed || alert.not_activated || alert.drm_restore || !alert.folder_recipe.empty()) && live() &&
                !find_game(state_, alert.settings_game);
     };
     // A folder recipe's game was just added: its store's library lists it once it loads again.
@@ -4190,6 +4193,14 @@ void Simulation::show_alert_prompt() {
                           0, false};
         failed.body = alert.body;
         open_modal(std::move(failed));
+        return;
+    }
+    if (alert.not_activated) {
+        const auto* game = find_game(state_, alert.settings_game);
+        ModalEntry told{"confirmation", "Activate " + (game ? game->title : std::string("the game")) + " first",
+                        state_.navigation.focus_key, {"not-activated-ok"}, 0, false};
+        told.body = alert.body;
+        open_modal(std::move(told));
         return;
     }
     if (alert.drm_restore) {
@@ -5666,7 +5677,8 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
     // A prompt after a game, and "couldn't start", wait for the library to list that game (its name is the title).
     if (std::any_of(alert_prompts_.begin(), alert_prompts_.end(),
                     [](const AlertPrompt& alert) {
-                        return alert.start_failed || alert.drm_restore || !alert.folder_recipe.empty();
+                        return alert.start_failed || alert.not_activated || alert.drm_restore ||
+                               !alert.folder_recipe.empty();
                     }))
         show_alert_prompt();
     show_feedback_prompt();
@@ -14418,7 +14430,8 @@ void Simulation::activate() {
             pending_runtime_play_requests_.push_back(game);
         }
     } else if (action_name == "ready-later" || action_name == "alert-ok" || action_name == "launcher-hint-later" ||
-               action_name == "update-ready-later" || action_name == "drm-restore-later") {
+               action_name == "update-ready-later" || action_name == "drm-restore-later" ||
+               action_name == "not-activated-ok") {
         close_modal();
     } else if (action_name == "drm-restore-run") {
         const auto game = alert_settings_game_;
@@ -20770,6 +20783,28 @@ void Simulation::show_feedback_prompt() {
 
 void Simulation::NotifyStartFailed(GameId id, std::string message) {
     if (!id.valid()) return;
+    settle_start_failure(id);
+    std::string body = message.empty() ? std::string("It stopped before it got going.") : std::move(message);
+    if (body.back() != '.') body += '.';
+    body += " A setting is the usual cause; its logs say more.";
+    alert_prompts_.push_back({"", std::move(body), id, false, true});
+    show_alert_prompt();
+    rebuild_view();
+}
+
+void Simulation::NotifyPublisherNotActivated(GameId id, std::string message) {
+    if (!id.valid()) return;
+    settle_start_failure(id);
+    AlertPrompt alert;
+    alert.body = message.empty() ? std::string("The game's publisher hasn't added it to your account yet.") : std::move(message);
+    alert.settings_game = id;
+    alert.not_activated = true;
+    alert_prompts_.push_back(std::move(alert));
+    show_alert_prompt();
+    rebuild_view();
+}
+
+void Simulation::settle_start_failure(GameId id) {
     // The question this session would ask is answered: it didn't start. An open one for it gives way to the dialog.
     std::erase_if(feedback_prompts_, [id](const FeedbackPrompt& prompt) { return prompt.game == id; });
     if (feedback_ && feedback_->game == id && feedback_->after_play && feedback_->step == "ask" && feedback_->ticket == 0 &&
@@ -20778,12 +20813,6 @@ void Simulation::NotifyStartFailed(GameId id, std::string message) {
         feedback_.reset();
     }
     start_failures_told_[id] = state_.clock_ticks;
-    std::string body = message.empty() ? std::string("It stopped before it got going.") : std::move(message);
-    if (body.back() != '.') body += '.';
-    body += " A setting is the usual cause; its logs say more.";
-    alert_prompts_.push_back({"", std::move(body), id, false, true});
-    show_alert_prompt();
-    rebuild_view();
 }
 
 void Simulation::resolve_quick_exits() {

@@ -1897,6 +1897,10 @@ public:
     // empty). Playden already knows the answer to "Did it start?": it says the game couldn't start and offers Change
     // settings, Report the problem and Open logs instead of asking.
     void NotifyStartFailed(GameId id, std::string message);
+    // As NotifyStartFailed, for a game its publisher refused because the player's account doesn't hold it yet (#1275):
+    // a dialog titled "Activate <game> first" says the runtime's `message` (how to add it), with OK only, since
+    // neither a setting nor a report gets past it.
+    void NotifyPublisherNotActivated(GameId id, std::string message);
     // The community recipe revision (64 hex) the game's title plays with, by the runtime's
     // recipe_id and recipe_version; nothing for Playden's own.
     [[nodiscard]] std::optional<playden::community::RecipeRef> AppliedCommunityRecipe(GameId id) const;
@@ -2379,6 +2383,7 @@ private:
         bool launcher_hint = false;
         bool start_failed = false;  // "<game> couldn't start": titled when shown, once the library names the game
         bool drm_restore = false;  // "<game> quit right after it started": offers to download its program again
+        bool not_activated = false;  // "Activate <game> first": the publisher's account doesn't hold the game yet
         // "Use the recipe in the game's folder?" for settings_game: the kept recipe's revision. Titled when shown, once
         // the library names the game.
         std::string folder_recipe;
@@ -2399,6 +2404,8 @@ private:
     bool generated_recipes_seen_ = false;
     bool installs_seen_ = false;
     void resolve_quick_exits();
+    // A game Playden handed off didn't start: its "Did it start?" is answered, and the runtime's notice for it is quiet.
+    void settle_start_failure(GameId id);
     GameId alert_settings_game_;  // the game the open failure dialog's "Game settings" opens
     // Games refused at Prepare whose program or "Try anyway" the player changed since: their page
     // no longer shows the old refusal.

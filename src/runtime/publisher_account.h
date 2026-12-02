@@ -108,7 +108,7 @@ struct PublisherSessionStatus {
   PublisherSessionVerdict verdict = PublisherSessionVerdict::kNone;
   // The first line of status.detail, kept to letters, digits, spaces and =._:- and cut to 160 characters,
   // its code= key written error= (the log redaction keeps that); "" when the pack names no detail file or the
-  // session left none. For the log, never for decisions.
+  // session left none. Logged; PublisherTitleNotActivated is the one decision read from it.
   std::string detail;
   // When the launcher wrote the status (the file's modification time, unix seconds): a status older than the
   // account's current credential was about an earlier one.
@@ -119,6 +119,11 @@ struct PublisherSessionStatus {
 // followed) without changing anything. A missing status file is kNone.
 bool ReadPublisherSessionStatus(const std::string& title_folder, const PublisherStatusSpec& status,
                                 PublisherSessionStatus* session, std::string* reason);
+
+// Whether a refused session was Rockstar Games refusing the game's launch data because the account doesn't hold the
+// game yet (#1275): the refused call is GetTitleLaunchData and Rockstar's code NotAllowed.TitleAccessToken. A Steam
+// purchase reaches the account only once the real Rockstar Games Launcher has started the game through Steam.
+bool PublisherTitleNotActivated(const PublisherSessionStatus& session);
 
 // Deletes the status file and its detail file once their verdict is applied. Missing files are success.
 bool RemovePublisherSessionStatus(const std::string& title_folder, const PublisherStatusSpec& status,

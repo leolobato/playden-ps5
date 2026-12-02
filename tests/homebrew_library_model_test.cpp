@@ -5941,6 +5941,38 @@ void live_home_lands_on_last_played() {
     prompted.action("circle");
     check(prompted.state().navigation.modals.empty() && lands_on(prompted, SteamId(22)),
           "closing the dialog lands on the game played");
+
+    // #1275: a game its publisher hasn't added to the player's account says how to add it, with OK only, instead of
+    // "couldn't start" (no setting or report gets past it).
+    auto unactivated = make_live();
+    unactivated.UpdateAccount({AuthState::SignedIn, "account", "Owner", {}, {}, false});
+    check(unactivated.UpdateLibrary(library), "the library loads");
+    unactivated.NotifyPublisherNotActivated(SteamId(21), "Play it once through Steam on a PC.");
+    {
+        const auto& modals = unactivated.state().navigation.modals;
+        check(modals.size() == 1 && modals.back().id == "confirmation", "a dialog opens");
+        const auto* game = find_game(unactivated, SteamId(21));
+        check(game && modals.back().title == "Activate " + game->title + " first", "it names the game to activate");
+        check(modals.back().body == "Play it once through Steam on a PC." &&
+                  modals.back().action_keys == std::vector<std::string>{"not-activated-ok"},
+              "it says how, with OK only");
+        check(unactivated.state().navigation.focus_key == "not-activated-ok", "OK has the focus");
+    }
+    // The library arriving again with another game selected keeps it open: it is about the game played.
+    {
+        const auto selected = unactivated.state().navigation.selected_game_id;
+        auto without = library;
+        std::erase_if(without.games, [selected](const playden::GameSummary& item) { return item.id == selected; });
+        check(without.games.size() + 1 == library.games.size(), "the refresh drops the selected game");
+        unactivated.UpdateLibrary(without);
+        check(unactivated.state().navigation.selected_game_id != selected, "the selection moves");
+        check(!unactivated.state().navigation.modals.empty() &&
+                  unactivated.state().navigation.modals.back().action_keys ==
+                      std::vector<std::string>{"not-activated-ok"},
+              "a library refresh leaves it open");
+    }
+    unactivated.action("cross");
+    check(unactivated.state().navigation.modals.empty(), "OK closes it");
 }
 
 // What arrives in the background (the saved organization, Steam's sign-in) and a trip to another tab leave Home's ring,

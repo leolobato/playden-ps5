@@ -437,6 +437,9 @@ inline constexpr const char* kPlayRefusalPublisherUnsupported = "publisher-unsup
 // The pack lists the game as untested and the player hasn't been told yet: the UI says so, then plays
 // with Play(…, untested_seen = true).
 inline constexpr const char* kPlayRefusalPublisherUntested = "publisher-untested";
+// RuntimeLaunchView::code of a failed session the publisher refused because the account doesn't hold the game yet
+// (#1275): the message says how to add it, and the UI shows it instead of "couldn't start".
+inline constexpr const char* kLaunchPublisherNotActivated = "publisher-not-activated";
 
 // What Game settings needs to pick a game's program: the Windows programs in its folder and,
 // for a game Playden could not prepare, a draft recipe to start the sheet from.
@@ -1343,8 +1346,10 @@ class RuntimeHost {
   // was already older than the pack's before_launch_minutes with no renewal to try, expires the account; a
   // fresh one refused is the publisher refusing the account's sign-in, and the account stays (#1252).
   // before_play: read as Play starts, which places the (renewed) credential itself.
+  // not_activated: set, for a session Playden started, to what the player is told when the publisher refused it
+  // because the account doesn't hold the game yet; the session's failure dialog says it instead of a notice.
   void ApplyPublisherStatus(Composition& composition, const runtime::RuntimeInstall& record, bool from_home = false,
-                            bool before_play = false);
+                            bool before_play = false, std::string* not_activated = nullptr);
   // Statuses left by starts from Home of publisher's stopped games with no Playden session pending.
   void ApplyHomeStatuses(Composition& composition, runtime::Publisher publisher);
   // ReportHomeStartsAtQuit's notification for app_id (worker, while stopping).

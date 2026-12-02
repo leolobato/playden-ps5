@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <optional>
 #include <set>
+#include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
@@ -644,6 +645,21 @@ bool ReadPublisherSessionStatus(const std::string& title_folder, const Publisher
     }
   }
   return true;
+}
+
+bool PublisherTitleNotActivated(const PublisherSessionStatus& session) {
+  if (session.verdict != PublisherSessionVerdict::kRefused) return false;
+  // The detail is space-separated key=value words (ReadPublisherSessionStatus renames code= to error=).
+  bool call = false, code = false;
+  std::size_t at = 0;
+  while (at < session.detail.size()) {
+    const auto end = std::min(session.detail.find(' ', at), session.detail.size());
+    const auto word = std::string_view(session.detail).substr(at, end - at);
+    call = call || word == "call=GetTitleLaunchData";
+    code = code || word == "error=NotAllowed.TitleAccessToken";
+    at = end + 1;
+  }
+  return call && code;
 }
 
 bool RemovePublisherSessionStatus(const std::string& title_folder, const PublisherStatusSpec& status,

@@ -4721,6 +4721,12 @@ void RuntimeHost::PublishLaunch(Composition& c, const rt::LaunchSnapshot& launch
       view.played_seconds = s.launch->played_seconds;
       view.run_seconds = s.launch->run_seconds;
     }
+    // So does what the publisher's refusal said about it (read once, when the session ended).
+    if (s.launch && s.launch->install_id == view.install_id && s.launch->state == view.state &&
+        s.launch->code == kLaunchPublisherNotActivated && view.code != kLaunchPublisherNotActivated) {
+      view.code = s.launch->code;
+      view.message = s.launch->message;
+    }
     s.handoff_ready = launch.state == rt::LaunchState::kReadyToHandoff;
     if (launch.state == rt::LaunchState::kIdle && launch.install_id.empty()) s.launch.reset();
     else s.launch = view;
@@ -4943,8 +4949,18 @@ bool RuntimeHost::PollLaunch(Composition& c) {
         const auto refused = RepublishSettings(c, *record, nullptr, false);
         if (!refused.empty()) Log("setup program app=" + std::to_string(record->runtime_number) + " kept: " + refused);
       }
-    // A publisher game leaves a status file when its sign-in was refused.
-    if (const auto record = c.records.Find(snapshot.install_id)) ApplyPublisherStatus(c, *record);
+    // A publisher game leaves a status file when its sign-in was refused. A failed session whose game the publisher
+    // hasn't added to the account says so in its dialog (#1275).
+    if (const auto record = c.records.Find(snapshot.install_id)) {
+      std::string not_activated;
+      ApplyPublisherStatus(c, *record, false, false, &not_activated);
+      if (!not_activated.empty() && snapshot.state == rt::LaunchState::kFailed) {
+        snapshot.code = kLaunchPublisherNotActivated;
+        snapshot.message = std::move(not_activated);
+      } else if (!not_activated.empty()) {
+        Notify(GameName(*record) + ": " + not_activated);
+      }
+    }
     // Playden's play history (#446), once per session (only the Finish that ends it is accepted). It ended when
     // the title last wrote its session record or its session report, which can be long before now if Playden was
     // closed while the game ran. A game closed from the PS5 menu leaves its record at running: the report says more.
@@ -8474,7 +8490,7 @@ std::optional<rt::PublisherRefreshResult> RuntimeHost::RenewPublisherNow(Composi
 }
 
 void RuntimeHost::ApplyPublisherStatus(Composition& c, const rt::RuntimeInstall& record, bool from_home,
-                                       bool before_play) {
+                                       bool before_play, std::string* not_activated) {
   const auto* found = PublisherOf(c, record);
   if (!found || !LoadPublisher(c, found->publisher).empty()) return;
   // Copies: the renewal below may load a newer pack, which replaces both.
@@ -8537,13 +8553,16 @@ void RuntimeHost::ApplyPublisherStatus(Composition& c, const rt::RuntimeInstall&
   if (ok) ok = rt::RemovePublisherSessionStatus(game.title_folder, *manifest.status, &reason);
   const bool missing = ok && session.verdict == rt::PublisherSessionVerdict::kMissing;
   const bool refused = ok && session.verdict == rt::PublisherSessionVerdict::kRefused;
+  // #1275: Rockstar Games has no Steam purchase of the game on the account until its own launcher started the game
+  // through Steam once, and then refuses the game's launch data.
+  const bool unactivated = refused && game.publisher == rt::Publisher::kRockstar && rt::PublisherTitleNotActivated(session);
   // An expired sign-in must not stay in any game's folder.
   if (expired) RemovePublisherCredentialsOf(c, game.publisher);
   if (session.verdict != rt::PublisherSessionVerdict::kNone || !ok)
     Log("publisher status app=" + std::to_string(record.runtime_number) + " expired=" + std::to_string(expired) +
         " missing=" + std::to_string(missing) + (renewed ? " renewed=1" : "") + (unrenewed ? " renewal-failed=1" : "") +
         (earlier ? " earlier-credential=1" : "") + (signin_refused ? " signin-refused=1" : "") +
-        (refused ? " refused=1" : "") +
+        (refused ? " refused=1" : "") + (unactivated ? " not-activated=1" : "") +
         (session.detail.empty() ? std::string() : " detail=\"" + session.detail + "\"") +
         (from_home ? " from Home" : "") + (before_play ? " before Play" : "") +
         (ok ? std::string() : " failed=" + reason));
@@ -8557,7 +8576,13 @@ void RuntimeHost::ApplyPublisherStatus(Composition& c, const rt::RuntimeInstall&
   else if (signin_refused)
     Notify(GameName(record) + ": " + name + " refused your account's sign-in for this game. You're still signed in; "
            "signing in again won't change this.");
-  else if (refused)
+  else if (unactivated) {
+    const auto told = name + " hasn't added this game to your account yet. Play it once through Steam on a PC, with "
+                      "the Rockstar Games Launcher signed in to the same account, then start it here again.";
+    // A session Playden started ends in its dialog; a start from Home or a status read later gets a notice.
+    if (not_activated) *not_activated = told;
+    else Notify(GameName(record) + ": " + told);
+  } else if (refused)
     Notify(GameName(record) + ": " + name + " refused to start this game for your account. Signing in again won't "
            "change this.");
   // Playden's own sessions end in Playden, which shows the account; a start from Home is told about.
