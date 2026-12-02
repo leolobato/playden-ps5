@@ -7616,12 +7616,30 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
     if (!record.launch_path.empty()) targets.push_back(record.launch_path);
     const auto root = HostPath(record.install_path);
     const auto detected = rt::DetectPublisher(root.string(), targets);
-    // A publisher this build has no pack for (Ubisoft before its pack is pinned) leaves its games as they were.
-    if (detected.found && !config_.publisher_release && !rt::PinnedPublisherRelease(detected.publisher) &&
-        std::none_of(config_.earlier_publisher_packs.begin(), config_.earlier_publisher_packs.end(),
-                     [&](const rt::PublisherPackPin& pin) { return pin.release.publisher == detected.publisher; })) {
-      Log("publisher app=" + std::to_string(record.runtime_number) + " publisher=" + rt::PublisherSlug(detected.publisher) +
+    const auto app = std::to_string(record.runtime_number);
+    if (detected.found && !PublisherAvailable(detected.publisher)) {
+      // A publisher this build has no pack for (Ubisoft before its pack is pinned) leaves its games as they were.
+      Log("publisher app=" + app + " publisher=" + rt::PublisherSlug(detected.publisher) +
           " ignored: this Playden has no pack for it evidence=" + detected.evidence);
+    } else if (detected.found && rt::PublisherClaimsOnlyListedGames(detected.publisher)) {
+      // Only a game its pack lists is the publisher's. Without the pack, nothing is decided yet: looked at again later
+      // (the player may upload it while Playden runs).
+      const auto failed = LoadPublisher(c, detected.publisher);
+      if (!failed.empty()) {
+        Log("publisher app=" + app + " publisher=" + rt::PublisherSlug(detected.publisher) +
+            " left as it is: no pack (" + failed + ") evidence=" + detected.evidence);
+        return nullptr;
+      }
+      if (c.publishers.at(detected.publisher).manifest.titles.count(app)) {
+        result = InstallPublisher{detected.publisher,
+                                  (detected.title_directory.empty() ? root : root / detected.title_directory).string(),
+                                  record.install_path};
+        Log("publisher app=" + app + " publisher=" + rt::PublisherSlug(detected.publisher) + " folder=" +
+            (detected.title_directory.empty() ? "." : detected.title_directory) + " evidence=" + detected.evidence);
+      } else {
+        Log("publisher app=" + app + " publisher=" + rt::PublisherSlug(detected.publisher) +
+            " left as it is: the pack doesn't list it evidence=" + detected.evidence);
+      }
     } else if (detected.found) {
       result = InstallPublisher{detected.publisher,
                                 (detected.title_directory.empty() ? root : root / detected.title_directory).string(),
@@ -7634,6 +7652,12 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
   auto& slot = c.install_publishers[record.install_id];
   slot = std::move(result);
   return slot ? &*slot : nullptr;
+}
+
+bool RuntimeHost::PublisherAvailable(rt::Publisher publisher) const {
+  return config_.publisher_release || rt::PinnedPublisherRelease(publisher) ||
+         std::any_of(config_.earlier_publisher_packs.begin(), config_.earlier_publisher_packs.end(),
+                     [&](const rt::PublisherPackPin& pin) { return pin.release.publisher == publisher; });
 }
 
 void RuntimeHost::OfferPublisherHints(Composition& c, rt::Publisher publisher) {
@@ -7834,8 +7858,17 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
     vendor_dir = PublisherVendorDirectory(game->publisher);
     const auto lock = RuntimeRootLock(vendor_dir);
     std::lock_guard<std::mutex> held(*lock);
+    const bool ready = rt::PublisherVendorReady(*vendor, vendor_dir);
+    // A download that failed a moment ago (Ubisoft replaced its installer, the network is down) isn't tried again yet.
+    const auto failed = vendor_download_failed_.find(game->publisher);
+    if (!ready && failed != vendor_download_failed_.end() &&
+        std::chrono::steady_clock::now() - failed->second.first < config_.redist_retry_wait) {
+      Log("publisher vendor app=" + app + " publisher=" + slug + " waits: failed a moment ago");
+      return vendor->label + "'s files could not be downloaded (" + failed->second.second +
+             "). Check the network connection and try again in a minute.";
+    }
     const auto words = "Downloading " + vendor->label + "'s files";
-    Publish([&](RuntimeSnapshot& s) { s.work_app = record.runtime_number; s.work_step = words; });
+    if (!ready) Publish([&](RuntimeSnapshot& s) { s.work_app = record.runtime_number; s.work_step = words; });
     rt::PublisherVendorFetch fetch;
     if (config_.fetch_size && config_.fetch_range) {
       fetch.size = [this](const std::string& url, std::string* error) -> std::optional<std::uint64_t> {
@@ -7857,8 +7890,12 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
     const auto made = rt::EnsurePublisherVendor(
         *vendor, vendor_dir, fetch, [this](std::uint64_t done, std::uint64_t total) { ReportWork(done, total); },
         [this] { return Stopping(); });
-    ClearWork();
-    Publish([](RuntimeSnapshot& s) { s.work_app.reset(); s.work_step.clear(); });
+    if (!ready) {
+      ClearWork();
+      Publish([](RuntimeSnapshot& s) { s.work_app.reset(); s.work_step.clear(); });
+    }
+    if (made.ok) vendor_download_failed_.erase(game->publisher);
+    else if (!Stopping()) vendor_download_failed_[game->publisher] = {std::chrono::steady_clock::now(), made.reason};
     Log("publisher vendor app=" + app + " publisher=" + slug + " ok=" + std::to_string(made.ok) +
         " downloaded=" + std::to_string(made.downloaded) + " taken=" + Joined(made.taken) +
         (made.ok ? std::string() : " reason=" + made.reason));
@@ -8325,9 +8362,12 @@ std::string RuntimeHost::RestorePublisher(Composition& c, const rt::RuntimeInsta
 void RuntimeHost::PublishPublishers(Composition& c) {
   std::map<rt::Publisher, RuntimePublisherView> views;
   for (const auto publisher : rt::kPublishers) {
+    // Settings lists only the publishers this build can start games from.
+    if (!PublisherAvailable(publisher)) continue;
     RuntimePublisherView view;
     view.publisher = publisher;
     view.name = PublisherDisplayName(publisher);
+    view.needs_account = rt::PublisherNeedsAccount(publisher);
     const auto account = rt::LoadPublisherAccount(PublisherAccountRoot().string(), publisher);
     view.account = account.state;
     view.display = account.display;

@@ -12706,7 +12706,7 @@ std::string NsisInstaller(const std::vector<std::string>& blocks) {
 // publisher's installer once and takes the allowed DLL from it, stages it with the pack's files, writes the pack's
 // machine registry value with the title folder, and the pack's program starts with its arguments. Play needs no
 // sign-in, and doesn't download again.
-void UbisoftGamePreparesAndPlaysWithoutSignIn() {
+void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false) {
   PublisherFixture f;
   const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
   std::string pe(0x80 + 26, '\0');
@@ -12735,10 +12735,14 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn() {
   };
   const auto installer = NsisInstaller({"script", real, "other"});
   auto fetches = std::make_shared<std::atomic<int>>(0);
-  f.config.fetch_size = [installer, fetches](const std::string& url, const std::atomic<bool>&,
-                                             std::string*) -> std::optional<std::uint64_t> {
+  f.config.fetch_size = [installer, fetches, network_down](const std::string& url, const std::atomic<bool>&,
+                                                           std::string* error) -> std::optional<std::uint64_t> {
     CHECK(url == "https://example.com/setup.exe");
     ++*fetches;
+    if (network_down) {
+      *error = "no network";
+      return std::nullopt;
+    }
     return installer.size();
   };
   f.config.fetch_range = [installer](const std::string&, std::uint64_t offset, std::uint64_t length,
@@ -12755,6 +12759,22 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn() {
     return !s.preparing_app && (s.refusals.count(4300) ||
                                 (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
   }, 60);
+  if (network_down) {
+    // Refused, saying why; a Play right after doesn't download again, and says so.
+    CHECK(done.refusals.count(4300) && done.refusals.at(4300) ==
+          "Ubisoft Connect's files could not be downloaded (the download didn't start (no network)). Check the network "
+          "connection and try again.");
+    CHECK(*fetches == 1 && host.Snapshot().work_step.empty());
+    host.Prepare(request);
+    WaitFor(host, [](const RuntimeSnapshot& s) {
+      return !s.preparing_app && s.refusals.count(4300) &&
+             s.refusals.at(4300).find("try again in a minute") != std::string::npos;
+    }, 60);
+    CHECK(*fetches == 1);
+    CHECK(f.Logged("publisher vendor app=4300 publisher=ubisoft waits: failed a moment ago"));
+    host.Shutdown();
+    return;
+  }
   if (done.refusals.count(4300)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4300).c_str());
   CHECK(done.installs.size() == 1 && done.installs[0].publisher == Publisher::kUbisoft);
   CHECK(*fetches == 1);
@@ -12786,6 +12806,54 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn() {
   CHECK(*fetches == 1);  // kept: nothing downloaded again
   CHECK(host.Handoff());
   host.Shutdown();
+}
+
+// A Ubisoft Connect game its pack doesn't list, or any while the pack is missing, is an ordinary game: prepared and
+// played as before, with nothing staged, downloaded or refused.
+void UbisoftGamesThePackDoesNotServeAreUntouched() {
+  for (const bool pack_present : {true, false}) {
+    PublisherFixture f;
+    const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    Write(game / "Start.exe", pe, 0644);
+    Write(game / "upc_r2_loader64.dll", "loader", 0644);
+    CHECK(chmod(game.c_str(), 0755) == 0);
+    Write(f.pack / "stage.json", R"({ "version": 1, "titles": { "9999": { "arch": "x64", "args": "" } },
+      "files": [ { "source": "helper.dll", "target": ".pub/uplay_r1.dll" } ] })", 0644);
+    f.config.publisher_release = [pack = f.pack, pack_present](Publisher publisher) {
+      if (publisher != Publisher::kUbisoft || !pack_present) return PublisherReleaseResult{false, {}, "no pack"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    auto fetches = std::make_shared<std::atomic<int>>(0);
+    f.config.fetch_size = [fetches](const std::string&, const std::atomic<bool>&, std::string*) {
+      ++*fetches;
+      return std::optional<std::uint64_t>();
+    };
+    RuntimeHost host(f.config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    RuntimePrepareRequest request{4300, "/data/homebrew/FAKE77031/games/4300", "internal", "Example Title"};
+    request.launches = {{"", "Play", "Start.exe", "", ""}};
+    host.Prepare(request);
+    const auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+      return !s.preparing_app && (s.refusals.count(4300) ||
+                                  (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    if (done.refusals.count(4300)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4300).c_str());
+    CHECK(done.installs.size() == 1 && !done.installs[0].publisher);
+    CHECK(!fs::exists(game / ".pub"));
+    CHECK(f.Logged(pack_present ? "publisher=ubisoft left as it is: the pack doesn't list it"
+                                : "publisher=ubisoft left as it is: no pack (no pack)"));
+    host.Play(4300);
+    const auto played =
+        WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
+    if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+    CHECK(played.handoff_ready && *fetches == 0);
+    CHECK(host.Handoff());
+    host.Shutdown();
+  }
 }
 
 // A publisher pack that names the game's program for a title makes it the default launch entry of a
@@ -13450,6 +13518,8 @@ int main(int argc, char** argv) {
   UntestedNoticeSeenWithoutTheFile();
   PublisherProgramStartsAFreshlyPreparedGame();
   UbisoftGamePreparesAndPlaysWithoutSignIn();
+  UbisoftGamePreparesAndPlaysWithoutSignIn(true);
+  UbisoftGamesThePackDoesNotServeAreUntouched();
   PublisherProgramReachesAPreparedGame();
   PublisherGameWithoutPackSaysWhy();
   PublisherGameWithoutPackPointsToTheDownload();

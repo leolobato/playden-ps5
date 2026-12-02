@@ -16,6 +16,7 @@ namespace playden::runtime {
 namespace {
 
 constexpr std::uint64_t kChunkBytes = 8 * 1024 * 1024;
+constexpr int kRangeAttempts = 4;  // per range: a network error in a 250 MB download doesn't start it again
 constexpr const char* kInstaller = ".installer";
 
 std::string Join(const std::string& directory, const std::string& name) { return directory + "/" + name; }
@@ -117,7 +118,12 @@ PublisherVendorResult EnsurePublisherVendor(const PublisherVendorSpec& spec, con
     for (std::uint64_t done = 0; done < *size;) {
       if (canceled && canceled()) return fail("canceled");
       const auto length = std::min(kChunkBytes, *size - done);
-      const auto bytes = fetch.range(spec.url, done, length, &error);
+      std::optional<std::string> bytes;
+      for (int attempt = 0; attempt < kRangeAttempts && !(bytes && bytes->size() == length); ++attempt) {
+        if (attempt && canceled && canceled()) return fail("canceled");
+        error.clear();
+        bytes = fetch.range(spec.url, done, length, &error);
+      }
       if (!bytes || bytes->size() != length) return fail("the download failed (" + error + ")");
       if (!WriteAll(fd, bytes->data(), bytes->size(), done)) return fail("the download can't be written");
       done += length;

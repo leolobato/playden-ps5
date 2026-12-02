@@ -247,6 +247,10 @@ const std::vector<PublisherPackPin>& EarlierPublisherPacks() {
   return pins;
 }
 
+bool PublisherClaimsOnlyListedGames(Publisher publisher) { return publisher == Publisher::kUbisoft; }
+
+bool PublisherNeedsAccount(Publisher publisher) { return publisher != Publisher::kUbisoft; }
+
 const PublisherRelease* PinnedPublisherRelease(Publisher publisher) {
   const auto& releases = PinnedPublisherReleases();
   const auto found = std::find_if(releases.begin(), releases.end(),

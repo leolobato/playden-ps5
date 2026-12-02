@@ -63,7 +63,7 @@ std::string Hash(const std::string& bytes) { return *HashArtifactBytes(bytes); }
 struct Server {
   std::string file;
   int sizes = 0, ranges = 0;
-  bool fail_range = false;
+  int fail_ranges = 0;  // the next ranges asked for that fail
   PublisherVendorFetch Fetch() {
     PublisherVendorFetch fetch;
     fetch.size = [this](const std::string& url, std::string*) -> std::optional<std::uint64_t> {
@@ -74,7 +74,8 @@ struct Server {
     fetch.range = [this](const std::string&, std::uint64_t offset, std::uint64_t length,
                          std::string* error) -> std::optional<std::string> {
       ++ranges;
-      if (fail_range) {
+      if (fail_ranges > 0) {
+        --fail_ranges;
         *error = "status 503";
         return std::nullopt;
       }
@@ -145,10 +146,15 @@ int main() {
   spec.max_bytes = server.file.size() - 1;
   CHECK(EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {}).reason == "the download is not the expected size");
   spec.max_bytes = 1 << 20;
-  server.fail_range = true;
+  // A range that fails is asked for again; one that keeps failing ends the download.
+  server.fail_ranges = 4;
   result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
-  CHECK(!result.ok && result.reason == "the download failed (status 503)");
-  server.fail_range = false;
+  CHECK(!result.ok && result.reason == "the download failed (status 503)" && server.fail_ranges == 0);
+  server.fail_ranges = 3;
+  fs::remove(fs::path(directory) / "real.dll");
+  result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
+  CHECK(result.ok && result.downloaded && Read(fs::path(directory) / "real.dll") == real);
+  fs::remove(fs::path(directory) / "real.dll");
   server.file = std::string(4096, 'x');
   result = EnsurePublisherVendor(spec, directory, server.Fetch(), progress, {});
   CHECK(!result.ok && result.reason.find("can't be read") != std::string::npos);

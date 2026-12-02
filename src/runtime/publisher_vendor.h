@@ -37,7 +37,8 @@ bool PublisherVendorReady(const PublisherVendorSpec& spec, const std::string& di
 // Makes sure directory (an absolute path; the folders missing on the way made 0777, none of them a link) holds every file of spec.files: when one is
 // missing or not allowed, downloads spec.url (at most spec.max_bytes) into directory/.installer, reads its blocks
 // (runtime/nsis_reader.h) and writes each allowed one under its name (through a temporary and a rename), then removes
-// the installer. A download is never resumed from an earlier attempt. Without fetch.size or fetch.range nothing is
+// the installer. A range that fails is asked for again a few times; a download is never resumed from an earlier
+// attempt. Without fetch.size or fetch.range nothing is
 // downloaded. progress: bytes of the download, then of the read.
 PublisherVendorResult EnsurePublisherVendor(const PublisherVendorSpec& spec, const std::string& directory,
                                             const PublisherVendorFetch& fetch,

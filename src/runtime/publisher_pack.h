@@ -36,6 +36,12 @@ const std::vector<PublisherRelease>& PinnedPublisherReleases();
 // The pin of one publisher's archive; nullptr when this build pins none for it (its games can't be staged yet).
 const PublisherRelease* PinnedPublisherRelease(Publisher publisher);
 const char* PublisherName(Publisher publisher);  // "Rockstar"
+// Ubisoft Connect: many games carry its loader and start without it, so a game is the pack's only when the pack is
+// there and lists it; any other game, or every game while the pack is missing, stays as it was. Rockstar's games
+// all need its pack, and Play points to it.
+bool PublisherClaimsOnlyListedGames(Publisher publisher);
+// Its games need an account with the publisher (until its manifest says otherwise).
+bool PublisherNeedsAccount(Publisher publisher);
 
 // A pack an earlier Playden build pinned: its version folder name and its archive's pins.
 struct PublisherPackPin {

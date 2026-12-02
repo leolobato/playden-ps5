@@ -1280,6 +1280,8 @@ class RuntimeHost {
   // unless the player chose a program. Empty on success or with nothing to do, otherwise why the
   // game can't start.
   std::string AdoptPublisherProgram(Composition& composition, const runtime::RuntimeInstall& record);
+  // This build has a pack for the publisher (pinned, an earlier one, or the publisher_release hook).
+  bool PublisherAvailable(runtime::Publisher publisher) const;
   // Where a publisher's own files (stage manifest "vendor") are kept: <publisher_work_root>/vendor/<slug> (host path).
   std::string PublisherVendorDirectory(runtime::Publisher publisher) const;
   // The default ensure_publisher_runtime: extracts below <publisher_work_root>/runtime/<slug>/, one
@@ -1343,6 +1345,9 @@ class RuntimeHost {
   // When each redistributable's download last failed (worker only): a preparation runs its steps more than once,
   // and Play shouldn't wait for a network that just failed.
   std::map<std::string, std::chrono::steady_clock::time_point> redist_download_failed_;
+  // A publisher's own files whose download failed (stage manifest "vendor"): when, and why. Not tried again within
+  // redist_retry_wait.
+  std::map<runtime::Publisher, std::pair<std::chrono::steady_clock::time_point, std::string>> vendor_download_failed_;
   // What the work in progress lets MfcStep do (worker only; RedistWorkScope sets it): download only for work the
   // player started, never at start-up or for other background republishing. play_app: the Play that waits, for
   // its progress line; notice: what that Play went ahead without.
