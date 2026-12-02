@@ -130,6 +130,16 @@ bool PlaceArchive(const PublisherPackInstall& install, const std::string& archiv
   auto pack = parent->OpenChild(root.substr(slash + 1), DirectoryPolicy::kApprovedTree, true, kFolderMode);
   if (!pack) return Fail(reason, "cannot open " + root);
 
+  // A version folder set aside by an install that stopped before its rename is put back first, so the only copy of a
+  // version is never removed and the archives it holds for other publishers are kept below.
+  const std::string final_path = root + "/" + install.version;
+  const std::string aside_name = "." + install.version + ".replaced";
+  const std::string aside_path = root + "/" + aside_name;
+  struct stat info {};
+  if (!Lstat(final_path, &info) && Lstat(aside_path, &info) &&
+      !pack->RenameChild(aside_name, *pack, install.version, false))
+    return Fail(reason, "cannot put " + aside_path + " back");
+
   // A staging name of Playden's own: the upload tool and the builds page stage in ".<version>.upload" and may be
   // writing there right now. What a previous download left behind goes first.
   const std::string staging_name = "." + install.version + ".download";
@@ -141,7 +151,6 @@ bool PlaceArchive(const PublisherPackInstall& install, const std::string& archiv
     RemoveTree(staging_path);
     return Fail(reason, std::move(text));
   };
-  const std::string final_path = root + "/" + install.version;
   if (!CopyInto(*staging, install.release.archive, archive)) return abandon("cannot write " + install.release.archive);
   // Read back: the copy must still be the pinned archive.
   const auto copied = HashArtifactFile(staging_path + "/" + install.release.archive);
@@ -166,14 +175,7 @@ bool PlaceArchive(const PublisherPackInstall& install, const std::string& archiv
   staging.reset();
 
   // This version's folder (damaged, incomplete, or holding archives this build doesn't pin) is set aside, and put
-  // back if the new one can't take its place. A folder set aside by an install that stopped before its rename is
-  // put back first, so the only copy of a version is never removed.
-  const std::string aside_name = "." + install.version + ".replaced";
-  const std::string aside_path = root + "/" + aside_name;
-  struct stat info {};
-  if (!Lstat(final_path, &info) && Lstat(aside_path, &info) &&
-      !pack->RenameChild(aside_name, *pack, install.version, false))
-    return abandon("cannot put " + aside_path + " back");
+  // back if the new one can't take its place.
   if (!RemoveTree(aside_path)) return abandon("cannot remove " + aside_path);
   const bool had_version = Lstat(final_path, &info);
   if (had_version && !pack->RenameChild(install.version, *pack, aside_name, false)) {

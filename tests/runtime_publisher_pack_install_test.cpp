@@ -234,6 +234,13 @@ int main() {
     CHECK(!fs::exists(pack / "1.old") && !fs::exists(cache / "playden-rgschost-1.old"));
     CHECK(fs::exists(cache / "playden-ubisoft-ps5-2.test"));
 
+    // An install that stopped after setting the version aside: Ubisoft's archive in the copy set aside is kept.
+    fs::rename(pack / version, pack / ("." + version + ".replaced"));
+    CHECK(InstallPublisherPack(second, archive.string(), &reason));
+    status = CheckPublisherPack(pack.string(), version, {release, ubisoft});
+    CHECK(PublisherSupported(status, Publisher::kUbisoft) && PublisherSupported(status, Publisher::kRockstar));
+    CHECK(!fs::exists(pack / ("." + version + ".replaced")));
+
     // A sibling that no longer matches its pin isn't carried over: Ubisoft's is downloaded again later.
     Write(pack / version / ubisoft.archive, "damaged");
     CHECK(InstallPublisherPack(second, archive.string(), &reason));
