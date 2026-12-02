@@ -12706,7 +12706,7 @@ std::string NsisInstaller(const std::vector<std::string>& blocks) {
 // publisher's installer once and takes the allowed DLL from it, stages it with the pack's files, writes the pack's
 // machine registry value with the title folder, and the pack's program starts with its arguments. Play needs no
 // sign-in, and doesn't download again.
-void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false) {
+void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false, bool restart_without_dll = false) {
   PublisherFixture f;
   const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
   std::string pe(0x80 + 26, '\0');
@@ -12749,13 +12749,13 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false) {
                                      const std::atomic<bool>&, std::string*) -> std::optional<std::string> {
     return installer.substr(offset, length);
   };
-  RuntimeHost host(f.config);
-  CHECK(host.Start());
-  CHECK(WaitFor(host, Started).kit_available);
+  auto host = std::make_unique<RuntimeHost>(f.config);
+  CHECK(host->Start());
+  CHECK(WaitFor(*host, Started).kit_available);
   RuntimePrepareRequest request{4300, "/data/homebrew/FAKE77031/games/4300", "internal", "Example Title"};
   request.launches = {{"", "Play", "bin/Start.exe", "", ""}};
-  host.Prepare(request);
-  auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+  host->Prepare(request);
+  auto done = WaitFor(*host, [](const RuntimeSnapshot& s) {
     return !s.preparing_app && (s.refusals.count(4300) ||
                                 (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
   }, 60);
@@ -12764,15 +12764,15 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false) {
     CHECK(done.refusals.count(4300) && done.refusals.at(4300) ==
           "Ubisoft Connect's files could not be downloaded (the download didn't start (no network)). Check the network "
           "connection and try again.");
-    CHECK(*fetches == 1 && host.Snapshot().work_step.empty());
-    host.Prepare(request);
-    WaitFor(host, [](const RuntimeSnapshot& s) {
+    CHECK(*fetches == 1 && host->Snapshot().work_step.empty());
+    host->Prepare(request);
+    WaitFor(*host, [](const RuntimeSnapshot& s) {
       return !s.preparing_app && s.refusals.count(4300) &&
              s.refusals.at(4300).find("try again in a minute") != std::string::npos;
     }, 60);
     CHECK(*fetches == 1);
     CHECK(f.Logged("publisher vendor app=4300 publisher=ubisoft waits: failed a moment ago"));
-    host.Shutdown();
+    host->Shutdown();
     return;
   }
   if (done.refusals.count(4300)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4300).c_str());
@@ -12793,19 +12793,45 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false) {
   CHECK(system.find("[Software\\\\Ubisoft\\\\Launcher]") != std::string::npos);
   CHECK(system.find("[Software\\\\Wow6432Node\\\\Ubisoft\\\\Launcher]") != std::string::npos);
   CHECK(system.find(value) != std::string::npos);
+  if (restart_without_dll) {
+    // Newer settings republished at start-up while the DLL is gone: nothing is downloaded then (only for work the
+    // player starts), and that isn't held against the next Play, which downloads it.
+    host->Shutdown();
+    fs::remove(vendor / "real.dll");
+    GameSettingsRecord newer;
+    newer.revision = 1000;
+    f.config.settings_record = [newer](const playden::GameId&) -> std::optional<GameSettingsRecord> { return newer; };
+    host = std::make_unique<RuntimeHost>(f.config);
+    CHECK(host->Start());
+    CHECK(WaitFor(*host, Started).kit_available);
+    CHECK(f.Logged("publisher vendor app=4300 publisher=ubisoft waits for Play: start-up and background work don't download"));
+    CHECK(*fetches == 1);
+    // Nothing refused: the game is still ready.
+    const auto restarted = host->Snapshot();
+    CHECK(!restarted.refusals.count(4300) && !restarted.play_refusals.count(4300));
+    CHECK(restarted.installs.size() == 1 && restarted.installs[0].state == PreparationState::kReady);
+    host->Play(4300);
+    const auto played =
+        WaitFor(*host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
+    if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+    CHECK(played.handoff_ready && *fetches == 2 && Read(vendor / "real.dll") == real);
+    host->Shutdown();
+    return;
+  }
   // No account: Settings says so, and Play goes on without a sign-in or a credential.
-  const auto snapshot = WaitFor(host, [](const RuntimeSnapshot& s) {
+  const auto snapshot = WaitFor(*host, [](const RuntimeSnapshot& s) {
     return s.publishers.count(Publisher::kUbisoft) && s.publishers.at(Publisher::kUbisoft).pack_checked;
   });
   CHECK(!snapshot.publishers.at(Publisher::kUbisoft).needs_account);
   CHECK(snapshot.publishers.at(Publisher::kUbisoft).name == "Ubisoft Connect");
-  host.Play(4300);
-  const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
+  host->Play(4300);
+  const auto played = WaitFor(*host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
   if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
   CHECK(played.handoff_ready && !played.play_refusals.count(4300));
   CHECK(*fetches == 1);  // kept: nothing downloaded again
-  CHECK(host.Handoff());
-  host.Shutdown();
+  CHECK(host->Handoff());
+  host->Shutdown();
+
 }
 
 // A Ubisoft Connect game its pack doesn't list, or any while the pack is missing, is an ordinary game: prepared and
@@ -13519,6 +13545,7 @@ int main(int argc, char** argv) {
   PublisherProgramStartsAFreshlyPreparedGame();
   UbisoftGamePreparesAndPlaysWithoutSignIn();
   UbisoftGamePreparesAndPlaysWithoutSignIn(true);
+  UbisoftGamePreparesAndPlaysWithoutSignIn(false, true);
   UbisoftGamesThePackDoesNotServeAreUntouched();
   PublisherProgramReachesAPreparedGame();
   PublisherGameWithoutPackSaysWhy();

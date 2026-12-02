@@ -7867,6 +7867,13 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
       return vendor->label + "'s files could not be downloaded (" + failed->second.second +
              "). Check the network connection and try again in a minute.";
     }
+    // Downloaded only for work the player started (Play, Prepare, maintenance), never by a republish at start-up or
+    // in the background: the publisher's files are left as they are until Play (which stages them), nothing is
+    // refused, and nothing counts as a failed download. Like the MFC download.
+    if (!ready && !redist_work_.downloads) {
+      Log("publisher vendor app=" + app + " publisher=" + slug + " waits for Play: start-up and background work don't download");
+      return {};
+    }
     const auto words = "Downloading " + vendor->label + "'s files";
     if (!ready) Publish([&](RuntimeSnapshot& s) { s.work_app = record.runtime_number; s.work_step = words; });
     rt::PublisherVendorFetch fetch;
