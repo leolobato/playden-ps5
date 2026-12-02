@@ -214,19 +214,32 @@ class Unpacker {
 
 const std::vector<PublisherRelease>& PinnedPublisherReleases() {
   static const std::vector<PublisherRelease> releases = {
-      {Publisher::kRockstar, "playden-rgschost-20261126.1.tzst",
-       "bd0ce596e2591d60d830cd7fc3a14147d8f13f12f57c668e43143a0b7b2820ef",
-       "22728be73daec005f40ea923131412558c4157a541bb72b8896b9370dd4f1e47",
+      {Publisher::kRockstar, "playden-rgschost-20261202.6.tzst",
+       "a2e5dfdd4d4b9863826ef173cd6060864c7ffdbf8f86ed2585c0bfee76dff791",
+       "022135860e0acda380ad089013b987a3be738b73782972ca9e8a0014c6db1dae",
        {"pdstub-sc.exe", "pdstub-sc32.exe", "pdlaunch-sc.dll", "pdlaunch-sc32.dll", "pdlaunch-helper.exe", "pdscpatch.dll", "pdscpatch32.dll",
         "bink2w64.dll", "binkw32.dll", "SocialClubD3D12Renderer.dll", "SocialClubVulkanLayer.dll",
         "playden-signin-shim.js", "stage.json", "signin/index.html", "values-rdr2.txt"},
-       2403676},
+       2403745},
+      {Publisher::kUbisoft, "playden-ubisoft-ps5-20261202.6.tzst",
+       "cd4d5a680136df5fadb93abb52e11759afc76dffdfcbf764859d2d206ae8b9f6",
+       "8f8cede601810992f6a356f9668dfd58db70b8f6e4c4031845e667d0e3ad4d32",
+       {"uplay_r1.dll", "ubiorbitapi_r2.dll", "stage.json"},
+       788689},
   };
   return releases;
 }
 
 const std::vector<PublisherPackPin>& EarlierPublisherPacks() {
   static const std::vector<PublisherPackPin> pins = {
+      {"20261126.1",
+       {Publisher::kRockstar, "playden-rgschost-20261126.1.tzst",
+        "bd0ce596e2591d60d830cd7fc3a14147d8f13f12f57c668e43143a0b7b2820ef",
+        "22728be73daec005f40ea923131412558c4157a541bb72b8896b9370dd4f1e47",
+        {"pdstub-sc.exe", "pdstub-sc32.exe", "pdlaunch-sc.dll", "pdlaunch-sc32.dll", "pdlaunch-helper.exe", "pdscpatch.dll",
+         "pdscpatch32.dll", "bink2w64.dll", "binkw32.dll", "SocialClubD3D12Renderer.dll", "SocialClubVulkanLayer.dll",
+         "playden-signin-shim.js", "stage.json", "signin/index.html", "values-rdr2.txt"},
+        2403676}},
       {"20261125.5",
        {Publisher::kRockstar, "playden-rgschost-20261125.5.tzst",
         "b28a25b943c02f68f935c4f3ec6a19350808d676e332c2d5789831fd0f24a153",
