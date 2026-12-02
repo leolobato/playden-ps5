@@ -118,6 +118,10 @@ std::string PublisherOnlineWarning(const std::string& publisher) {
     return "Not supported for this game yet: it needs the " + publisher +
            " launcher, which doesn't run with Online. Use Offline emulation.";
 }
+// The publisher pack the self-update service is downloading or installed last ("Ubisoft Connect pack").
+std::string PackName(const LiveSelfUpdate& update) {
+    return update.pack_name.empty() ? std::string("Publisher pack") : update.pack_name;
+}
 // "Go back to Playden <previous>" is for development: release builds (NDEBUG) don't offer it.
 #ifdef NDEBUG
 constexpr bool kOfferGoBack = false;
@@ -3667,6 +3671,7 @@ void Simulation::UpdateSelfUpdate(const LiveSelfUpdate& update) {
                          before.kit_total != update.kit_total || before.kit_error != update.kit_error ||
                          before.pack_phase != update.pack_phase || before.pack_done != update.pack_done ||
                          before.pack_total != update.pack_total || before.pack_error != update.pack_error ||
+                         before.pack_name != update.pack_name ||
                          !update.finished_message.empty();
     if (!changed) {
         show_update_prompt();
@@ -3718,9 +3723,9 @@ void Simulation::UpdateSelfUpdate(const LiveSelfUpdate& update) {
         push_notice({"kit-installed", "Runtime kit installed", "", false, kLiveNoticeSeconds, false,
                      "Games can be prepared and played now"});
     }
-    // The Rockstar Games pack: no offer and no alert. A failure shows in Settings › Publishers.
-    if (update.pack_phase == "installed" && before.pack_phase != "installed")
-        push_notice({"publisher-pack-installed", "Rockstar Games pack installed", "", false, kLiveNoticeSeconds, false,
+    // A publisher pack: no offer and no alert. A failure shows in Settings › Publishers.
+    if (update.pack_phase == "installed" && (before.pack_phase != "installed" || before.pack_name != update.pack_name))
+        push_notice({"publisher-pack-installed", PackName(update) + " installed", "", false, kLiveNoticeSeconds, false,
                      std::string("Version ") + rt::kPublisherPackVersion});
     sync_self_update_job();
     show_update_prompt();
@@ -3806,16 +3811,16 @@ void Simulation::sync_self_update_job() {
         job.total_bytes = update.kit_total;
         state_.jobs.push_back(std::move(job));
     }
-    // The Rockstar Games pack: queued by itself, never offered.
+    // A publisher pack: queued by itself, never offered.
     if (update.pack_phase == "downloading" || update.pack_phase == "installing") {
         Job job;
         job.id = "publisher-pack";
         job.kind = "self-update";
         job.queue_order = -1;
-        job.title = "Rockstar Games pack";
+        job.title = PackName(update);
         const bool downloading = update.pack_phase == "downloading";
         job.state = downloading ? JobState::Downloading : JobState::Verifying;
-        job.stage_text = downloading ? "Downloading the Rockstar Games pack" : "Installing the Rockstar Games pack";
+        job.stage_text = (downloading ? "Downloading the " : "Installing the ") + job.title;
         job.state_text = downloading ? "Downloading" : "Installing";
         if (downloading) {
             job.bytes_per_second = update.bytes_per_second;
@@ -11658,27 +11663,29 @@ void Simulation::rebuild_view() {
                 item.subtitle = "Sign in with your phone to play its games";
             }
         }
-        // The Rockstar Games pack that Playden downloads by itself (feature publisher-pack-download; idle: off).
+        // The publisher packs Playden downloads by itself (feature publisher-pack-download; idle: off), one after another.
         if (live() && state_.self_update.pack_phase != "idle") {
             const auto& update = state_.self_update;
             const auto& phase = update.pack_phase;
-            auto& pack = add("settings-publisher-pack", RowKind::Action, "Rockstar Games pack", "publisher-pack");
+            auto& pack = add("settings-publisher-pack", RowKind::Action, "Publisher packs", "publisher-pack");
             if (phase == "failed") {
                 pack.value = "Try again";
                 pack.subtitle = update.pack_error;
             } else if (phase == "downloading") {
                 pack.value = update.pack_total ? std::to_string(update.pack_done * 100 / update.pack_total) + "%" : "Working…";
-                pack.subtitle = "Downloading from builds.playden.club";
+                pack.subtitle = "Downloading the " + PackName(update) + " from builds.playden.club";
             } else if (phase == "installing") {
                 pack.value = "Installing…";
-                pack.subtitle = "Putting the downloaded pack in place";
-            } else if (const auto rockstar = std::find_if(state_.publishers.publishers.begin(), state_.publishers.publishers.end(),
-                                                          [](const LivePublisher& item) { return item.slug == "rockstar"; });
-                       rockstar != state_.publishers.publishers.end() && rockstar->pack_checked && !rockstar->pack_ready &&
-                       !rockstar->pack_message.empty()) {
-                // In place, but the runtime can't use it (its files can't be unpacked, say): what the runtime says.
+                pack.subtitle = "Putting the " + PackName(update) + " in place";
+            } else if (const auto unusable = std::find_if(state_.publishers.publishers.begin(), state_.publishers.publishers.end(),
+                                                          [](const LivePublisher& item) {
+                                                              return item.pack_checked && !item.pack_ready &&
+                                                                     !item.pack_message.empty();
+                                                          });
+                       unusable != state_.publishers.publishers.end()) {
+                // In place, but the runtime can't use one (its files can't be unpacked, say): what the runtime says.
                 pack.value = "Not ready";
-                pack.subtitle = rockstar->pack_message;
+                pack.subtitle = unusable->pack_message;
                 pack.kind = RowKind::Status;
                 pack.action.clear();
                 pack.enabled = false;
@@ -13739,7 +13746,7 @@ void Simulation::activate() {
         std::vector<std::string> actions;
         if (state_.self_update.pack_phase == "downloading") actions.push_back("pack-cancel");
         actions.push_back("cancel");
-        open_modal({"job-actions", "Rockstar Games pack", selected.key, std::move(actions), 0, false});
+        open_modal({"job-actions", PackName(state_.self_update), selected.key, std::move(actions), 0, false});
     } else if (action_name == "job-action" && selected.key == "job-playden-update") {
         const auto& phase = state_.self_update.phase;
         std::vector<std::string> actions;

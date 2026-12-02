@@ -196,6 +196,52 @@ int main() {
   CHECK(InstallPublisherPack(plain, archive.string(), &reason));
   CHECK(PublisherSupported(CheckPublisherPack(pack.string(), version, {release}), Publisher::kRockstar));
 
+  // Two publishers in one version: each install keeps the other's archive when it is in place and still its pinned
+  // one, and an earlier version (and its unpacked copy) stays until this one serves both.
+  {
+    const std::string ubisoft_tar = fx::File("uplay_r1.dll", "MZubi") + fx::End();
+    const std::string ubisoft_bytes = fx::Frame(ubisoft_tar);
+    PublisherRelease ubisoft{Publisher::kUbisoft, "playden-ubisoft-ps5-2.test.tzst", Sha(ubisoft_bytes),
+                             PublisherTreeDigest({{"uplay_r1.dll", Sha("MZubi")}}), {"uplay_r1.dll"}};
+    const auto ubisoft_archive = downloads / ubisoft.archive;
+    Write(ubisoft_archive, ubisoft_bytes);
+    fs::remove_all(pack);
+    fs::remove_all(cache);
+    Write(pack / "1.old" / "release.json", "{}");
+    Write(pack / "1.old" / "playden-rgschost-1.old.tzst", "old, still serving Rockstar");
+    Write(cache / "playden-rgschost-1.old" / "pdstub-sc.exe", "old");
+    auto first = install;
+    first.release = ubisoft;
+    first.siblings = {release, ubisoft};  // the version's pins; its own entry is skipped
+    auto second = install;
+    second.siblings = {ubisoft};
+
+    // Ubisoft's first: Rockstar's isn't here yet, so the earlier version keeps serving it.
+    reason.clear();
+    CHECK(InstallPublisherPack(first, ubisoft_archive.string(), &reason));
+    status = CheckPublisherPack(pack.string(), version, {release, ubisoft});
+    CHECK(PublisherSupported(status, Publisher::kUbisoft) && !PublisherSupported(status, Publisher::kRockstar));
+    CHECK(Read(pack / version / "release.json") == PublisherReleaseJson(version, {ubisoft}));
+    CHECK(fs::exists(pack / "1.old") && fs::exists(cache / "playden-rgschost-1.old"));
+
+    // Then Rockstar's: both in the folder and in release.json, and the earlier version and its copy go.
+    Write(cache / "playden-ubisoft-ps5-2.test" / "uplay_r1.dll", "kept: this version's");
+    CHECK(InstallPublisherPack(second, archive.string(), &reason));
+    status = CheckPublisherPack(pack.string(), version, {release, ubisoft});
+    CHECK(PublisherSupported(status, Publisher::kUbisoft) && PublisherSupported(status, Publisher::kRockstar));
+    CHECK(Read(pack / version / "release.json") == PublisherReleaseJson(version, {release, ubisoft}));
+    CHECK(Read(pack / version / ubisoft.archive) == ubisoft_bytes);
+    CHECK(!fs::exists(pack / "1.old") && !fs::exists(cache / "playden-rgschost-1.old"));
+    CHECK(fs::exists(cache / "playden-ubisoft-ps5-2.test"));
+
+    // A sibling that no longer matches its pin isn't carried over: Ubisoft's is downloaded again later.
+    Write(pack / version / ubisoft.archive, "damaged");
+    CHECK(InstallPublisherPack(second, archive.string(), &reason));
+    status = CheckPublisherPack(pack.string(), version, {release, ubisoft});
+    CHECK(PublisherSupported(status, Publisher::kRockstar) && !PublisherSupported(status, Publisher::kUbisoft));
+    CHECK(!fs::exists(pack / version / ubisoft.archive));
+  }
+
   fs::remove_all(root);
   std::printf("runtime_publisher_pack_install: ok\n");
   return 0;

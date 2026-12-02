@@ -2282,7 +2282,7 @@ void live_kit_install(const std::filesystem::path& base) {
     check(both.state().navigation.modals.empty(), "kit: no kit offer while a newer Playden is on offer");
 }
 
-// The Rockstar Games pack download (publisher-pack-download): never offered, shown on the Queue while it runs, and in
+// The publisher packs download (publisher-pack-download): never offered, shown on the Queue while it runs, and in
 // Settings › Publishers with its state; a failure says why there, with no alert, and Try again asks for it again.
 void live_publisher_pack(const std::filesystem::path& base) {
     using namespace playden::homebrew;
@@ -2297,6 +2297,7 @@ void live_publisher_pack(const std::filesystem::path& base) {
     check(!find_row(model, "settings-publisher-pack"), "pack: no row while the feature is off");
 
     update.pack_phase = "downloading";
+    update.pack_name = "Rockstar Games pack";
     update.pack_done = 600000;
     update.pack_total = 2400000;
     model.UpdateSelfUpdate(update);
@@ -2313,7 +2314,8 @@ void live_publisher_pack(const std::filesystem::path& base) {
     };
     to(Route::Settings);
     const auto* row = find_row(model, "settings-publisher-pack");
-    check(row && row->value == "25%" && row->subtitle == "Downloading from builds.playden.club",
+    check(row && row->title == "Publisher packs" && row->value == "25%" &&
+              row->subtitle == "Downloading the Rockstar Games pack from builds.playden.club",
           "pack: Settings shows the progress");
     update.pack_phase = "installing";
     model.UpdateSelfUpdate(update);
@@ -2345,8 +2347,16 @@ void live_publisher_pack(const std::filesystem::path& base) {
     update.pack_done = update.pack_total;
     model.UpdateSelfUpdate(update);
     check(std::any_of(model.state().notices.begin(), model.state().notices.end(),
-                      [](const Notice& notice) { return notice.id == "publisher-pack-installed"; }),
+                      [](const Notice& notice) {
+                          return notice.id == "publisher-pack-installed" && notice.message == "Rockstar Games pack installed";
+                      }),
           "pack: a notice says it is installed");
+    // The next publisher's pack, installed right after: its own notice.
+    update.pack_name = "Ubisoft Connect pack";
+    model.UpdateSelfUpdate(update);
+    check(std::any_of(model.state().notices.begin(), model.state().notices.end(),
+                      [](const Notice& notice) { return notice.message == "Ubisoft Connect pack installed"; }),
+          "pack: the next pack has its own notice");
     to(Route::Settings);
     row = find_row(model, "settings-publisher-pack");
     check(row && row->value == "Ready" && row->subtitle.rfind("Version ", 0) == 0 && !row->enabled,
@@ -2390,7 +2400,7 @@ void live_publisher_pack(const std::filesystem::path& base) {
     model.TakeSelfUpdateRequests();
     to(Route::Downloads);
     check(model.action("focus:job-publisher-pack") && model.action("cross"), "pack: the job opens its actions");
-    check(!model.state().navigation.modals.empty() && model.state().navigation.modals.back().title == "Rockstar Games pack",
+    check(!model.state().navigation.modals.empty() && model.state().navigation.modals.back().title == "Ubisoft Connect pack",
           "pack: the job's actions");
     check(model.action("cross") && model.TakeSelfUpdateRequests() == std::vector<std::string>{"pack-cancel"},
           "pack: Cancel download asks to stop");

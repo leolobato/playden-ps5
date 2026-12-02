@@ -4,6 +4,7 @@
 #include "platform/managed_directory.h"
 #include "runtime/artifact_hash.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <dirent.h>
 #include <fcntl.h>
@@ -115,8 +116,8 @@ std::string Stem(const std::string& archive) {
              : archive;
 }
 
-// The steps that touch the pack folder (perhaps root's).
-bool PlaceArchive(const PublisherPackInstall& install, const std::string& archive, std::string* reason) {
+// The steps that touch the pack folder (perhaps root's). *complete: the version now holds every archive it pins.
+bool PlaceArchive(const PublisherPackInstall& install, const std::string& archive, bool* complete, std::string* reason) {
   const auto log = [&](const std::string& line) {
     if (install.log) install.log(line);
   };
@@ -140,11 +141,26 @@ bool PlaceArchive(const PublisherPackInstall& install, const std::string& archiv
     RemoveTree(staging_path);
     return Fail(reason, std::move(text));
   };
+  const std::string final_path = root + "/" + install.version;
   if (!CopyInto(*staging, install.release.archive, archive)) return abandon("cannot write " + install.release.archive);
   // Read back: the copy must still be the pinned archive.
   const auto copied = HashArtifactFile(staging_path + "/" + install.release.archive);
   if (!copied || *copied != install.release.sha256) return abandon(install.release.archive + " did not read back");
-  if (!WriteNew(*staging, "release.json", PublisherReleaseJson(install.version, {install.release})))
+  // Another publisher's archive already in this version's folder comes along, when it is still its pinned one.
+  std::vector<PublisherRelease> listed = {install.release};
+  for (const auto& sibling : install.siblings) {
+    if (sibling.archive == install.release.archive || sibling.archive.empty() || sibling.archive[0] == '.' ||
+        sibling.archive.find('/') != std::string::npos)
+      continue;
+    const std::string present = final_path + "/" + sibling.archive;
+    const auto hash = IsRegular(present) ? HashArtifactFile(present) : std::nullopt;
+    if (!hash || *hash != sibling.sha256) continue;
+    if (!CopyInto(*staging, sibling.archive, present)) return abandon("cannot keep " + sibling.archive);
+    const auto kept = HashArtifactFile(staging_path + "/" + sibling.archive);
+    if (!kept || *kept != sibling.sha256) return abandon(sibling.archive + " did not read back");
+    listed.push_back(sibling);
+  }
+  if (!WriteNew(*staging, "release.json", PublisherReleaseJson(install.version, listed)))
     return abandon("cannot write release.json");
   if (!staging->Sync()) return abandon("cannot sync " + staging_path);
   staging.reset();
@@ -152,7 +168,6 @@ bool PlaceArchive(const PublisherPackInstall& install, const std::string& archiv
   // This version's folder (damaged, incomplete, or holding archives this build doesn't pin) is set aside, and put
   // back if the new one can't take its place. A folder set aside by an install that stopped before its rename is
   // put back first, so the only copy of a version is never removed.
-  const std::string final_path = root + "/" + install.version;
   const std::string aside_name = "." + install.version + ".replaced";
   const std::string aside_path = root + "/" + aside_name;
   struct stat info {};
@@ -176,7 +191,12 @@ bool PlaceArchive(const PublisherPackInstall& install, const std::string& archiv
   if (!pack->Sync() || !parent->Sync()) return Fail(reason, "cannot sync " + root);
   if (aside && !RemoveTree(aside_path)) log("publisher pack: could not remove " + aside_path);
 
-  // Other versions: this build can't use them (the same rule CheckPublisherPack uses to find one).
+  // Other versions: this build can't use them (the same rule CheckPublisherPack uses to find one), once this version
+  // serves every publisher it pins. Until then an earlier version may still serve one whose archive isn't here yet.
+  std::size_t pinned = 1;
+  for (const auto& sibling : install.siblings) pinned += sibling.archive != install.release.archive;
+  *complete = listed.size() == pinned;
+  if (!*complete) return true;
   for (const auto& name : List(root)) {
     if (name.empty() || name[0] == '.' || name == "cache" || name == install.version) continue;
     const std::string path = root + "/" + name;
@@ -208,23 +228,29 @@ bool InstallPublisherPack(const PublisherPackInstall& install, const std::string
     return Fail(reason, "the downloaded " + install.release.archive + " does not match its pin");
   std::string why;
   bool placed = false;
+  bool complete = false;
   // as_root fails when root can't be raised or the app's user can't be put back: nothing more is done then.
-  const bool privileges_ok = install.as_root ? install.as_root([&] { return placed = PlaceArchive(install, archive, &why); })
-                                             : (placed = PlaceArchive(install, archive, &why));
+  const bool privileges_ok =
+      install.as_root ? install.as_root([&] { return placed = PlaceArchive(install, archive, &complete, &why); })
+                      : (placed = PlaceArchive(install, archive, &complete, &why));
   if (!placed) return Fail(reason, why.empty() ? "cannot install the pack" : why);
   if (!privileges_ok) return Fail(reason, "the pack is in place, but root could not be given up");
 
-  // Unpacked copies of other archives: Playden's own files, removed without root. The cache folder is checked
-  // first (ManagedDirectory refuses a link anywhere in its path), so nothing is removed through a link.
-  if (!install.cache_root.empty() && IsFolder(install.cache_root)) {
+  // Unpacked copies of other archives: Playden's own files, removed without root, once no earlier version can still be
+  // in use. The cache folder is checked first (ManagedDirectory refuses a link anywhere in its path), so nothing is
+  // removed through a link.
+  if (complete && !install.cache_root.empty() && IsFolder(install.cache_root)) {
     const auto cache = ManagedDirectory::Open(install.cache_root, DirectoryPolicy::kApprovedTree);
     if (!cache) {
       if (install.log) install.log("publisher cache: " + install.cache_root + " refused, not cleaned");
       return true;
     }
-    const auto keep = Stem(install.release.archive);
+    std::vector<std::string> keep = {Stem(install.release.archive)};
+    for (const auto& sibling : install.siblings) keep.push_back(Stem(sibling.archive));
     for (const auto& name : List(install.cache_root)) {
-      if (name.empty() || name[0] == '.' || name == keep || name.rfind("playden-", 0) != 0) continue;
+      if (name.empty() || name[0] == '.' || name.rfind("playden-", 0) != 0 ||
+          std::find(keep.begin(), keep.end(), name) != keep.end())
+        continue;
       struct stat info {};
       if (!cache->InspectChild(name, &info) || !S_ISDIR(info.st_mode)) continue;
       const bool removed = RemoveTree(install.cache_root + "/" + name);

@@ -65,9 +65,9 @@ struct UpdateConfig {
   // takes playden-update.json and the release's zips from it too, instead of from GitHub. Likewise
   // updates.json and the zips it names for the nightly builds.
   std::string local_release_dir;
-  // The publisher pack's archive (runtime/publisher_pack_install.h): CheckPack downloads it when ready() says the
-  // pinned one is not in place, and install() puts it there. No url: no pack download (feature
-  // publisher-pack-download off).
+  // The publisher packs' archives (runtime/publisher_pack_install.h), one per publisher: CheckPack downloads each whose
+  // ready() says the pinned one is not in place, in order, and its install() puts it there. None: no pack download
+  // (feature publisher-pack-download off).
   struct PublisherPack {
     std::string name = "publisher pack";  // for the player: "the <name>"
     std::string url;
@@ -80,7 +80,7 @@ struct UpdateConfig {
     std::function<std::optional<std::string>(const std::string& path)> hash_file;
     std::function<bool(const std::string& archive_path, std::string* reason)> install;
   };
-  PublisherPack pack;
+  std::vector<PublisherPack> packs;
 };
 
 enum class UpdatePhase {
@@ -135,6 +135,7 @@ const char* PackInstallPhaseName(PackInstallPhase phase);
 
 struct PackInstallSnapshot {
   PackInstallPhase phase = PackInstallPhase::kIdle;
+  std::string name;   // the pack downloading, installing, installed or failed last (config.packs[].name)
   std::uint64_t done = 0;
   std::uint64_t total = 0;
   std::string error;  // for kFailed: one short sentence
@@ -196,7 +197,7 @@ class UpdateService {
   // Downloads the kit CheckKit found and puts it in place at once (the installed one, if any, is
   // moved aside). In the background.
   void InstallKit();
-  // Downloads and installs the publisher pack's archive when the pinned one is not in place (config.pack), with no
+  // Downloads and installs each publisher pack's archive whose pinned one is not in place (config.packs), with no
   // offer first. Skipped while an update is staged or on its way (the new Playden checks its own pin). In the
   // background; Cancel stops it.
   void CheckPack();
@@ -251,6 +252,7 @@ class UpdateService {
   void DoInstallKit();
   void FailKit(const std::string& message, const std::string& detail);
   void DoPack();
+  bool InstallPack(const UpdateConfig::PublisherPack& pack);
   void FailPack(const std::string& message, const std::string& detail);
   std::optional<std::vector<Release>> FetchReleases(std::string* error);
   // The nightly builds list (config.nightly_site), or the local test copy.

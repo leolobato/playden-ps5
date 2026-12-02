@@ -217,23 +217,30 @@ void Installed(const std::string& root) {
 const std::string kPackPrefix = "https://builds.playden.club/packs/";
 const std::string kPackUrl = kPackPrefix + "9/playden-rgschost-9.tzst";
 struct Pack {
+  std::string name = "Rockstar Games pack";
+  std::string url = kPackUrl;
+  std::string archive = "playden-rgschost-9.tzst";
   std::string bytes = std::string(3000, 'p');
   bool ready = false;
   bool install_ok = true;
+  bool marks_ready = false;            // an install puts it in place: ready() says so after
   std::vector<std::string> installed;  // what install() was given, read at the time
   void Configure(UpdateConfig& config) {
-    config.pack.name = "Rockstar Games pack";
-    config.pack.url = kPackUrl;
-    config.pack.allowed_url_prefix = kPackPrefix;
-    config.pack.archive = "playden-rgschost-9.tzst";
-    config.pack.size = bytes.size();
-    config.pack.sha256 = FakeSha(bytes);
-    config.pack.ready = [this] { return ready; };
-    config.pack.install = [this](const std::string& path, std::string* reason) {
+    UpdateConfig::PublisherPack pack;
+    pack.name = name;
+    pack.url = url;
+    pack.allowed_url_prefix = kPackPrefix;
+    pack.archive = archive;
+    pack.size = bytes.size();
+    pack.sha256 = FakeSha(bytes);
+    pack.ready = [this] { return ready; };
+    pack.install = [this](const std::string& path, std::string* reason) {
       installed.push_back(Read(path));
       if (!install_ok) *reason = "no room";
+      else if (marks_ready) ready = true;
       return install_ok;
     };
+    config.packs.push_back(std::move(pack));
   }
 };
 
@@ -333,8 +340,8 @@ int main() {
 
     // A URL outside the allowed prefix is never fetched.
     auto elsewhere = config;
-    elsewhere.pack.url = "https://example.com/packs/9/playden-rgschost-9.tzst";
-    fixture.server.files[elsewhere.pack.url] = pack.bytes;
+    elsewhere.packs[0].url = "https://example.com/packs/9/playden-rgschost-9.tzst";
+    fixture.server.files[elsewhere.packs[0].url] = pack.bytes;
     const int before = fixture.server.requests;
     UpdateService outside(elsewhere);
     outside.CheckPack(); Wait(outside);
@@ -360,6 +367,52 @@ int main() {
     CHECK(cancelled.Snapshot().pack.phase == PackInstallPhase::kFailed);
     CHECK(cancelled.Snapshot().pack.error == "The Rockstar Games pack download was cancelled.");
     cancelled.Shutdown();
+  }
+  // Two publishers' packs: each missing one in turn, one in place left alone, and a failure stops the ones after it.
+  {
+    Fixture fixture;
+    fixture.root = zip_fixture::TempFolder("pack-two");
+    Pack rockstar, ubisoft;
+    ubisoft.name = "Ubisoft Connect pack";
+    ubisoft.archive = "playden-ubisoft-ps5-9.tzst";
+    ubisoft.url = kPackPrefix + "9/" + ubisoft.archive;
+    ubisoft.bytes = std::string(2000, 'u');
+    rockstar.marks_ready = ubisoft.marks_ready = true;
+    fixture.server.files[kPackUrl] = rockstar.bytes;
+    fixture.server.files[ubisoft.url] = ubisoft.bytes;
+    auto config = fixture.Config({0, 3, 0});
+    rockstar.Configure(config);
+    ubisoft.Configure(config);
+
+    // Rockstar's fails: Ubisoft's waits for the next check.
+    rockstar.install_ok = false;
+    UpdateService first(config);
+    first.CheckPack(); Wait(first);
+    CHECK(first.Snapshot().pack.phase == PackInstallPhase::kFailed && first.Snapshot().pack.name == "Rockstar Games pack");
+    CHECK(rockstar.installed.size() == 1 && ubisoft.installed.empty());
+    first.Shutdown();
+
+    // Both missing: both installed, the last one named.
+    rockstar.install_ok = true;
+    rockstar.installed.clear();
+    UpdateService both(config);
+    both.CheckPack(); Wait(both);
+    CHECK(both.Snapshot().pack.phase == PackInstallPhase::kInstalled && both.Snapshot().pack.name == "Ubisoft Connect pack");
+    CHECK(rockstar.installed == std::vector<std::string>{rockstar.bytes} && ubisoft.installed == std::vector<std::string>{ubisoft.bytes});
+    both.Shutdown();
+
+    // Rockstar's in place: only Ubisoft's is fetched.
+    ubisoft.ready = false;
+    rockstar.installed.clear();
+    ubisoft.installed.clear();
+    const int before = fixture.server.requests;
+    UpdateService one(config);
+    one.CheckPack(); Wait(one);
+    CHECK(one.Snapshot().pack.phase == PackInstallPhase::kInstalled && rockstar.installed.empty() &&
+          ubisoft.installed.size() == 1 && fixture.server.requests > before);
+    one.CheckPack(); Wait(one);
+    CHECK(one.Snapshot().pack.phase == PackInstallPhase::kNotNeeded);
+    one.Shutdown();
   }
   // With a kit check asked while the pack downloads: the kit check runs after it.
   {

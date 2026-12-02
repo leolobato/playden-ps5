@@ -1017,7 +1017,9 @@ void UpdateService::InstallKit() {
 }
 
 void UpdateService::CheckPack() {
-  if (config_.pack.url.empty() || !config_.pack.ready || !config_.pack.install) return;
+  bool any = false;
+  for (const auto& pack : config_.packs) any = any || (!pack.url.empty() && pack.ready && pack.install);
+  if (!any) return;
   Run([this] { DoPack(); });
 }
 
@@ -1031,28 +1033,41 @@ void UpdateService::FailPack(const std::string& message, const std::string& deta
 
 void UpdateService::DoPack() {
   const auto phase = Snapshot().phase;
-  // A staged update may pin another pack: the new Playden checks its own when it starts.
+  // A staged update may pin other packs: the new Playden checks its own when it starts.
   if (phase == UpdatePhase::kStaged || phase == UpdatePhase::kDownloading || phase == UpdatePhase::kUnpacking) return;
-  const auto& pack = config_.pack;
-  if (pack.ready()) {
-    Set([](UpdateSnapshot& s) { s.pack = {}; s.pack.phase = PackInstallPhase::kNotNeeded; });
-    return;
+  // Each publisher's archive in turn; one that fails stops the rest until the next check (they share the version's
+  // folder, and the next check finds the ones still missing).
+  bool installed_any = false;
+  for (const auto& pack : config_.packs) {
+    if (pack.url.empty() || !pack.ready || !pack.install || pack.ready()) continue;
+    if (!InstallPack(pack)) return;
+    installed_any = true;
   }
+  if (installed_any) return;
+  Set([](UpdateSnapshot& s) { s.pack = {}; s.pack.phase = PackInstallPhase::kNotNeeded; });
+}
+
+bool UpdateService::InstallPack(const UpdateConfig::PublisherPack& pack) {
+  const auto fail = [&](const std::string& message, const std::string& detail) {
+    FailPack(message, detail);
+    return false;
+  };
   Log("publisher pack: " + pack.archive + " is not in place, downloading " + pack.url);
   Set([&](UpdateSnapshot& s) {
     s.pack = {};
     s.pack.phase = PackInstallPhase::kDownloading;
+    s.pack.name = pack.name;
     s.pack.total = pack.size;
   });
   if (!PrepareWorkRoot() || !MakeFolders(config_.work_root + "/downloads"))
-    return FailPack("Playden could not create its download folder.", config_.work_root);
+    return fail("Playden could not create its download folder.", config_.work_root);
   if (config_.free_bytes) {
     const std::uint64_t needed = pack.size * 3;  // the download, its copy in place and some room to spare
     const auto free = config_.free_bytes(config_.work_root);
     if (free && *free < needed)
-      return FailPack("The " + pack.name + " needs " + Megabytes(needed) + " of free space; " + Megabytes(*free) +
-                          " is free.",
-                      "free space");
+      return fail("The " + pack.name + " needs " + Megabytes(needed) + " of free space; " + Megabytes(*free) +
+                      " is free.",
+                  "free space");
   }
   const std::string path = config_.work_root + "/downloads/" + pack.archive;
   auto options = Downloads("pack");
@@ -1062,20 +1077,20 @@ void UpdateService::DoPack() {
   options.chunk_bytes = 256 << 10;
   const auto download = DownloadAsset(pack.url, pack.size, pack.sha256, path, options);
   if (!download.ok) {
-    if (download.cancelled) return FailPack("The " + pack.name + " download was cancelled.", "cancelled");
-    return FailPack("Playden could not download the " + pack.name + ". Check the network and try again.",
-                    download.error);
+    if (download.cancelled) return fail("The " + pack.name + " download was cancelled.", "cancelled");
+    return fail("Playden could not download the " + pack.name + ". Check the network and try again.", download.error);
   }
   Set([](UpdateSnapshot& s) { s.pack.phase = PackInstallPhase::kInstalling; });
   std::string reason;
   const bool installed = pack.install(path, &reason);
   RemoveTree(path);
-  if (!installed) return FailPack("Playden could not install the " + pack.name + ".", reason);
+  if (!installed) return fail("Playden could not install the " + pack.name + ".", reason);
   Log("publisher pack: " + pack.archive + " installed");
   Set([](UpdateSnapshot& s) {
     s.pack.phase = PackInstallPhase::kInstalled;
     s.pack.done = s.pack.total;
   });
+  return true;
 }
 
 void UpdateService::DoCheckKit() {

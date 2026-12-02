@@ -612,41 +612,46 @@ int main() {
         };
         update_config.log = [](const std::string& line) { playden::app::AppendLogLine(log_root, "update.log", line); };
         update_config.local_release_dir = paths.title_root + "/dev/update-local";
-        // The Rockstar Games pack (publisher-pack-download): the pinned archive from builds.playden.club, put in
-        // place without asking whenever it isn't there.
+        // The publisher packs (publisher-pack-download): each pinned archive from builds.playden.club, put in place
+        // without asking whenever it isn't there. They share the version's folder: each install keeps the others.
         if (features.publisher_pack_download) {
             namespace rt = playden::runtime;
-            const auto& release = *rt::PinnedPublisherRelease(rt::Publisher::kRockstar);
-            auto& pack = update_config.pack;
-            pack.name = "Rockstar Games pack";
-            pack.url = rt::PublisherArchiveUrl(rt::kPublisherPackVersion, release);
-            pack.allowed_url_prefix = rt::kPublisherPackBaseUrl;
-            pack.archive = release.archive;
-            pack.size = release.size;
-            pack.sha256 = release.sha256;
-            // Hashing opens files through ManagedDirectory, which refuses a changed effective user: root isn't raised
-            // by another thread meanwhile.
-            pack.ready = [] {
-                const auto hold = playden::ps5::HoldEffectiveUid();
-                const auto status = rt::CheckPublisherPack(rt::kPublisherPackRoot);
-                return rt::PublisherSupported(status, rt::Publisher::kRockstar);
-            };
-            pack.hash_file = [](const std::string& path) {
-                const auto hold = playden::ps5::HoldEffectiveUid();
-                return rt::HashArtifactFile(path);
-            };
-            pack.install = [release](const std::string& archive, std::string* reason) {
-                const auto hold = playden::ps5::HoldEffectiveUid();
-                rt::PublisherPackInstall install;
-                install.pack_root = rt::kPublisherPackRoot;
-                install.version = rt::kPublisherPackVersion;
-                install.release = release;
-                install.cache_root = rt::kPublisherCacheRoot;
-                // The pack folder may be root's (an FTP upload): the steps there run as root, briefly.
-                install.as_root = [](const std::function<bool()>& work) { return playden::ps5::WithRoot(work); };
-                install.log = [](const std::string& line) { playden::app::AppendLogLine(log_root, "update.log", line); };
-                return rt::InstallPublisherPack(install, archive, reason);
-            };
+            for (const auto& release : rt::PinnedPublisherReleases()) {
+                playden::update::UpdateConfig::PublisherPack pack;
+                pack.name = std::string(release.publisher == rt::Publisher::kUbisoft ? "Ubisoft Connect" : "Rockstar Games") +
+                            " pack";
+                pack.url = rt::PublisherArchiveUrl(rt::kPublisherPackVersion, release);
+                pack.allowed_url_prefix = rt::kPublisherPackBaseUrl;
+                pack.archive = release.archive;
+                pack.size = release.size;
+                pack.sha256 = release.sha256;
+                // Hashing opens files through ManagedDirectory, which refuses a changed effective user: root isn't
+                // raised by another thread meanwhile.
+                pack.ready = [publisher = release.publisher] {
+                    const auto hold = playden::ps5::HoldEffectiveUid();
+                    const auto status = rt::CheckPublisherPack(rt::kPublisherPackRoot);
+                    return rt::PublisherSupported(status, publisher);
+                };
+                pack.hash_file = [](const std::string& path) {
+                    const auto hold = playden::ps5::HoldEffectiveUid();
+                    return rt::HashArtifactFile(path);
+                };
+                pack.install = [release](const std::string& archive, std::string* reason) {
+                    const auto hold = playden::ps5::HoldEffectiveUid();
+                    rt::PublisherPackInstall install;
+                    install.pack_root = rt::kPublisherPackRoot;
+                    install.version = rt::kPublisherPackVersion;
+                    install.release = release;
+                    for (const auto& other : rt::PinnedPublisherReleases())
+                        if (other.archive != release.archive) install.siblings.push_back(other);
+                    install.cache_root = rt::kPublisherCacheRoot;
+                    // The pack folder may be root's (an FTP upload): the steps there run as root, briefly.
+                    install.as_root = [](const std::function<bool()>& work) { return playden::ps5::WithRoot(work); };
+                    install.log = [](const std::string& line) { playden::app::AppendLogLine(log_root, "update.log", line); };
+                    return rt::InstallPublisherPack(install, archive, reason);
+                };
+                update_config.packs.push_back(std::move(pack));
+            }
         }
         playden::update::UpdateService self_update(std::move(update_config));
         playden::app::AppendLogLine(log_root, "update.log",

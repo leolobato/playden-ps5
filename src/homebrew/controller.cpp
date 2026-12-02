@@ -3983,6 +3983,7 @@ void Controller::TickSelfUpdate() {
   live.kit_total = snapshot.kit.total;
   live.kit_error = snapshot.kit.error;
   live.pack_phase = update::PackInstallPhaseName(snapshot.pack.phase);
+  live.pack_name = snapshot.pack.name;
   live.pack_done = snapshot.pack.done;
   live.pack_total = snapshot.pack.total;
   live.pack_error = snapshot.pack.error;
