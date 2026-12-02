@@ -1015,7 +1015,9 @@ int main() {
                     request.url = target;
                     request.headers = {{"User-Agent", "Playden"}, {"Range", "bytes=0-0"}};
                     request.timeout_ms = playden::steam::kMaxHttpTimeoutMs;
-                    request.max_response_bytes = 2;
+                    // Room for a redirect's small HTML body (a response over the limit loses its status and
+                    // headers); a server that ignores Range and sends the whole installer still goes over it.
+                    request.max_response_bytes = 64 * 1024;
                     const auto response = (*client)->Perform(request, cancel);
                     const long status = response.status_code;
                     std::string location, range;
