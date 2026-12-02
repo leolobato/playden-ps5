@@ -175,11 +175,13 @@ add_library(playden_runtime_publisher STATIC "${CMAKE_SOURCE_DIR}/src/runtime/tz
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_detect.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_manifest.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_account.cpp"
-    "${CMAKE_SOURCE_DIR}/src/runtime/publisher_stage.cpp")
+    "${CMAKE_SOURCE_DIR}/src/runtime/publisher_stage.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/nsis_reader.cpp")
 target_include_directories(playden_runtime_publisher PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_runtime_publisher PUBLIC cxx_std_17)
+# nsis_reader: a publisher's own NSIS installer, read block by block with miniz (Ubisoft Connect's SDK DLLs).
 target_link_libraries(playden_runtime_publisher PUBLIC playden_zstd playden_runtime_artifact_hash playden_steam_protocol
-    playden_storage)
+    playden_storage playden_miniz)
 # Puts a downloaded publisher pack archive in place (runtime/publisher_pack_install), through platform::ManagedDirectory.
 add_library(playden_runtime_publisher_install STATIC "${CMAKE_SOURCE_DIR}/src/runtime/publisher_pack_install.cpp")
 target_link_libraries(playden_runtime_publisher_install PUBLIC playden_runtime_publisher playden_managed_directory)
@@ -805,6 +807,10 @@ if(BUILD_TESTING)
     add_executable(runtime_publisher_stage_test tests/runtime_publisher_stage_test.cpp)
     target_link_libraries(runtime_publisher_stage_test PRIVATE playden_runtime_publisher)
     add_test(NAME runtime_publisher_stage COMMAND runtime_publisher_stage_test)
+    # Synthetic installers only; run the binary with a helper-tools checkout to check its downloaded Ubisoft installer.
+    add_executable(runtime_nsis_reader_test tests/runtime_nsis_reader_test.cpp)
+    target_link_libraries(runtime_nsis_reader_test PRIVATE playden_runtime_publisher)
+    add_test(NAME runtime_nsis_reader COMMAND runtime_nsis_reader_test)
     add_executable(runtime_publisher_runtime_test tests/runtime_publisher_runtime_test.cpp)
     target_link_libraries(runtime_publisher_runtime_test PRIVATE playden_publisher_runtime)
     add_test(NAME runtime_publisher_runtime COMMAND runtime_publisher_runtime_test
