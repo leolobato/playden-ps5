@@ -535,6 +535,17 @@ int main(int argc, char** argv) {
       full["dll_overrides"] = std::string(257 - 46, 'x') + "=n";
       CHECK(BuildEffectiveSettings(hl2, nullptr, full, helper_kit, &settings, &error));
       CHECK(ProfileDllOverrides(hl2, settings) == full["dll_overrides"]);
+      // With AMD GPU Services = Runtime kit's too, the AMD entry keeps the room its row promised: a 200-byte list
+      // fits either entry alone but not both, and the overlay entry is the one left out.
+      full["dll_overrides"] = std::string(198, 'x') + "=n";
+      full["amd_gpu_services"] = "runtime";
+      const auto both_kit = KitCapabilitiesFromManifest({kKitHelperProcess, kKitAmdAgs}, false);
+      CHECK(BuildEffectiveSettings(hl2, nullptr, full, both_kit, &settings, &error) && settings.helper_process);
+      CHECK(settings.values.at("amd_gpu_services").available);
+      CHECK(ProfileDllOverrides(hl2, settings) == full["dll_overrides"] + ";amd_ags_x64=b,n");
+      full["dll_overrides"] = "xinput1_3=n";
+      CHECK(BuildEffectiveSettings(hl2, nullptr, full, both_kit, &settings, &error));
+      CHECK(ProfileDllOverrides(hl2, settings) == "xinput1_3=n;amd_ags_x64=b,n;gameoverlayrenderer64,gameoverlayrenderer=d");
       CHECK(BuildEffectiveSettings(hl2, nullptr, online, helper_kit, &settings, &error));
     }
     // Without the Steam host, Online falls back to the game's default and says why; a title still on an older runtime
