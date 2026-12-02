@@ -218,11 +218,12 @@ std::filesystem::path MyTemplatesPath(const std::filesystem::path& game_settings
 MyTemplatesLoad LoadMyTemplatesFile(const std::string& path) {
   MyTemplatesLoad out;
   std::string text;
-  const auto read = ReadPrivateSettingsFile(path, &text);
+  std::string unreadable;
+  const auto read = ReadPrivateSettingsFile(path, &text, &unreadable);
   if (read == PrivateSettingsRead::kMissing) return out;
   if (read == PrivateSettingsRead::kError) {
     out.status = MyTemplatesLoadStatus::kUnavailable;
-    out.reason = "cannot read my-templates.json";
+    out.reason = "cannot read my-templates.json: " + unreadable;
     return out;
   }
   std::string why;

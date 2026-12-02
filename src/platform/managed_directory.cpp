@@ -304,7 +304,7 @@ int ManagedDirectory::CreateExclusiveFile(const std::string& name, mode_t mode) 
 }
 
 bool ManagedDirectory::RenameChild(const std::string& from,
-    const ManagedDirectory& destination, const std::string& to, bool replace_existing) const {
+    const ManagedDirectory& destination, const std::string& to, bool replace_existing, RenameOwners owners) const {
   if (backend_ != destination.backend_ || uid_ != destination.uid_) return Refuse(EINVAL);
   if (!ValidName(from) || !destination.ValidName(to) || !Validate() || !destination.Validate()) return false;
   if (observations_.back().identity.st_dev != destination.observations_.back().identity.st_dev)
@@ -313,12 +313,15 @@ bool ManagedDirectory::RenameChild(const std::string& from,
   const bool unowned = policy_ == DirectoryPolicy::kUnownedTree &&
                        destination.policy_ == DirectoryPolicy::kUnownedTree;
   if (!InspectChild(from, &source)) return false;
-  if (!unowned && source.st_uid != uid_) return Refuse(EACCES);
+  if (owners != RenameOwners::kOwn && !S_ISREG(source.st_mode)) return Refuse(EINVAL);
+  if (owners == RenameOwners::kMoveAnyOwner && replace_existing) return Refuse(EINVAL);
+  if (!unowned && owners != RenameOwners::kMoveAnyOwner && source.st_uid != uid_) return Refuse(EACCES);
+  const bool foreign_target = unowned || owners == RenameOwners::kReplaceAnyOwner;
   if (S_ISDIR(source.st_mode) && PrivateFamily(destination.policy_) && !Private(source, uid_, destination.policy_))
     return Refuse(EACCES);
   if (destination.InspectChild(to, &target)) {
     if (!replace_existing || S_ISDIR(target.st_mode)) return Refuse(EEXIST);
-    if ((!unowned && target.st_uid != uid_) || !S_ISREG(source.st_mode)) return Refuse(EACCES);
+    if ((!foreign_target && target.st_uid != uid_) || !S_ISREG(source.st_mode)) return Refuse(EACCES);
   } else if (errno != ENOENT) return false;
   // A missing child does not establish that the destination context survived.
   if (!Validate() || !destination.Validate()) return false;

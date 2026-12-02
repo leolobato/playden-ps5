@@ -572,7 +572,7 @@ int main(int argc, char** argv) {
         if (settings_file && !playden::runtime::OnlineSteamEnabled() &&
             !playden::runtime::DropOnlineSteamSettingsFile(settings_file->string(), &dropped, &settings_reason))
             std::fprintf(stderr, "online Steam settings not reset: %s\n", settings_reason.c_str());
-        simulation.SetGameSettingsFile(settings_file.value_or(std::filesystem::path{}));
+        simulation.SetGameSettingsFile(settings_file.value_or(std::filesystem::path{}), settings_file ? std::string() : settings_reason);
         if (settings_file)
             for (const auto& line : playden::runtime::MyPresetsLoadLog(
                      simulation.SetMyPresetsFile(playden::runtime::MyPresetsPath(*settings_file))))

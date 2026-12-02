@@ -1702,7 +1702,9 @@ public:
                          std::vector<playden::runtime::GameRecipe> recipes);
     void SetKitCapabilities(playden::runtime::KitCapabilities kit);
     // Live mode: where per-game settings are kept (loaded now, saved on every change).
-    void SetGameSettingsFile(std::filesystem::path path);
+    // An empty path: the settings folder could not be prepared (unavailable_reason says why, as logged); the
+    // settings show as unreadable and nothing is saved.
+    void SetGameSettingsFile(std::filesystem::path path, std::string unavailable_reason = {});
     // Live mode: the player's own presets (my-presets.json beside the settings file), loaded now. A file that can't be
     // read as presets is set aside (my-presets.json.bad) or, when that isn't safe, left alone with changes refused;
     // either shows a notice. The load comes back for the log (runtime::MyPresetsLoadLog).

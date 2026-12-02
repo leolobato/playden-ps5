@@ -304,11 +304,12 @@ std::filesystem::path MyPresetsPath(const std::filesystem::path& game_settings_f
 MyPresetsLoad LoadMyPresetsFile(const std::string& path) {
   MyPresetsLoad out;
   std::string text;
-  const auto read = ReadPrivateSettingsFile(path, &text);
+  std::string unreadable;
+  const auto read = ReadPrivateSettingsFile(path, &text, &unreadable);
   if (read == PrivateSettingsRead::kMissing) return out;
   if (read == PrivateSettingsRead::kError) {
     out.status = MyPresetsLoadStatus::kUnavailable;
-    out.reason = "cannot read my-presets.json";
+    out.reason = "cannot read my-presets.json: " + unreadable;
     return out;
   }
   std::string why;

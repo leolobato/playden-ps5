@@ -1213,14 +1213,17 @@ bool ApplySettingsFiles(const SettingsLaunchPlan& plan, const std::string& insta
                         std::int64_t unix_time, std::string* reason);
 
 // A file in the settings folder (game-settings-private/, settings_storage.h; the name is from when it was owner-only):
-// a regular file owned by the effective user at any mode, in a folder of the app user's at any mode
-// (DirectoryPolicy::kOpenTree, #868: written 0666, and a recursive chmod over FTP may leave anything). A missing folder or file is
-// kMissing; anything else that can't be read safely (another owner or mode, a symlink, over 1 MiB) is kError.
+// a regular file of any owner and mode, in a folder of the app user's at any mode (DirectoryPolicy::kOpenTree,
+// #868: written 0666, and FTP tools running as root may rewrite or chmod it; #1427). A missing folder or file is
+// kMissing; anything else that can't be read safely (a symlink, not a regular file, over 1 MiB, a read error) is
+// kError, and why (if given) names the step that failed, its errno, the file's and folder's owner and mode, and
+// Playden's uid.
 enum class PrivateSettingsRead { kMissing, kPresent, kError };
-PrivateSettingsRead ReadPrivateSettingsFile(const std::string& path, std::string* text);
-// Replaces it atomically (a synced temporary file renamed over it), mode 0666. Refuses one it could not read back.
+PrivateSettingsRead ReadPrivateSettingsFile(const std::string& path, std::string* text, std::string* why = nullptr);
+// Replaces it atomically (a synced temporary file renamed over it), mode 0666, owned by Playden again even when
+// another owner's file was there.
 bool WritePrivateSettingsFile(const std::string& path, const std::string& text);
-// Renames it to aside_name in the same folder; never replaces a file already named so (false, EEXIST).
+// Renames it (of any owner) to aside_name in the same folder; never replaces a file already named so (false, EEXIST).
 bool SetPrivateSettingsFileAside(const std::string& path, const std::string& aside_name);
 
 // Per-game records in one small JSON file ({"version":1,"games":{"<key>":record}}), keyed by

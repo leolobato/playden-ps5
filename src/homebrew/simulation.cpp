@@ -16731,11 +16731,13 @@ void Simulation::SetSettingsData(std::vector<rt::SettingsPreset> presets, std::v
     rebuild_view();
 }
 
-void Simulation::SetGameSettingsFile(std::filesystem::path path) {
+void Simulation::SetGameSettingsFile(std::filesystem::path path, std::string unavailable_reason) {
     game_settings_file_ = std::move(path);
     std::map<GameId, rt::GameSettingsRecord> records;
-    std::string reason;
-    settings_load_failed_ = !rt::LoadGameSettingsFile(game_settings_file_.string(), &records, &reason);
+    std::string reason = unavailable_reason.empty() ? std::string("cannot read game settings") : unavailable_reason;
+    // Loading an empty path would only describe that path, not what went wrong in preparing the folder.
+    settings_load_failed_ = game_settings_file_.empty() ||
+                            !rt::LoadGameSettingsFile(game_settings_file_.string(), &records, &reason);
     if (settings_load_failed_) {
         push_notice({"settings-load-failed", "Game settings could not be read", "", false, kLiveNoticeSeconds, true, reason});
         rebuild_view();

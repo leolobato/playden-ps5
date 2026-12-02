@@ -79,11 +79,18 @@ class ManagedDirectory {
   bool InspectChild(const std::string& name, struct stat* result) const;
   // Caller admits source/destination content and chooses replacement. Existing
   // directories are never replaced. Source and existing destination must be
-  // owned by the captured EUID. The caller must sync both parents afterward.
+  // owned by the captured EUID, except as `owners` admits (regular files only:
+  // Playden's open settings files, #868/#1427). The caller must sync both parents afterward.
   // replace_existing=false is a checked absence policy, not an atomic
   // no-replace primitive against concurrent writers.
+  enum class RenameOwners {
+    kOwn,               // source and an existing destination are the EUID's
+    kReplaceAnyOwner,   // the source is the EUID's; an existing destination may be anyone's
+    kMoveAnyOwner,      // the source may be anyone's; there is no destination to replace
+  };
   bool RenameChild(const std::string& from, const ManagedDirectory& destination,
-                   const std::string& to, bool replace_existing = true) const;
+                   const std::string& to, bool replace_existing = true,
+                   RenameOwners owners = RenameOwners::kOwn) const;
   bool RemoveRegularFile(const std::string& name) const;
   bool RemoveEmptyDirectory(const std::string& name) const;
   bool Sync() const;

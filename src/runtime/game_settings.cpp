@@ -3940,36 +3940,46 @@ std::optional<ManagedDirectory> OpenLaunchDirectory(const LaunchEntry& launch,
 
 enum class RelativeRead { kMissing, kPresent, kError };
 
+// Why ReadRegularAt gave kError: the step that failed and its errno (0 where the step sets none).
+struct ReadFailure {
+  const char* step = "";
+  int error = 0;
+};
+
 RelativeRead ReadRegularAt(const ManagedDirectory& directory, const char* name,
                            std::size_t maximum, std::string* text,
-                           mode_t* mode = nullptr, bool private_file = false) {
+                           mode_t* mode = nullptr, bool private_file = false,
+                           ReadFailure* failure = nullptr) {
+  const auto fail = [&](const char* step, int error, int file) {
+    if (file >= 0) ::close(file);
+    if (failure) *failure = {step, error};
+    return RelativeRead::kError;
+  };
   const int file = directory.OpenRegularFile(name, private_file);
-  if (file < 0) return errno == ENOENT ? RelativeRead::kMissing : RelativeRead::kError;
+  if (file < 0) return errno == ENOENT ? RelativeRead::kMissing : fail("open", errno, -1);
   struct stat status {}, after {};
-  if (::fstat(file, &status) != 0 || !S_ISREG(status.st_mode) ||
-      (private_file && status.st_uid != ::geteuid())) {
-    ::close(file); return RelativeRead::kError;
-  }
+  if (::fstat(file, &status) != 0) return fail("stat", errno, file);
+  if (!S_ISREG(status.st_mode)) return fail("not a regular file", 0, file);
+  if (private_file && status.st_uid != ::geteuid()) return fail("owner", EACCES, file);
   if (mode) *mode = status.st_mode & 0777;
   text->clear();
   char buffer[4096];
   while (true) {
     const auto count = ::read(file, buffer, sizeof(buffer));
-    if (count < 0) { ::close(file); return RelativeRead::kError; }
+    if (count < 0) return fail("read", errno, file);
     if (count == 0) break;
-    if (text->size() + static_cast<std::size_t>(count) > maximum) {
-      ::close(file);
-      return RelativeRead::kError;
-    }
+    if (text->size() + static_cast<std::size_t>(count) > maximum) return fail("size", EFBIG, file);
     text->append(buffer, static_cast<std::size_t>(count));
   }
-  const bool unchanged = ::fstat(file, &after) == 0 &&
+  if (::fstat(file, &after) != 0) return fail("final stat", errno, file);
+  const bool unchanged =
       status.st_dev == after.st_dev && status.st_ino == after.st_ino &&
       status.st_uid == after.st_uid && status.st_mode == after.st_mode &&
       status.st_size == after.st_size && status.st_mtime == after.st_mtime &&
       status.st_ctime == after.st_ctime;
-  if (::close(file) != 0 || !unchanged || !directory.Validate())
-    return RelativeRead::kError;
+  if (::close(file) != 0) return fail("close", errno, -1);
+  if (!unchanged) return fail("changed while read", 0, -1);
+  if (!directory.Validate()) return fail("folder check", errno, -1);
   return RelativeRead::kPresent;
 }
 
@@ -3977,12 +3987,13 @@ bool WriteAtomicAt(const ManagedDirectory& directory, const char* name,
                    const std::string& text, mode_t new_mode,
                    bool preserve_existing_mode = false,
                    bool private_file = false,
-                   bool replace_existing = true) {
+                   bool replace_existing = true,
+                   bool replace_any_owner = false) {
   mode_t mode = new_mode;
   struct stat status {};
   if (directory.InspectChild(name, &status)) {
     if (!S_ISREG(status.st_mode)) return false;
-    if (private_file && status.st_uid != ::geteuid()) {
+    if (private_file && !replace_any_owner && status.st_uid != ::geteuid()) {
       errno = EACCES;
       return false;
     }
@@ -4015,7 +4026,9 @@ bool WriteAtomicAt(const ManagedDirectory& directory, const char* name,
   const bool synced = written == text.size() && ::fsync(file) == 0;
   const bool closed = ::close(file) == 0;
   if (!synced || !closed ||
-      !directory.RenameChild(temporary, directory, name, replace_existing)) {
+      !directory.RenameChild(temporary, directory, name, replace_existing,
+                             replace_any_owner ? ManagedDirectory::RenameOwners::kReplaceAnyOwner
+                                               : ManagedDirectory::RenameOwners::kOwn)) {
     directory.RemoveRegularFile(temporary);
     return false;
   }
@@ -4136,16 +4149,56 @@ bool ApplyGameSettings(const GameRecipe& recipe, const EffectiveSettings& settin
   return true;
 }
 
-PrivateSettingsRead ReadPrivateSettingsFile(const std::string& path, std::string* text) {
+namespace {
+// "uid 0, mode 0777" for path (a file, or a folder when folder), naming any other kind of entry, or why it can't be
+// inspected.
+std::string DescribeOwner(const std::filesystem::path& path, bool folder) {
+  struct stat status {};
+  if (::lstat(path.c_str(), &status) != 0) {
+    const int error = errno;
+    return std::string(error == ENOENT ? "not found" : "could not be inspected") + " (errno " + std::to_string(error) +
+           ", " + std::strerror(error) + ")";
+  }
+  char mode[8];
+  std::snprintf(mode, sizeof(mode), "%04o", static_cast<unsigned>(status.st_mode & 07777));
+  std::string kind;
+  if (S_ISLNK(status.st_mode)) kind = "a link, ";
+  else if (folder && !S_ISDIR(status.st_mode)) kind = "not a folder, ";
+  else if (!folder && S_ISDIR(status.st_mode)) kind = "a folder, ";
+  else if (!folder && !S_ISREG(status.st_mode)) kind = "not a regular file, ";
+  return kind + "uid " + std::to_string(status.st_uid) + ", mode " + mode;
+}
+
+std::string DescribeReadFailure(const std::string& path, const char* step, int error) {
+  const std::filesystem::path file(path);
+  std::string why = std::string(step) + " failed";
+  if (error) why += " (errno " + std::to_string(error) + ", " + std::strerror(error) + ")";
+  return why + "; file " + DescribeOwner(file, false) + "; folder " + DescribeOwner(file.parent_path(), true) +
+         "; Playden runs as uid " + std::to_string(::geteuid());
+}
+}  // namespace
+
+PrivateSettingsRead ReadPrivateSettingsFile(const std::string& path, std::string* text, std::string* why) {
   text->clear();
+  if (why) why->clear();
   std::string name;
   auto directory = OpenSafeParent(path, DirectoryPolicy::kOpenTree, &name);
-  if (!directory) return errno == ENOENT ? PrivateSettingsRead::kMissing : PrivateSettingsRead::kError;
-  switch (ReadRegularAt(*directory, name.c_str(), storage_json::Limits{}.max_bytes, text, nullptr, true)) {
+  if (!directory) {
+    const int error = errno;
+    if (error == ENOENT) return PrivateSettingsRead::kMissing;
+    if (why) *why = DescribeReadFailure(path, "opening the folder", error);
+    return PrivateSettingsRead::kError;
+  }
+  // The file's owner and mode are not checked (#868): an FTP tool running as root may have rewritten it, and a
+  // recursive chmod opened it. Playden writes it back as its own at the next save.
+  ReadFailure failure;
+  switch (ReadRegularAt(*directory, name.c_str(), storage_json::Limits{}.max_bytes, text, nullptr, false, &failure)) {
     case RelativeRead::kMissing: return PrivateSettingsRead::kMissing;
     case RelativeRead::kPresent: return PrivateSettingsRead::kPresent;
     case RelativeRead::kError: break;
   }
+  text->clear();
+  if (why) *why = DescribeReadFailure(path, (std::string("reading the file: ") + failure.step).c_str(), failure.error);
   return PrivateSettingsRead::kError;
 }
 
@@ -4155,9 +4208,10 @@ bool WritePrivateSettingsFile(const std::string& path, const std::string& text) 
   if (!directory) return false;
   struct stat status {};
   const bool inspected = directory->InspectChild(name, &status);
-  if (inspected && (!S_ISREG(status.st_mode) || status.st_uid != ::geteuid())) return false;
+  if (inspected && !S_ISREG(status.st_mode)) return false;
   if (!inspected && errno != ENOENT) return false;
-  return WriteAtomicAt(*directory, name.c_str(), text, 0666, false, true);
+  // A file of another owner is replaced (#868): the new one is Playden's again.
+  return WriteAtomicAt(*directory, name.c_str(), text, 0666, false, true, true, true);
 }
 
 bool SetPrivateSettingsFileAside(const std::string& path, const std::string& aside_name) {
@@ -4165,23 +4219,25 @@ bool SetPrivateSettingsFileAside(const std::string& path, const std::string& asi
   auto directory = OpenSafeParent(path, DirectoryPolicy::kOpenTree, &name);
   if (!directory || aside_name.empty() || aside_name == name) return false;
   struct stat status {};
-  if (!directory->InspectChild(name, &status) || !S_ISREG(status.st_mode) || status.st_uid != ::geteuid()) return false;
+  if (!directory->InspectChild(name, &status) || !S_ISREG(status.st_mode)) return false;
   if (directory->InspectChild(aside_name, &status)) {
     errno = EEXIST;
     return false;
   }
   if (errno != ENOENT) return false;
-  return directory->RenameChild(name, *directory, aside_name, false) && directory->Sync();
+  return directory->RenameChild(name, *directory, aside_name, false, ManagedDirectory::RenameOwners::kMoveAnyOwner) &&
+         directory->Sync();
 }
 
 bool LoadGameSettingsFile(const std::string& path, std::map<GameId, GameSettingsRecord>* records,
                           std::string* reason) {
   records->clear();
   std::string text;
-  const auto read = ReadPrivateSettingsFile(path, &text);
+  std::string why;
+  const auto read = ReadPrivateSettingsFile(path, &text, &why);
   if (read == PrivateSettingsRead::kMissing) return true;
   if (read == PrivateSettingsRead::kError) {
-    if (reason) *reason = "cannot read game settings";
+    if (reason) *reason = "cannot read game settings: " + why;
     return false;
   }
   if (!ParseSettingsFile(text, records)) {

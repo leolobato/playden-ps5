@@ -388,7 +388,7 @@ int main() {
             simulation.ShowLayoutNotice(native_access.notice);
         }
         // An empty path disables live writes and surfaces a settings load error.
-        simulation.SetGameSettingsFile(settings_file.value_or(std::filesystem::path{}));
+        simulation.SetGameSettingsFile(settings_file.value_or(std::filesystem::path{}), settings_file ? std::string() : settings_reason);
         // The player's own presets live beside the settings file; without that folder there are none to load.
         if (settings_file) {
             const auto my_presets = simulation.SetMyPresetsFile(playden::runtime::MyPresetsPath(*settings_file));

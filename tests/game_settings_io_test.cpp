@@ -6,6 +6,7 @@
 #undef renameat
 #undef unlink
 #undef unlinkat
+#include "platform/managed_directory.h"
 #include "runtime/game_settings.h"
 #include "steam_id.h"
 #include <cerrno>
@@ -96,6 +97,22 @@ extern "C" int playden_test_unlink(const char* path) {
   }
   return ::unlink(path);
 }
+// Links a readable regular file of another owner (root's, on a host test run) in as `as`, the way an FTP tool
+// running as root leaves Playden's settings file (#1427). False where no such file can be linked.
+bool LinkForeignFile(const std::filesystem::path& as, std::string* linked_from) {
+  for (const char* candidate : {"/private/etc/hosts", "/etc/hosts", "/private/etc/passwd", "/etc/passwd"}) {
+    struct stat status {};
+    if (::lstat(candidate, &status) != 0 || !S_ISREG(status.st_mode) || status.st_uid == ::geteuid() ||
+        !(status.st_mode & S_IROTH))
+      continue;
+    if (::link(candidate, as.c_str()) == 0) {
+      *linked_from = candidate;
+      return true;
+    }
+  }
+  return false;
+}
+
 int main(int argc, char** argv) {
   using namespace playden::runtime;
   namespace fs = std::filesystem;
@@ -210,6 +227,66 @@ int main(int argc, char** argv) {
   CHECK(SaveGameSettingsFile((public_private_root / "settings.json").string(),
                              {{SteamId(220), {"", {}, 4}}}, &reason));
   CHECK(!SaveGameSettingsFile("relative-settings.json", {{SteamId(220), {"", {}, 4}}}, &reason));
+  {
+    // #1427: a settings file of another owner (an FTP tool running as root rewrote it) is read, and the next save
+    // replaces it with Playden's own; the other owner's file itself is left alone.
+    const auto settings = public_private_root / "game-settings.json";
+    std::string foreign;
+    const bool linked = LinkForeignFile(settings, &foreign);
+#if defined(__APPLE__)
+    CHECK(linked || ::geteuid() == 0);  // macOS allows the link: never skip there, except as root (nothing is foreign)
+#endif
+    if (!linked) {
+      std::fprintf(stderr, "skipped the other-owner settings file: no such file could be linked\n");
+    } else {
+      const auto bytes = Read(foreign);
+      std::string text, why;
+      CHECK(ReadPrivateSettingsFile(settings.string(), &text, &why) == PrivateSettingsRead::kPresent);
+      CHECK(text == bytes && why.empty());
+      std::map<playden::GameId, GameSettingsRecord> foreign_loaded;
+      CHECK(!LoadGameSettingsFile(settings.string(), &foreign_loaded, &reason));
+      CHECK(reason == "game settings file is malformed");  // read, then refused for its bytes only
+      CHECK(SaveGameSettingsFile(settings.string(), {{SteamId(220), {"", {}, 5}}}, &reason));
+      struct stat saved {};
+      CHECK(::lstat(settings.c_str(), &saved) == 0 && saved.st_uid == ::geteuid() && saved.st_nlink == 1);
+      CHECK(Mode(settings) == 0666);
+      CHECK(Read(foreign) == bytes);
+      CHECK(LoadGameSettingsFile(settings.string(), &foreign_loaded, &reason) && foreign_loaded.size() == 1 &&
+            foreign_loaded.at(SteamId(220)).revision == 5);
+      // A malformed file of another owner can still be set aside (my presets, my templates).
+      CHECK(::unlink(settings.c_str()) == 0 && LinkForeignFile(settings, &foreign));
+      CHECK(SetPrivateSettingsFileAside(settings.string(), "game-settings.json.bad"));
+      CHECK(!fs::exists(settings) && Read(public_private_root / "game-settings.json.bad") == bytes);
+      CHECK(Read(foreign) == bytes);
+      CHECK(::unlink((public_private_root / "game-settings.json.bad").c_str()) == 0);
+      // A save may replace another owner's file, but only with one of Playden's own: a renamed-in file of another
+      // owner is refused, and a move of one never replaces anything.
+      using playden::platform::ManagedDirectory;
+      { std::ofstream(settings) << "{}"; }
+      CHECK(LinkForeignFile(public_private_root / "foreign-source.json", &foreign));
+      auto folder = ManagedDirectory::Open(public_private_root, playden::platform::DirectoryPolicy::kOpenTree);
+      CHECK(folder);
+      errno = 0;
+      CHECK(!folder->RenameChild("foreign-source.json", *folder, "game-settings.json", true,
+                                 ManagedDirectory::RenameOwners::kReplaceAnyOwner) && errno == EACCES);
+      errno = 0;
+      CHECK(!folder->RenameChild("foreign-source.json", *folder, "moved.json", true,
+                                 ManagedDirectory::RenameOwners::kMoveAnyOwner) && errno == EINVAL);
+      CHECK(Read(settings) == "{}" && Read(foreign) == bytes);
+      CHECK(::unlink((public_private_root / "foreign-source.json").c_str()) == 0 && ::unlink(settings.c_str()) == 0);
+    }
+    // A read that fails says which step failed, its errno, the owners and modes, and Playden's uid.
+    const auto fifo = public_private_root / "fifo.json";
+    CHECK(::mkfifo(fifo.c_str(), 0600) == 0);
+    std::map<playden::GameId, GameSettingsRecord> fifo_loaded;
+    CHECK(!LoadGameSettingsFile(fifo.string(), &fifo_loaded, &reason));
+    const auto uid = std::to_string(::geteuid());
+    CHECK(reason.rfind("cannot read game settings: reading the file: open failed (errno " + std::to_string(EINVAL), 0) == 0);
+    CHECK(reason.find("file not a regular file, uid " + uid + ", mode 0600") != std::string::npos);
+    CHECK(reason.find("folder uid " + uid + ", mode 0777") != std::string::npos);
+    CHECK(reason.find("Playden runs as uid " + uid) != std::string::npos);
+    CHECK(::unlink(fifo.c_str()) == 0);
+  }
   const auto linked_settings = root / "linked-settings.json";
   CHECK(::symlink(records.c_str(), linked_settings.c_str()) == 0);
   CHECK(!SaveGameSettingsFile(linked_settings.string(), {{SteamId(220), {"", {}, 4}}}, &reason));
