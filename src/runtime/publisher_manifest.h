@@ -143,6 +143,11 @@ struct PublisherStageManifest {
   std::optional<PublisherRefreshSpec> refresh;
   std::optional<PublisherRuntimeSpec> runtime;
   std::map<std::string, PublisherTitleSpec> titles;  // Steam app id (decimal) -> title
+  // "default_title": how a game the pack doesn't list is served when the player turns the publisher on for it (Game
+  // settings, PublisherTitleFor). It has no arch or program: Playden starts the program it would start anyway, whose
+  // PE header gives the arch, and program_args go on that program's command line. Absent: such a game isn't served.
+  // Each Playden build reads only the pack version it pins (or older ones), so an older build never meets the key.
+  std::optional<PublisherTitleSpec> default_title;
   std::vector<PublisherStageFile> files;             // in placement order
   std::optional<PublisherStageIni> ini;
   std::string credential_file;
@@ -167,7 +172,8 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
 // Reads <directory>/stage.json (a regular file, links not followed) and parses it.
 bool LoadPublisherStageManifest(const std::string& directory, PublisherStageManifest* manifest, std::string* reason);
 
-// The ini lines with ${title.args}, ${title.<key>} (the title's vars) and ${runtime} replaced.
+// The ini lines with ${title.args}, ${title.<key>} (the title's vars), ${app} (the game's Steam app id, app_id) and
+// ${runtime} replaced.
 // runtime_path is the Windows path of the runtime's version folder ("" when there is none). An
 // unknown variable, ${runtime} without a runtime, or a value with a line break is an error. The
 // parser accepts ${title.<key>} only when every title defines that key.
@@ -177,6 +183,18 @@ bool ExpandPublisherRegistry(const PublisherStageManifest& manifest, const std::
                              std::vector<PublisherRegistryValue>* values, std::string* reason);
 
 bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const PublisherTitleSpec& title,
-                             const std::string& runtime_path, std::vector<std::string>* lines, std::string* reason);
+                             const std::string& runtime_path, std::vector<std::string>* lines, std::string* reason,
+                             const std::string& app_id = {});
+
+// The player's choice for a publisher that serves only the games its pack lists (Game settings › Ubisoft Connect):
+// automatic (the pack's list), on (a game it doesn't list too, through the default title) or off (never).
+enum class PublisherChoice { kAuto, kOn, kOff };
+PublisherChoice PublisherChoiceFromSetting(std::string_view value);  // "on", "off", anything else automatic
+
+// The title a game is served with: the pack's own entry for app_id (automatic or on), or, when the player turned it on
+// and the pack has a default title, that one with program_arch (from the game's program; none: not served). Nothing
+// when the choice is off.
+std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
+                                                    PublisherChoice choice, std::optional<StageArch> program_arch);
 
 }  // namespace playden::runtime

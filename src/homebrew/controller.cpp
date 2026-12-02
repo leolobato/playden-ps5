@@ -1096,6 +1096,8 @@ void Controller::TickPublishers() {
       }
     live.publishers.push_back(std::move(item));
   }
+  for (const auto& install : snapshot.installs)
+    if (snapshot.publisher_choice_games.count(install.runtime_number)) live.choice.insert(install.game);
   if (publisher_accounts_) live.sign_in = publisher_accounts_->Current();
   model_.SetPublishers(std::move(live));
 }

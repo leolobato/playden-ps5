@@ -273,6 +273,23 @@ std::vector<SettingDefinition> BuildCatalogue() {
                         {{"stop", "Don't start", "Playden stops before a program it expects to fail."},
                          {"try", "Try anyway", "Prepares the game anyway. It may not start."}},
                         "stop", 1));
+  // Playden's offline stand-in for Ubisoft Connect (the publisher pack, runtime/publisher_pack.h). Automatic serves the
+  // games the pack lists; On serves any game with Ubisoft Connect's loader through the pack's default title; Off
+  // serves none. Shown only for a Steam game with the loader, or one the pack lists (Simulation::
+  // game_settings_row_shown).
+  {
+    auto ubisoft = Choice("ubisoft_connect", "Ubisoft Connect",
+                          "Whether the game starts with Playden's offline stand-in for Ubisoft Connect.", "Uplay",
+                          G::kCompatibility,
+                          {{"auto", "Automatic", "On for the games Playden knows need it."},
+                           {"on", "On",
+                            "For a game that says Ubisoft Connect or Uplay isn't installed. No sign-in: online features "
+                            "don't work."},
+                           {"off", "Off", "The game's own files, as Steam installed them."}},
+                          "auto", 1, ApplyMode::kGameClosed);
+    ubisoft.since = "0.13.0";
+    list.push_back(std::move(ubisoft));
+  }
   // Compatibility › Graphics.
   // "OpenGL worker thread" ([display] opengl_thread) was the PS5 OpenGL SDK's; Zink has none, so the row is gone.
   // Saved values for it are dropped when the record loads (RecordFromValue).
@@ -1949,7 +1966,16 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   text += "name = " + name + "\n";
   text += "executable = " + *root + "\\" + Backslashes(*executable) + "\n";
   text += "working_directory = " + (working.empty() ? *root : *root + "\\" + Backslashes(working)) + "\n";
-  if (!settings.arguments.empty()) text += "arguments = " + settings.arguments + "\n";
+  // The pack's arguments go last, after the player's extra arguments, within the same limits.
+  std::string arguments = settings.arguments;
+  if (!target.publisher_arguments.empty()) {
+    arguments = CollapseSpaces(arguments + " " + target.publisher_arguments);
+    if (HasControl(arguments) || arguments.size() > kProsperoMaxLongArgumentBytes ||
+        !SplitProsperoArguments(arguments, nullptr) ||
+        (arguments.size() > kProsperoMaxArgumentBytes && !settings.long_profile))
+      return fail("arguments with the publisher's are too long or have too many words");
+  }
+  if (!arguments.empty()) text += "arguments = " + arguments + "\n";
   if (const auto overrides = ProfileDllOverrides(recipe, settings); !overrides.empty())
     text += "dll_overrides = " + overrides + "\n";
   text += "prefix = " + recipe.prefix + "\n";
@@ -2307,7 +2333,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   features.runtime_locale = !system_locale.empty() || !user_locale.empty();
   // BuildEffectiveSettings let arguments past 512 bytes through only for a runtime that takes them; such a runtime
   // also takes a profile up to 16384 bytes with short arguments.
-  features.long_arguments = settings.long_profile || settings.arguments.size() > kProsperoMaxArgumentBytes;
+  features.long_arguments = settings.long_profile || arguments.size() > kProsperoMaxArgumentBytes;
   features.launcher_section = launcher_section || touchpad_section;
   features.launcher_chain_off = touchpad_section;
   features.helper_section = helper_section || launcher_helper;

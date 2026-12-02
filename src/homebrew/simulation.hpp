@@ -310,6 +310,7 @@ struct LivePublishers {
     std::map<GameId, std::string> games;  // prepared games that start through their publisher: its slug
     std::set<GameId> listed;              // of those, the ones the publisher pack lists (Play may start them)
     std::set<GameId> untested;            // of those, the ones the publisher pack marks as not tested yet
+    std::set<GameId> choice;              // Steam games with Ubisoft Connect's loader: Game settings shows its row
     LivePublisherSignIn sign_in;
     bool operator==(const LivePublishers&) const = default;
 };

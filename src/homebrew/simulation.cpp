@@ -18835,7 +18835,8 @@ void Simulation::reset_controller_settings() {
     refresh_game_settings();
 }
 
-// Whether the sheet lists a setting's row: Known problems only for a game that has one.
+// Whether the sheet lists a setting's row: Known problems only for a game that has one, Ubisoft Connect only for a game
+// with its loader.
 bool Simulation::game_settings_row_shown(const rt::SettingDefinition& definition, GameId game) const {
     if (definition.id == "launcher_controller_preset") {
         rt::EffectiveSettings values;
@@ -18845,6 +18846,11 @@ bool Simulation::game_settings_row_shown(const rt::SettingDefinition& definition
     if (definition.id == "game_invites") {
         rt::EffectiveSettings values;
         if (!EffectiveSettingsFor(game, &values) || values.values["steam_features"].value != "online") return false;
+    }
+    // Ubisoft Connect only for a game with its loader, or one the player or a recipe already set it for.
+    if (definition.id == "ubisoft_connect" && !state_.publishers.choice.count(game)) {
+        const auto record = state_.game_settings.find(game);
+        if (record == state_.game_settings.end() || !record->second.overrides.count("ubisoft_connect")) return false;
     }
     return rt::SettingShown(definition, kit_) && (definition.id != "start_check" || known_problem(game));
 }

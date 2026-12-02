@@ -179,7 +179,52 @@ bool ParseRuntime(const Value& root, std::optional<PublisherRuntimeSpec>* runtim
   return true;
 }
 
-bool ParseTitles(const Value& root, std::map<std::string, PublisherTitleSpec>* titles, std::string* reason) {
+// One title object. A default title (default_title) has no arch or program: Playden starts the program it would
+// start anyway, and the program's own PE header gives the architecture; its program_args go on that program's command
+// line.
+bool ParseTitle(const Value& value, const std::string& at, bool default_title, PublisherTitleSpec* out,
+                std::string* reason) {
+  std::optional<StageArch> arch;
+  PublisherTitleSpec title;
+  if (default_title) {
+    if (value.Find("arch") || value.Find("program"))
+      return Fail(reason, at + "arch and program come from the game's own program");
+  } else if (!Arch(value, "arch", &arch, true, at, reason)) {
+    return false;
+  }
+  if (!String(value, "args", true, &title.args, at, reason)) return false;
+  if (HasControl(title.args)) return Fail(reason, at + "args holds a control character");
+  if (!default_title && !Path(value, "program", false, &title.program, at, reason)) return false;
+  if (!String(value, "program_args", false, &title.program_args, at, reason)) return false;
+  if (HasControl(title.program_args) || title.program_args.size() > kMaxTitleVarBytes)
+    return Fail(reason, at + "program_args must be a single line of up to 256 bytes");
+  if (!default_title && value.Find("program_args") && title.program.empty())
+    return Fail(reason, at + "program_args needs program");
+  if (const auto* status = value.Find("status")) {
+    if (!status->is_string() || status->text() != "untested") return Fail(reason, at + "status must be \"untested\"");
+    title.untested = true;
+  }
+  const Value* vars = nullptr;
+  if (!Object(value, "vars", false, &vars, at, reason)) return false;
+  if (vars) {
+    if (vars->object().size() > kMaxTitleVars) return Fail(reason, at + "vars holds more than 16 values");
+    for (const auto& [key, text] : vars->object()) {
+      const bool name = !key.empty() && key.size() <= 32 && key != "args" &&
+                        std::all_of(key.begin(), key.end(),
+                                    [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
+      if (!name) return Fail(reason, at + "vars keys must be 1 to 32 of a-z, 0-9 and _ (not args): " + key);
+      if (!text.is_string() || text.text().size() > kMaxTitleVarBytes || HasControl(text.text()))
+        return Fail(reason, at + "vars." + key + " must be a single-line string of up to 256 bytes");
+      title.vars[key] = text.text();
+    }
+  }
+  title.arch = arch.value_or(StageArch::kX86);
+  *out = std::move(title);
+  return true;
+}
+
+bool ParseTitles(const Value& root, std::map<std::string, PublisherTitleSpec>* titles,
+                 std::optional<PublisherTitleSpec>* default_title, std::string* reason) {
   const Value* object = nullptr;
   if (!Object(root, "titles", true, &object, "", reason)) return false;
   for (const auto& [id, value] : object->object()) {
@@ -187,38 +232,17 @@ bool ParseTitles(const Value& root, std::map<std::string, PublisherTitleSpec>* t
                         std::all_of(id.begin(), id.end(), [](char c) { return c >= '0' && c <= '9'; }) &&
                         std::stoull(id) <= 0xffffffffull;  // Playden's runtime numbers are 32-bit
     if (!digits) return Fail(reason, "titles keys must be Steam app ids: " + id);
-    const std::string at = "titles." + id + ".";
     if (!value.is_object() || !UniqueKeys(value)) return Fail(reason, "titles." + id + " must be an object");
-    std::optional<StageArch> arch;
     PublisherTitleSpec title;
-    if (!Arch(value, "arch", &arch, true, at, reason) || !String(value, "args", true, &title.args, at, reason))
-      return false;
-    if (HasControl(title.args)) return Fail(reason, at + "args holds a control character");
-    if (!Path(value, "program", false, &title.program, at, reason)) return false;
-    if (!String(value, "program_args", false, &title.program_args, at, reason)) return false;
-    if (HasControl(title.program_args) || title.program_args.size() > kMaxTitleVarBytes)
-      return Fail(reason, at + "program_args must be a single line of up to 256 bytes");
-    if (value.Find("program_args") && title.program.empty()) return Fail(reason, at + "program_args needs program");
-    if (const auto* status = value.Find("status")) {
-      if (!status->is_string() || status->text() != "untested") return Fail(reason, at + "status must be \"untested\"");
-      title.untested = true;
-    }
-    const Value* vars = nullptr;
-    if (!Object(value, "vars", false, &vars, at, reason)) return false;
-    if (vars) {
-      if (vars->object().size() > kMaxTitleVars) return Fail(reason, at + "vars holds more than 16 values");
-      for (const auto& [key, text] : vars->object()) {
-        const bool name = !key.empty() && key.size() <= 32 && key != "args" &&
-                          std::all_of(key.begin(), key.end(),
-                                      [](char c) { return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_'; });
-        if (!name) return Fail(reason, at + "vars keys must be 1 to 32 of a-z, 0-9 and _ (not args): " + key);
-        if (!text.is_string() || text.text().size() > kMaxTitleVarBytes || HasControl(text.text()))
-          return Fail(reason, at + "vars." + key + " must be a single-line string of up to 256 bytes");
-        title.vars[key] = text.text();
-      }
-    }
-    title.arch = *arch;
+    if (!ParseTitle(value, "titles." + id + ".", false, &title, reason)) return false;
     (*titles)[id] = std::move(title);
+  }
+  const Value* fallback = nullptr;
+  if (!Object(root, "default_title", false, &fallback, "", reason)) return false;
+  if (fallback) {
+    PublisherTitleSpec title;
+    if (!ParseTitle(*fallback, "default_title.", true, &title, reason)) return false;
+    *default_title = std::move(title);
   }
   return true;
 }
@@ -256,9 +280,10 @@ bool ParseFiles(const Value& root, std::vector<PublisherStageFile>* files, std::
   return true;
 }
 
-// Replaces ${title.args}, ${title.<key>} and ${runtime} in one line.
+// Replaces ${title.args}, ${title.<key>}, ${app} and ${runtime} in one line.
 bool ExpandLine(const std::string& line, const std::string& args, const std::map<std::string, std::string>& vars,
-                const std::string& runtime, bool has_runtime, std::string* out, std::string* reason) {
+                const std::string& runtime, bool has_runtime, const std::string& app, std::string* out,
+                std::string* reason) {
   out->clear();
   std::size_t at = 0;
   for (;;) {
@@ -273,6 +298,8 @@ bool ExpandLine(const std::string& line, const std::string& args, const std::map
       out->append(args);
     } else if (var != vars.end()) {
       out->append(var->second);
+    } else if (name == "app") {
+      out->append(app);
     } else if (name == "runtime") {
       if (!has_runtime) return Fail(reason, "ini uses ${runtime} without a runtime");
       out->append(runtime);
@@ -292,20 +319,23 @@ bool ParseIni(const Value& root, const PublisherStageManifest& manifest, std::op
   if (!Path(*object, "target", true, &spec.target, "ini.", reason)) return false;
   const auto* lines = object->Find("lines");
   if (!lines || !lines->is_array()) return Fail(reason, "ini.lines must be a list");
-  // A ${title.<key>} every title defines, so no title meets an unknown variable.
+  // A ${title.<key>} every title defines (the default title too), so no title meets an unknown variable.
+  std::vector<const PublisherTitleSpec*> every;
+  for (const auto& [id, title] : manifest.titles) every.push_back(&title);
+  if (manifest.default_title) every.push_back(&*manifest.default_title);
   std::map<std::string, std::string> shared;
-  for (auto title = manifest.titles.begin(); title != manifest.titles.end(); ++title) {
-    if (title == manifest.titles.begin()) {
-      shared = title->second.vars;
+  for (std::size_t index = 0; index < every.size(); ++index) {
+    if (index == 0) {
+      shared = every[index]->vars;
       continue;
     }
     for (auto key = shared.begin(); key != shared.end();)
-      key = title->second.vars.count(key->first) ? std::next(key) : shared.erase(key);
+      key = every[index]->vars.count(key->first) ? std::next(key) : shared.erase(key);
   }
   for (const auto& line : lines->array()) {
     if (!line.is_string() || HasControl(line.text())) return Fail(reason, "ini.lines must hold single-line strings");
     std::string expanded;
-    if (!ExpandLine(line.text(), "", shared, "", manifest.runtime.has_value(), &expanded, reason)) {
+    if (!ExpandLine(line.text(), "", shared, "", manifest.runtime.has_value(), "", &expanded, reason)) {
       if (reason && line.text().find("${title.") != std::string::npos) *reason += " (a ${title.<key>} needs the key in every title's vars)";
       return false;
     }
@@ -584,7 +614,8 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
   if (!parsed->is_object() || !UniqueKeys(*parsed)) return Fail(reason, "must be a JSON object");
   static const std::set<std::string_view> kKeys = {"version", "account", "signin", "refresh", "runtime", "titles",
                                                    "files", "ini", "credential_file", "status",
-                                                   "covered_installers", "helper", "registry", "vendor"};
+                                                   "covered_installers", "helper", "registry", "vendor",
+                                                   "default_title"};
   for (const auto& entry : parsed->object())
     if (!kKeys.count(entry.first)) return Fail(reason, "unknown key " + entry.first);
   const auto* version = parsed->Find("version");
@@ -596,7 +627,7 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
   if (!Object(*parsed, "signin", false, &signin, "", reason)) return false;
   if (signin && !Path(*signin, "page", true, &result.signin_page, "signin.", reason)) return false;
   if (!ParseRefresh(*parsed, result.account, &result.refresh, reason)) return false;
-  if (!ParseRuntime(*parsed, &result.runtime, reason) || !ParseTitles(*parsed, &result.titles, reason) ||
+  if (!ParseRuntime(*parsed, &result.runtime, reason) || !ParseTitles(*parsed, &result.titles, &result.default_title, reason) ||
       !ParseFiles(*parsed, &result.files, reason) || !ParseIni(*parsed, result, &result.ini, reason) ||
       !Path(*parsed, "credential_file", false, &result.credential_file, "", reason) ||
       !ParseStatus(*parsed, &result.status, reason) || !ParseHelper(*parsed, &result.helper, reason) ||
@@ -690,7 +721,8 @@ bool ExpandPublisherRegistry(const PublisherStageManifest& manifest, const std::
 }
 
 bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const PublisherTitleSpec& title,
-                             const std::string& runtime_path, std::vector<std::string>* lines, std::string* reason) {
+                             const std::string& runtime_path, std::vector<std::string>* lines, std::string* reason,
+                             const std::string& app_id) {
   lines->clear();
   if (!manifest.ini) return true;
   if (HasControl(title.args) || HasControl(runtime_path) ||
@@ -699,13 +731,36 @@ bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const Publi
   const bool has_runtime = manifest.runtime.has_value() && !runtime_path.empty();
   for (const auto& line : manifest.ini->lines) {
     std::string expanded;
-    if (!ExpandLine(line, title.args, title.vars, runtime_path, has_runtime, &expanded, reason)) {
+    // ${app} is a Steam app id: decimal digits, so an ini line stays one line.
+    if (line.find("${app}") != std::string::npos &&
+        (app_id.empty() || app_id.size() > 10 ||
+         !std::all_of(app_id.begin(), app_id.end(), [](unsigned char ch) { return ch >= '0' && ch <= '9'; }))) {
+      lines->clear();
+      return Fail(reason, "ini uses ${app} without a Steam app id");
+    }
+    if (!ExpandLine(line, title.args, title.vars, runtime_path, has_runtime, app_id, &expanded, reason)) {
       lines->clear();
       return false;
     }
     lines->push_back(std::move(expanded));
   }
   return true;
+}
+
+PublisherChoice PublisherChoiceFromSetting(std::string_view value) {
+  if (value == "on") return PublisherChoice::kOn;
+  if (value == "off") return PublisherChoice::kOff;
+  return PublisherChoice::kAuto;
+}
+
+std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
+                                                    PublisherChoice choice, std::optional<StageArch> program_arch) {
+  if (choice == PublisherChoice::kOff) return std::nullopt;
+  if (const auto listed = manifest.titles.find(app_id); listed != manifest.titles.end()) return listed->second;
+  if (choice != PublisherChoice::kOn || !manifest.default_title || !program_arch) return std::nullopt;
+  auto title = *manifest.default_title;
+  title.arch = *program_arch;
+  return title;
 }
 
 }  // namespace playden::runtime

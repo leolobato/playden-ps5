@@ -423,6 +423,14 @@ void live_vac_warns_on_online(const std::filesystem::path& base) {
           "Offline emulation doesn't warn about the launcher");
     check(model.action("circle"), "close the Steam features picker again");
     model.SetPublishers({});
+    // Ubisoft Connect is listed only for a game with its loader (the runtime says which).
+    check(!find_row(model, "setting-ubisoft_connect"), "Ubisoft Connect is not listed for a game without its loader");
+    publishers = {};
+    publishers.choice.insert(SteamId(220));
+    model.SetPublishers(publishers);
+    const auto* ubisoft = find_row(model, "setting-ubisoft_connect");
+    check(ubisoft && ubisoft->value == "Automatic", "Ubisoft Connect is listed, Automatic, for a game with its loader");
+    model.SetPublishers({});
     row = find_row(model, "setting-steam_features");
     // Game invites shows only once the game is Online. A runtime kit without title-notify runs Ask as Off, and its
     // picker offers only Join at once and Off.

@@ -418,9 +418,19 @@ bool RestoreUnlisted(const Folder& root, const StageRecord& record, const std::s
 PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
                                          const std::string& title_folder, const std::string& app_id,
                                          const std::string& runtime_path, const std::string& vendor_dir) {
-  PublisherStageResult result;
   const auto title = manifest.titles.find(app_id);
-  if (title == manifest.titles.end()) return Failed(std::move(result), "the pack doesn't list app " + app_id);
+  if (title == manifest.titles.end()) {
+    PublisherStageResult result;
+    return Failed(std::move(result), "the pack doesn't list app " + app_id);
+  }
+  return ApplyPublisherStage(manifest, pack_dir, title_folder, app_id, title->second, runtime_path, vendor_dir);
+}
+
+PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
+                                         const std::string& title_folder, const std::string& app_id,
+                                         const PublisherTitleSpec& title, const std::string& runtime_path,
+                                         const std::string& vendor_dir) {
+  PublisherStageResult result;
   const Folder root = OpenFolder(title_folder);
   if (!root.ok()) return Failed(std::move(result), "the title folder can't be opened" + Why(root.error));
   const Folder pack = OpenFolder(pack_dir);
@@ -428,7 +438,7 @@ PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest,
   auto record = ReadRecord(root.get());
   record.credential = manifest.credential_file;
   for (const auto& file : manifest.files) {
-    if (!ArchMatches(file, &title->second)) continue;
+    if (!ArchMatches(file, &title)) continue;
     if (file.target == kPublisherStageRecordName || file.keep_original == kPublisherStageRecordName)
       return Failed(std::move(result), file.target + " is Playden's own record");
     std::string bytes, reason, name;
@@ -485,7 +495,7 @@ PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest,
   if (manifest.ini) {
     std::vector<std::string> lines;
     std::string reason, name;
-    if (!ExpandPublisherStageIni(manifest, title->second, runtime_path, &lines, &reason))
+    if (!ExpandPublisherStageIni(manifest, title, runtime_path, &lines, &reason, app_id))
       return Failed(std::move(result), reason);
     const auto bytes = IniBytes(lines);
     const Folder dir = OpenParent(root, manifest.ini->target, true, &name);

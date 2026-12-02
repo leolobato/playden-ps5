@@ -508,6 +508,57 @@ int main() {
   CHECK(!Parses(Replace(kManifest, "\"debug=0\"", "\"debug=" + std::string(64 * 1024, 'a') + "\""), &reason));
   CHECK(reason.find("64 KiB") != std::string::npos);
 
+  // A default title for games the pack doesn't list (Game settings › Ubisoft Connect = On): no arch or program, and
+  // program_args go on the game's own program. ${app} is the game's Steam app id.
+  {
+    const std::string offline = R"({ "version": 1,
+      "titles": { "220240": { "arch": "x86", "args": "-a", "program": "bin/fc3.exe", "program_args": "-s" } },
+      "default_title": { "args": "-uplay_steam_mode", "program_args": "-upc_session_id playden" },
+      "files": [ { "source": "x86.dll", "target": "p/u.dll", "arch": "x86" },
+                 { "source": "x64.dll", "target": "p/u.dll", "arch": "x64" } ],
+      "ini": { "target": "p/pdubi.ini", "lines": [ "appid=${app}", "args=${title.args}" ] } })";
+    PublisherStageManifest served;
+    CHECK(ParsePublisherStageManifest(offline, &served, &reason));
+    CHECK(served.default_title && served.default_title->args == "-uplay_steam_mode" &&
+          served.default_title->program.empty() && served.default_title->program_args == "-upc_session_id playden");
+    std::vector<std::string> lines;
+    CHECK(ExpandPublisherStageIni(served, served.titles.at("220240"), "", &lines, &reason, "220240"));
+    CHECK((lines == std::vector<std::string>{"appid=220240", "args=-a"}));
+    // The pack's own entry wins on Automatic and On; On serves another game through the default title, with the arch
+    // of its program; Off serves none.
+    CHECK(PublisherTitleFor(served, "220240", PublisherChoice::kAuto, std::nullopt)->program == "bin/fc3.exe");
+    CHECK(PublisherTitleFor(served, "220240", PublisherChoice::kOn, StageArch::kX64)->arch == StageArch::kX86);
+    CHECK(!PublisherTitleFor(served, "220240", PublisherChoice::kOff, StageArch::kX86));
+    CHECK(!PublisherTitleFor(served, "582160", PublisherChoice::kAuto, StageArch::kX64));
+    CHECK(!PublisherTitleFor(served, "582160", PublisherChoice::kOn, std::nullopt));
+    const auto origins = PublisherTitleFor(served, "582160", PublisherChoice::kOn, StageArch::kX64);
+    CHECK(origins && origins->arch == StageArch::kX64 && origins->args == "-uplay_steam_mode");
+    CHECK(ExpandPublisherStageIni(served, *origins, "", &lines, &reason, "582160"));
+    CHECK((lines == std::vector<std::string>{"appid=582160", "args=-uplay_steam_mode"}));
+    // ${app} takes only a Steam app id: none, or one with a line break, is refused, never written.
+    CHECK(!ExpandPublisherStageIni(served, *origins, "", &lines, &reason) && lines.empty());
+    CHECK(reason.find("${app}") != std::string::npos);
+    CHECK(!ExpandPublisherStageIni(served, *origins, "", &lines, &reason, "58\n2160") && lines.empty());
+    CHECK(PublisherChoiceFromSetting("on") == PublisherChoice::kOn &&
+          PublisherChoiceFromSetting("off") == PublisherChoice::kOff &&
+          PublisherChoiceFromSetting("auto") == PublisherChoice::kAuto);
+    // A pack without a default title serves only its list.
+    PublisherStageManifest listed_only;
+    CHECK(ParsePublisherStageManifest(Replace(offline, R"("default_title": { "args": "-uplay_steam_mode", "program_args": "-upc_session_id playden" },)", ""),
+                                      &listed_only, &reason));
+    CHECK(!listed_only.default_title && !PublisherTitleFor(listed_only, "582160", PublisherChoice::kOn, StageArch::kX64));
+    // The game's program decides arch and program: the default title can't name them.
+    CHECK(!Parses(Replace(offline, R"("default_title": { "args")", R"("default_title": { "arch": "x64", "args")"), &reason));
+    CHECK(reason.find("default_title.") != std::string::npos);
+    CHECK(!Parses(Replace(offline, R"("default_title": { "args")", R"("default_title": { "program": "a.exe", "args")"), &reason));
+    // A ${title.<key>} needs the key in the default title's vars too.
+    const auto keyed = Replace(Replace(offline, R"("program_args": "-s" })", R"("program_args": "-s", "vars": { "k": "1" } })"),
+                               R"("appid=${app}")", R"("k=${title.k}")");
+    CHECK(!Parses(keyed, &reason));
+    CHECK(Parses(Replace(keyed, R"("program_args": "-upc_session_id playden" })",
+                         R"("program_args": "-upc_session_id playden", "vars": { "k": "2" } })"), &reason));
+  }
+
   // From a folder: a regular file, links not followed.
   const auto root = fs::temp_directory_path() / ("playden-manifest-" + std::to_string(::getpid()));
   fs::remove_all(root);

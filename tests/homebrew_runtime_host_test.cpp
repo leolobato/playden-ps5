@@ -12731,7 +12731,7 @@ std::string NsisInstaller(const std::vector<std::string>& blocks) {
 // machine registry value with the title folder, and the pack's program starts with its arguments. Play needs no
 // sign-in, and doesn't download again.
 void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false, bool restart_without_dll = false,
-                                              bool remove_without_pack = false) {
+                                              bool remove_without_pack = false, bool other_arch_vendor = false) {
   PublisherFixture f;
   const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
   std::string pe(0x80 + 26, '\0');
@@ -12748,11 +12748,15 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false, bool re
                         "program_args": "-upc_session_id playden" } },
   "files": [
     { "source": "helper.dll", "target": ".pub/uplay_r1.dll" },
-    { "vendor": "real.dll", "target": ".pub/uplay_r1_real.dll" }
+    { "vendor": "real.dll", "target": ".pub/uplay_r1_real.dll" })" +
+                             // A 32-bit title's vendor DLL, not in this installer: the 64-bit title doesn't wait for it.
+                             std::string(other_arch_vendor ? R"(,
+    { "vendor": "real32.dll", "target": ".pub/uplay_r1_32.dll", "arch": "x86" })" : "") + R"(
   ],
   "registry": [ { "key": "Software\\Ubisoft\\Launcher", "name": "InstallDir", "value": "${title_folder}\\.pub\\" } ],
   "vendor": { "label": "Ubisoft Connect", "url": "https://example.com/setup.exe", "max_bytes": 1048576,
-              "format": "nsis", "files": { "real.dll": [")" + *HashArtifactBytes(real) + R"("] } }
+              "format": "nsis", "files": { "real.dll": [")" + *HashArtifactBytes(real) + R"("])" +
+                             std::string(other_arch_vendor ? R"(, "real32.dll": [")" + *HashArtifactBytes("absent") + R"("])" : "") + R"( } }
 })", 0644);
   f.config.publisher_release = [pack = f.pack](Publisher publisher) {
     if (publisher != Publisher::kUbisoft) return PublisherReleaseResult{false, {}, "no pack"};
@@ -12929,6 +12933,147 @@ void UbisoftGamesThePackDoesNotServeAreUntouched() {
     CHECK(played.handoff_ready && *fetches == 0);
     CHECK(host.Handoff());
     host.Shutdown();
+  }
+}
+
+// Game settings › Ubisoft Connect. On serves a game the pack doesn't list through the pack's default title: the files
+// of the arch of the game's own program, the ini with the game's app id, InstallDir, and the default title's
+// arguments after the game's. Automatic again takes Playden's files out at the next Play. Off leaves a game the pack
+// lists as it is.
+void UbisoftConnectChoiceServesAnyGame() {
+  const auto stage = [](const std::string& listed) {
+    return R"({ "version": 1, "titles": { ")" + listed + R"(": { "arch": "x86", "args": "", "program": "Game.exe",
+                                                             "program_args": "-upc_session_id playden" } },
+      "default_title": { "args": "-uplay_steam_mode", "program_args": "-upc_session_id playden" },
+      "files": [ { "source": "helper.dll", "target": ".pub/uplay_r1.dll", "arch": "x86" },
+                 { "source": "helper64.dll", "target": ".pub/uplay_r164.dll", "arch": "x64" } ],
+      "ini": { "target": ".pub/pdubi.ini", "lines": [ "appid=${app}", "args=${title.args}" ] },
+      "registry": [ { "key": "Software\\Ubisoft\\Launcher", "name": "InstallDir", "value": "${title_folder}\\.pub\\" } ]
+    })";
+  };
+  for (const bool listed_off : {false, true}) {
+    PublisherFixture f;
+    const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    Write(game / "Start.exe", pe, 0644);
+    if (listed_off) Write(game / "Game.exe", pe + "game", 0644);
+    Write(game / "uplay_r1_loader64.dll", "loader", 0644);
+    CHECK(chmod(game.c_str(), 0755) == 0);
+    Write(f.pack / "stage.json", stage(listed_off ? "4300" : "9999"), 0644);
+    Write(f.pack / "helper64.dll", "helper-64", 0644);
+    f.config.publisher_release = [pack = f.pack](Publisher publisher) {
+      if (publisher != Publisher::kUbisoft) return PublisherReleaseResult{false, {}, "no pack"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    auto saved = std::make_shared<GameSettingsRecord>();
+    auto saved_mutex = std::make_shared<std::mutex>();
+    saved->revision = 1;
+    saved->overrides["ubisoft_connect"] = listed_off ? "off" : "on";
+    f.config.settings_record = [saved, saved_mutex](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+      std::lock_guard<std::mutex> lock(*saved_mutex);
+      return *saved;
+    };
+    RuntimeHost host(f.config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    RuntimePrepareRequest request{4300, "/data/homebrew/FAKE77031/games/4300", "internal", "Example Title"};
+    request.launches = {{"", "Play", "Start.exe", "", ""}};
+    host.Prepare(request);
+    const auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+      return !s.preparing_app && (s.refusals.count(4300) ||
+                                  (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    if (done.refusals.count(4300)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4300).c_str());
+    // The row is offered for the game either way: it has the loader.
+    CHECK(done.publisher_choice_games.count(4300));
+    const auto profile = f.fixture.root / "data/playden/games/steam-4300/library/profiles/playden-steam-4300.profile";
+    if (listed_off) {
+      CHECK(done.installs.size() == 1 && !done.installs[0].publisher);
+      CHECK(!fs::exists(game / ".pub"));
+      CHECK(f.Logged("publisher app=4300 publisher=ubisoft left as it is: ubisoft_connect=off"));
+      CHECK(Read(profile).find("-upc_session_id") == std::string::npos);
+      // Steam's program starts it, not the one the pack names for the game.
+      CHECK(!done.generated_recipes.empty() && done.generated_recipes.at(0).launch_entries.at(0).executable == "Start.exe");
+      CHECK(!f.Logged("publisher program app=4300"));
+      host.Shutdown();
+      continue;
+    }
+    CHECK(done.installs.size() == 1 && done.installs[0].publisher == Publisher::kUbisoft);
+    // The 64-bit files only: the arch is the program's.
+    CHECK(Read(game / ".pub/uplay_r164.dll") == "helper-64" && !fs::exists(game / ".pub/uplay_r1.dll"));
+    CHECK(Read(game / ".pub/pdubi.ini") == "appid=4300\r\nargs=-uplay_steam_mode\r\n");
+    const auto system = Read(f.fixture.root / "data/playden/games/steam-4300/library/prefixes/game/system.reg");
+    CHECK(system.find(R"("InstallDir"="Z:\\data\\homebrew\\FAKE77031\\games\\4300\\.pub\\")") != std::string::npos);
+    CHECK(Read(profile).find("arguments = -upc_session_id playden\n") != std::string::npos);
+    // The lines a shared log needs to add the game to the pack's list.
+    CHECK(f.Logged("publisher app=4300 publisher=ubisoft folder=. ubisoft_connect=on unlisted program=Start.exe arch=pe64"));
+    CHECK(f.Logged("publisher stage app=4300 publisher=ubisoft ubisoft_connect=on unlisted"));
+    host.Play(4300);
+    const auto played =
+        WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
+    if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+    CHECK(played.handoff_ready);
+    CHECK(f.Logged("publisher play app=4300 publisher=ubisoft ubisoft_connect=on unlisted"));
+    host.Shutdown();
+  }
+  {
+    // Back to Automatic: the pack doesn't list the game, so Playden's files come out when the newer settings are
+    // published (here at start-up; after a change in Game settings, at the next Play).
+    PublisherFixture f;
+    const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    Write(game / "Start.exe", pe, 0644);
+    Write(game / "uplay_r1_loader64.dll", "loader", 0644);
+    CHECK(chmod(game.c_str(), 0755) == 0);
+    Write(f.pack / "stage.json", stage("9999"), 0644);
+    Write(f.pack / "helper64.dll", "helper-64", 0644);
+    f.config.publisher_release = [pack = f.pack](Publisher publisher) {
+      if (publisher != Publisher::kUbisoft) return PublisherReleaseResult{false, {}, "no pack"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    auto saved = std::make_shared<GameSettingsRecord>();
+    auto saved_mutex = std::make_shared<std::mutex>();
+    saved->revision = 1;
+    saved->overrides["ubisoft_connect"] = "on";
+    f.config.settings_record = [saved, saved_mutex](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+      std::lock_guard<std::mutex> lock(*saved_mutex);
+      return *saved;
+    };
+    {
+      RuntimeHost host(f.config);
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+      RuntimePrepareRequest request{4300, "/data/homebrew/FAKE77031/games/4300", "internal", "Example Title"};
+      request.launches = {{"", "Play", "Start.exe", "", ""}};
+      host.Prepare(request);
+      WaitFor(host, [](const RuntimeSnapshot& s) {
+        return !s.preparing_app && !s.installs.empty() && s.installs[0].state == PreparationState::kReady;
+      }, 60);
+      CHECK(Read(game / ".pub/uplay_r164.dll") == "helper-64");
+      host.Shutdown();
+    }
+    {
+      std::lock_guard<std::mutex> lock(*saved_mutex);
+      saved->revision = 2;
+      saved->overrides.erase("ubisoft_connect");
+    }
+    const auto profile = f.fixture.root / "data/playden/games/steam-4300/library/profiles/playden-steam-4300.profile";
+    RuntimeHost restarted(f.config);
+    CHECK(restarted.Start());
+    CHECK(WaitFor(restarted, Started).kit_available);
+    WaitFor(restarted, [](const RuntimeSnapshot& s) {
+      return !s.installs.empty() && s.installs[0].settings_revision == 2;
+    }, 30);
+    CHECK(!fs::exists(game / ".pub/uplay_r164.dll") && !fs::exists(game / ".pub/pdubi.ini"));
+    CHECK(f.Logged("publisher unstage app=4300 ubisoft_connect=auto"));
+    CHECK(Read(profile).find("-upc_session_id") == std::string::npos);
+    CHECK(fs::exists(game / "Start.exe") && fs::exists(game / "uplay_r1_loader64.dll"));
+    CHECK(!restarted.Snapshot().installs[0].publisher);
+    restarted.Shutdown();
   }
 }
 
@@ -13630,7 +13775,9 @@ int main(int argc, char** argv) {
   UbisoftGamePreparesAndPlaysWithoutSignIn(true);
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, true);
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, true);
+  UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, false, true);
   UbisoftGamesThePackDoesNotServeAreUntouched();
+  UbisoftConnectChoiceServesAnyGame();
   PublisherProgramReachesAPreparedGame();
   PublisherGameWithoutPackSaysWhy();
   PublisherGameWithoutPackPointsToTheDownload();

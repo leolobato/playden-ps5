@@ -615,6 +615,9 @@ struct ProfileTarget {
   std::string helper_identity;
   // True when the game uses Steam CEG DRM: [helper] runs steam-ceg.exe instead of steam.exe.
   bool steam_ceg = false;
+  // Arguments a publisher's pack adds after the game's own (its default title's program_args, for a game the player
+  // turned the publisher on for: -upc_session_id for Ubisoft Connect). Empty: none.
+  std::string publisher_arguments;
 };
 
 // The full prospero profile: [application], [display], [input] and [debug].
