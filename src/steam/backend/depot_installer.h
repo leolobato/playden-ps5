@@ -55,6 +55,10 @@ struct InstallTarget {
   // everything is there they replace the game's files, files the new version dropped are deleted, and
   // the file tree, file list and record are written for the new version (see FinishUpdate).
   bool update = false;
+  // Update only: files downloaded again even when they look unchanged (relative to install_root, '/' separated, as
+  // the manifests spell them; one the manifests don't have is ignored). Steam's CEG DRM rewrites a game's program
+  // when it first runs ("completes" it), and only a program as the depot has it gets completed again.
+  std::vector<std::string> restore;
   // Optional: called once every file is downloaded, with the folder whose files go in place with the record (a
   // ".playden-steam" there replaces the game's) and the depots the account was refused: an install's own folder, right
   // before its record marks it complete, or for an update its work folder, before any of the game's files change.

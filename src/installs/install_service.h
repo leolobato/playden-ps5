@@ -66,10 +66,14 @@ struct InstallOptions {
   bool workshop = false;
   std::optional<std::vector<std::uint64_t>> workshop_off;
   bool workshop_all = false;
+  // An update of a Steam game that also downloads its Steam CEG programs again (runtime::FindSteamCegExecutables),
+  // even when they look unchanged: Steam completes a program only as the depot has it, so a completed program that
+  // stopped working gets completed again at the next start. Other files update as usual.
+  bool restore_drm_programs = false;
   bool operator==(const InstallOptions& other) const {
     return language == other.language && branch == other.branch && excluded_dlc == other.excluded_dlc &&
            dlc_choice == other.dlc_choice && workshop == other.workshop && workshop_off == other.workshop_off &&
-           workshop_all == other.workshop_all;
+           workshop_all == other.workshop_all && restore_drm_programs == other.restore_drm_programs;
   }
   bool operator!=(const InstallOptions& other) const { return !(*this == other); }
 };
@@ -118,6 +122,7 @@ struct InstallJobView {
   // An update of the game's Workshop items only (InstallOptions::workshop): "Workshop items", not an update of the
   // game. It never locks the game for long: only while one item folder changes.
   bool workshop_change = false;
+  bool program_restore = false;  // an update that downloads the game's DRM programs again (restore_drm_programs)
   std::string failure;  // short, user-facing
   std::string volume_id;
   std::optional<std::uint64_t> bytes_per_second;

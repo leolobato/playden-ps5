@@ -1740,6 +1740,55 @@ void UpdateReservesItsChangedFiles(const std::filesystem::path& root) {
   std::filesystem::remove_all(root);
 }
 
+// Downloading a game's DRM programs again (Steam CEG) is an update the registry keeps across a restart, shown as
+// its own kind of job; a plain update after it doesn't carry it.
+void ProgramRestoreKeepsItsChoice(const std::filesystem::path& root) {
+  std::filesystem::remove_all(root);
+  Sessions sessions;
+  Runner runner(sessions);
+  const auto game = SteamId(730);
+  {
+    InstallService service(runner, root.string());
+    service.Install(game);
+    AwaitAt(__LINE__, service, [&](const InstallSnapshot& s) { return Installed(s, game) && !JobOf(s, game); });
+  }
+  runner.block = true;
+  {
+    InstallService service(runner, root.string());
+    InstallOptions restore;
+    restore.restore_drm_programs = true;
+    CHECK(service.Update(game, restore).empty());
+    AwaitAt(__LINE__, service, [&](const InstallSnapshot&) { return runner.updates == 1; });
+    {
+      std::lock_guard<std::mutex> lock(runner.mutex);
+      CHECK(runner.update_options.back().restore_drm_programs);
+    }
+    const auto running = service.Snapshot();
+    const auto* job = JobOf(running, game);
+    CHECK(job && job->program_restore && !job->dlc_change);
+    CHECK(RegistryLine(root, "730").find("\tupdate") != std::string::npos &&
+          RegistryLine(root, "730").find("\tdrmexe") != std::string::npos);
+  }
+  {
+    InstallService again(runner, root.string());
+    AwaitAt(__LINE__, again, [&](const InstallSnapshot&) { return runner.updates == 2; });
+    const auto restored = again.Snapshot();
+    const auto* job = JobOf(restored, game);
+    CHECK(job && job->kind == InstallJobKind::kUpdate && job->program_restore);
+    {
+      std::lock_guard<std::mutex> lock(runner.mutex);
+      CHECK(runner.update_options.back().restore_drm_programs);
+    }
+    runner.block = false;
+    AwaitAt(__LINE__, again, [&](const InstallSnapshot& s) { return !JobOf(s, game); });
+    CHECK(again.Update(game).empty());
+    AwaitAt(__LINE__, again, [&](const InstallSnapshot& s) { return !JobOf(s, game) && runner.updates == 3; });
+    std::lock_guard<std::mutex> lock(runner.mutex);
+    CHECK(!runner.update_options.back().restore_drm_programs);
+  }
+  std::filesystem::remove_all(root);
+}
+
 void DlcChangeKeepsItsChoice(const std::filesystem::path& root) {
   std::filesystem::remove_all(root);
   Sessions sessions;
@@ -2165,6 +2214,7 @@ int main() {
   UpdateWaitsForTheGameToClose(std::filesystem::temp_directory_path() / ("playden-update-wait-" + std::to_string(::getpid())));
   UpdatesAnInstalledGame(std::filesystem::temp_directory_path() / ("playden-update-service-" + std::to_string(::getpid())));
   DlcChangeKeepsItsChoice(std::filesystem::temp_directory_path() / ("playden-dlc-change-service-" + std::to_string(::getpid())));
+  ProgramRestoreKeepsItsChoice(std::filesystem::temp_directory_path() / ("playden-program-restore-service-" + std::to_string(::getpid())));
   WorkshopJobLeavesTheGame(std::filesystem::temp_directory_path() / ("playden-workshop-service-" + std::to_string(::getpid())));
   ScanFindsUpdatesFirst(std::filesystem::temp_directory_path() / ("playden-update-scan-" + std::to_string(::getpid())));
   InstallRecordsParse(std::filesystem::temp_directory_path() / ("playden-record-service-" + std::to_string(::getpid())));

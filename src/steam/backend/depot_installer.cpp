@@ -1096,8 +1096,19 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
       same_target = pending->depots[index].id == access.grants[index].depot_id &&
                     pending->depots[index].gid == access.grants[index].manifest_gid;
     std::string staged_text;
-    if (same_target && ReadText(update_dir + "/" + kUpdateStaged, &staged_text)) {
+    bool resume = same_target && ReadText(update_dir + "/" + kUpdateStaged, &staged_text);
+    if (resume) {
       for (const auto& path : Lines(staged_text)) staged_keys.insert(Lower(path));
+      // A plan without a file this run must restore (another job's) is made again, with it.
+      for (const auto& path : target.restore) {
+        const auto found = placements.find(Lower(path));
+        if (found != placements.end() && !found->second.file->is_directory() && !found->second.file->is_symlink() &&
+            !staged_keys.count(found->first))
+          resume = false;
+      }
+      if (!resume) staged_keys.clear();
+    }
+    if (resume) {
       trace("update-resume");
     } else {
       // Another target than an interrupted run's: what it staged (a file where this version has a folder,
@@ -1133,6 +1144,12 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
                                    : SameContent(path, file.size, file.sha_content, cancel);
         if (cancel.load()) return fail(InstallError::kCanceled, "canceled");
         if (!same) staged_keys.insert(key);
+      }
+      for (const auto& path : target.restore) {
+        const auto key = Lower(path);
+        const auto found = placements.find(key);
+        if (found == placements.end() || found->second.file->is_directory() || found->second.file->is_symlink()) continue;
+        if (staged_keys.insert(key).second) trace("update-restore");
       }
       progress.phase = InstallPhase::kDownloading;
     }

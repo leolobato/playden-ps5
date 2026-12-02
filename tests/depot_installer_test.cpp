@@ -2110,6 +2110,65 @@ void MeasureUpdateWithoutTreeUsesTheInstalledManifests(const std::filesystem::pa
   CHECK(measured.download_bytes == last.download_total);
 }
 
+// Steam's CEG DRM rewrites a game's program in place when it first runs, and won't redo a program it completed once.
+// An update with the same manifests leaves such a file alone (the tree still matches), unless the target asks to
+// restore it: then only that file downloads again, while a file the player edited stays as it is.
+void UpdateRestoresNamedFiles(const std::filesystem::path& root) {
+  auto world = MakeWorld();
+  InstallBase(world, root);
+  const auto original = Read(root / "game.exe");
+  std::string completed = original;
+  completed.replace(2, 4, "DRM!");  // the same size, other content
+  std::ofstream(root / "game.exe", std::ios::binary | std::ios::trunc) << completed;
+  std::ofstream(root / "data/level.dat", std::ios::binary | std::ios::trunc) << "LEVEL-patched";  // a hand edit
+  DepotInstaller installer(world.Hooks());
+  installer.SetTuning({1, 256});
+  std::atomic<bool> cancel{false};
+  // A plain update has nothing to do.
+  world.chunk_calls = 0;
+  CHECK(installer.Run({}, UpdateTarget(root), cancel).error == InstallError::kNone);
+  CHECK(world.chunk_calls == 0 && Read(root / "game.exe") == completed);
+  // Restoring the program (spelled in another case, and a file the manifests don't have) fetches only it.
+  auto target = UpdateTarget(root);
+  target.restore = {"GAME.exe", "missing.exe"};
+  CHECK(installer.Run({}, target, cancel).error == InstallError::kNone);
+  CHECK(world.chunk_calls == 2);
+  CHECK(Read(root / "game.exe") == original);
+  CHECK(Read(root / "data/level.dat") == "LEVEL-patched");
+  CHECK(!std::filesystem::exists(root / "missing.exe") && !std::filesystem::exists(root / DepotInstaller::kUpdateDir));
+}
+
+// An ordinary update stopped while staging, for the same manifests a restore then asks for: its plan didn't have the
+// program, so the restore plans again and the program is restored with the update's files.
+void RestoreReplansAnInterruptedUpdate(const std::filesystem::path& root) {
+  auto world = MakeWorld();
+  InstallBase(world, root);
+  const auto original = Read(root / "game.exe");
+  std::string completed = original;
+  completed.replace(2, 4, "DRM!");
+  std::ofstream(root / "game.exe", std::ios::binary | std::ios::trunc) << completed;
+  auto& base = world.manifests[441];
+  base.gid = 21;
+  base.files.push_back(world.AddFile("new/one.txt", {"one"}));
+  base.files.push_back(world.AddFile("new/two.txt", {"two"}));
+  auto target = UpdateTarget(root);
+  target.depots[0].manifest_gid = 21;
+  std::atomic<bool> cancel{false};
+  DepotInstaller installer(world.Hooks());
+  installer.SetTuning({1, 256});
+  world.cancel = &cancel;
+  world.cancel_after = 1;
+  CHECK(installer.Run({}, target, cancel).error == InstallError::kCanceled);
+  CHECK(Read(Update(root, "staged")) == "new/one.txt\nnew/two.txt\n");
+  cancel.store(false);
+  world.cancel_after = -1;
+  target.restore = {"game.exe"};
+  CHECK(installer.Run({}, target, cancel).error == InstallError::kNone);
+  CHECK(Read(root / "game.exe") == original);
+  CHECK(Read(root / "new/one.txt") == "one" && Read(root / "new/two.txt") == "two");
+  CHECK(!std::filesystem::exists(root / DepotInstaller::kUpdateDir));
+}
+
 // A depot that leaves the selection gives its files back to the depot under it: the patch depot won
 // level.dat; without it the base depot's level.dat must be written again (it never changed itself).
 void UpdateRestoresFilesOfARemovedDepot(const std::filesystem::path& root) {
@@ -3181,6 +3240,8 @@ int main(int argc, char** argv) {
   MeasureUpdateMatchesTheUpdate(base / "update-measure");
   MeasureUpdateWithoutTreeUsesTheInstalledManifests(base / "update-measure-no-tree");
   UpdateRestoresFilesOfARemovedDepot(base / "update-removed-depot");
+  UpdateRestoresNamedFiles(base / "update-restore-named");
+  RestoreReplansAnInterruptedUpdate(base / "update-restore-replan");
   ExcludedDlcForARun();
   DlcTurnedOffAndOnAgain(base / "update-dlc-change");
   UpdateWithoutTreeHashesFiles(base / "update-no-tree");

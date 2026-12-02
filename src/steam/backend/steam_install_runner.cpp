@@ -1,5 +1,6 @@
 #include "steam/backend/steam_install_runner.h"
 
+#include "runtime/game_probe.h"
 #include "runtime/steamworks.h"
 #include "steam/backend/app_info.h"
 #include "steam/backend/cloud_mapping.h"
@@ -668,6 +669,18 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
   };
   // The facts go in place with the record: a game with a record has them, with the DLC it left out.
   target.update = update;
+  // Steam's CEG programs as the depot has them, for Steam to complete again at the next start.
+  if (update && options.restore_drm_programs) {
+    target.restore = runtime::FindSteamCegExecutables(root);
+    std::string names;
+    for (const auto& path : target.restore) names += (names.empty() ? "" : ",") + path;
+    log("drm_programs", "restore", ("count=" + std::to_string(target.restore.size()) + " paths=" + names).c_str());
+    // Asked for the programs and none was found: a plain update would say it restored them.
+    if (target.restore.empty()) {
+      result.failure = "Playden found no program with Steam's DRM in the game's folder.";
+      return result;
+    }
+  }
   target.before_apply = write_facts;
   if (update) target.may_apply = may_apply;
   if (step) step(InstallStep::kDownloading);

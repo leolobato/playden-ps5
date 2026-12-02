@@ -243,6 +243,8 @@ InstallOptions Registrable(InstallOptions options, const GameId& game) {
     options.excluded_dlc.clear();
     options.dlc_choice = false;
   }
+  // Steam's CEG DRM: Steam games only, not with a Workshop items job (which leaves the game's files alone).
+  if (options.workshop || !game.steam_app()) options.restore_drm_programs = false;
   if (auto& off = options.workshop_off) {
     off->erase(std::remove(off->begin(), off->end(), 0u), off->end());
     std::sort(off->begin(), off->end());
@@ -279,7 +281,8 @@ struct RegistryEntry {
 // (InstallOptions::dlc_choice; an older Playden skips it and updates with the record's DLC), "\tworkshop" for an update of the game's
 // Workshop items only, with "\twsoff=<id>,<id>" (possibly empty) when it carries the player's choice (InstallOptions::workshop,
 // workshop_off; an older Playden skips both and updates the game), or "\twsall" for one with every item on (InstallOptions::
-// workshop_all; an older Playden keeps the saved choice), its estimate as "\test=<bytes>", and "\tfinished=<unix seconds>" for a moved game's install time. Fields
+// workshop_all; an older Playden keeps the saved choice), "\tdrmexe" for an update that downloads the DRM programs again
+// (InstallOptions::restore_drm_programs; an older Playden runs a plain update), its estimate as "\test=<bytes>", and "\tfinished=<unix seconds>" for a moved game's install time. Fields
 // after the install bytes may come in any order, and
 // unknown ones are skipped. The key is ToKey: a Steam game's app ID, "gog-<id>" for a GOG game, "local-<uuid>" for an
 // imported game.
@@ -318,6 +321,7 @@ std::optional<RegistryEntry> ParseRegistryLine(std::string_view line) {
       else if (field == "dlcset") entry.options.dlc_choice = true;
       else if (field == "workshop") entry.options.workshop = true;
       else if (field == "wsall") entry.options.workshop_all = true;
+      else if (field == "drmexe") entry.options.restore_drm_programs = true;
       else if (field.substr(0, kWorkshopOff.size()) == kWorkshopOff) {
         auto& off = entry.options.workshop_off.emplace();
         for (auto list = field.substr(kWorkshopOff.size()); !list.empty();) {
@@ -656,6 +660,7 @@ void InstallService::Scan() {
         }
         job.options = Registrable(job.options, job.view.id);
         job.view.dlc_change = job.options.dlc_choice;
+        job.view.program_restore = job.options.restore_drm_programs;
         job.view.workshop_change = job.options.workshop;
         job.view.locked = update && update->phase != UpdatePhase::kStaging;
         if (job.view.locked || (entry.update && !entry.paused)) {
@@ -732,6 +737,7 @@ bool InstallService::SaveRegistry() {
       fields += (index ? "," : "\tnodlc=") + ToKey(job.options.excluded_dlc[index]);
     // Also with nothing left out: turning every DLC on is a choice too.
     if (job.view.kind == InstallJobKind::kUpdate && job.options.dlc_choice) fields += "\tdlcset";
+    if (job.view.kind == InstallJobKind::kUpdate && job.options.restore_drm_programs) fields += "\tdrmexe";
     if (job.view.kind == InstallJobKind::kUpdate && job.options.workshop) {
       fields += "\tworkshop";
       if (job.options.workshop_all) fields += "\twsall";
@@ -888,6 +894,7 @@ std::string InstallService::Update(GameId id, const InstallOptions& options, std
   }
   job.options = Registrable(job.options, id);
   job.view.dlc_change = job.options.dlc_choice;
+  job.view.program_restore = job.options.restore_drm_programs;
   job.view.workshop_change = job.options.workshop;
   // Workshop items go to the game's bottle, not its drive: nothing is reserved there. A plain update's estimate (its
   // changed files) is reserved but never refuses it up front: the player may start it anyway, and its download checks
@@ -1246,6 +1253,7 @@ std::size_t InstallService::Recover(const std::vector<std::pair<GameId, std::str
       job.options.branch = update->branch;
       job.options = Registrable(job.options, id);
       job.view.dlc_change = job.options.dlc_choice;
+      job.view.program_restore = job.options.restore_drm_programs;
       job.view.locked = update->phase != UpdatePhase::kStaging;
       if (job.view.locked) {
         job.view.state = InstallJobState::kQueued;
