@@ -26,9 +26,9 @@ struct StoreDetails {
   std::string controller_support;
   // Steam lists category 8, "Valve Anti-Cheat enabled": its servers can ban an account for a changed game.
   bool vac = false;
-  // The store's own notices, as Steam words them (#1418): third-party DRM ("Denuvo Anti-Tampering", drm_notice) and
+  // The store's own notices, in Steam's words (#1418): third-party DRM ("Denuvo Anti-Tampering", drm_notice) and
   // a third-party account the game needs ("EA Account (Supports Linking to Steam Account)", ext_user_account_notice).
-  // Empty when Steam lists none.
+  // Plain text: Steam's HTML is gone, and each <br> in it is a line break ('\n'). Empty when Steam lists none.
   std::string drm_notice;
   std::string account_notice;
 };

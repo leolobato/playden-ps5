@@ -225,6 +225,21 @@ void live_cases(const std::filesystem::path& base) {
     check(model.action("details:1237970"), "back to the installed game");
     row = find_row(model, "details-drm");
     check(row && row->value == "2 notices \xC2\xB7 see More", "a shipped recipe's facts are not found in the files");
+
+    // A notice of several lines (Steam's <br>, Watch Dogs 2's): one run on the page, its lines in the sheet.
+    check(model.action("details:990080"), "the game that isn't installed again");
+    model.UpdateStoreDetails(SteamId(990080), "A game.", {"Action"}, "full", false,
+                             "Denuvo Anti-tamper\n5 different PC within a day machine activation limit", "");
+    row = find_row(model, "details-drm");
+    check(row && row->title == "Steam: 3rd-party DRM" &&
+              row->value == "Denuvo Anti-tamper \xC2\xB7 5 different PC within a day machine activation limit",
+          "the page's two lines hold the whole notice, its lines joined with a middle dot");
+    open_more(model);
+    open_sheet(model);
+    check(model.view().facts.size() == 1 &&
+              model.view().facts[0].value == "Denuvo Anti-tamper\n5 different PC within a day machine activation limit",
+          "the sheet keeps Steam's lines");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
 }
 
 void live_probe_only(const std::filesystem::path& base) {

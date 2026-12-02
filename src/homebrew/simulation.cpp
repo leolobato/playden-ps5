@@ -11328,13 +11328,16 @@ void Simulation::rebuild_view() {
                              (has_compat_fix(*listed) ? ", needs a retest" : ", update Playden to try it");
             cell.enabled = false;
         }
-        // DRM and anti-cheat (#1418), one fact above Playtime: one notice as it is, several as a count that points to
-        // More, where the sheet lists them.
+        // DRM and anti-cheat (#1418), one fact above Playtime: one notice as it is (on one run of text), several as a
+        // count that points to More, where the sheet lists them.
         if (game) {
             const auto notices = drm_notices(game->id);
             if (notices.size() == 1) {
                 auto& cell = row("details-drm", RowKind::Status, notices.front().label, "");
-                cell.value = notices.front().value;
+                // The page has two lines for it: Steam's lines run on, a middle dot between them. The sheet in More
+                // keeps them apart.
+                for (const char c : notices.front().value)
+                    cell.value += c == '\n' ? std::string(" \xC2\xB7 ") : std::string(1, c);
                 cell.enabled = false;
             } else if (notices.size() > 1) {
                 auto& cell = row("details-drm", RowKind::Status, "DRM and anti-cheat", "");
@@ -18932,7 +18935,7 @@ std::string Simulation::probed_summary(GameId id) const {
 }
 
 std::vector<ViewFact> Simulation::drm_notices(GameId id) const {
-    // Information only: Steam's text as Steam returns it, and the names of what was found. No verdict on whether the
+    // Information only: Steam's words (as plain text, a line for each of its <br>), and the names of what was found. No verdict on whether the
     // game runs; its compatibility rating says that.
     std::vector<ViewFact> notices;
     if (const auto* game = find_game(state_, id)) {

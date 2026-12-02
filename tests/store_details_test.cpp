@@ -28,7 +28,7 @@ int main() {
   CHECK(vac && vac->vac);
   const auto other = ParseStoreDetails(240, R"({"240":{"success":true,"data":{"steam_appid":240,"categories":[{"id":2,"description":"Single-player"}]}}})");
   CHECK(other && !other->vac);
-  // The DRM and account notices (#1418): kept as Steam words them, absent when missing, blank or not a string.
+  // The DRM and account notices (#1418): in Steam's words, absent when missing, blank or not a string.
   CHECK(details->drm_notice.empty() && details->account_notice.empty());
   const auto titanfall = ParseStoreDetails(
       1237970, R"({"1237970":{"success":true,"data":{"steam_appid":1237970,)"
@@ -40,10 +40,65 @@ int main() {
   const auto denuvo = ParseStoreDetails(
       990080, R"({"990080":{"success":true,"data":{"steam_appid":990080,"drm_notice":"  Denuvo Anti-Tampering\n"}}})");
   CHECK(denuvo && denuvo->drm_notice == "Denuvo Anti-Tampering" && denuvo->account_notice.empty());
-  // Steam's wording, case and punctuation stay as they are; HTML-looking text is not rewritten.
+  // Steam's wording, case and punctuation stay as they are, but its HTML does not: entities decode once, and a '<'
+  // or '&' that is not markup stays text.
   const auto verbatim = ParseStoreDetails(
-      234140, R"({"234140":{"success":true,"data":{"steam_appid":234140,"drm_notice":"Denuvo Antitamper & <Arxan>"}}})");
-  CHECK(verbatim && verbatim->drm_notice == "Denuvo Antitamper & <Arxan>");
+      234140, R"({"234140":{"success":true,"data":{"steam_appid":234140,)"
+              R"("drm_notice":"Denuvo Antitamper &amp; Arxan &lt;v2&gt; &amp;lt; R&D <3 &#39;x&#x27; &bogus; 1 < 2"}}})");
+  CHECK(verbatim && verbatim->drm_notice == "Denuvo Antitamper & Arxan <v2> &lt; R&D <3 'x' &bogus; 1 < 2");
+  // Steam joins lines with <br> (Watch Dogs 2, Far Cry 5 as the store sends them): each is a line of its own.
+  const auto watch_dogs = ParseStoreDetails(
+      447040, R"({"447040":{"success":true,"data":{"steam_appid":447040,)"
+              R"("drm_notice":"Denuvo Anti-tamper<br>5 different PC within a day machine activation limit",)"
+              R"j("ext_user_account_notice":"Uplay (Supports Linking to Steam Account)"}}})j");
+  CHECK(watch_dogs && watch_dogs->drm_notice == "Denuvo Anti-tamper\n5 different PC within a day machine activation limit");
+  CHECK(watch_dogs->account_notice == "Uplay (Supports Linking to Steam Account)");
+  const auto far_cry = ParseStoreDetails(
+      552520, R"({"552520":{"success":true,"data":{"steam_appid":552520,"drm_notice":"Denuvo<br>5 machine activation limit"}}})");
+  CHECK(far_cry && far_cry->drm_notice == "Denuvo\n5 machine activation limit");
+  // Any spelling of <br>; other tags go; no empty line, no spaces at a line's ends, none at the notice's ends.
+  const auto breaks = ParseStoreDetails(
+      240, R"({"240":{"success":true,"data":{"steam_appid":240,)"
+           R"("drm_notice":"<br> <BR/>Requires <a href=\"https://example.com\">3rd-Party Account</a>:  <b>Ubisoft</b> <br />)"
+           R"(<br\t/> <Br>\n Online  activation <bR>",)"
+           R"("ext_user_account_notice":"<p>One</p><broken>Two<!-- note -->Three<span>s</SPAN> <bold>x"}}})");
+  CHECK(breaks && breaks->drm_notice == "Requires 3rd-Party Account: Ubisoft\nOnline activation");
+  CHECK(breaks->account_notice == "One Two Threes x");  // <broken> is not <br>
+  // A '>' inside a quoted attribute or a comment does not end the tag; a name that only starts like br or span is
+  // another tag; no-break spaces of every spelling are spaces; zero-padded and multibyte code points decode.
+  const auto edges = ParseStoreDetails(
+      240, R"({"240":{"success":true,"data":{"steam_appid":240,)"
+           R"("drm_notice":"<a title='x > y'>Account</a>:<!-- a > b -->ok A<br-note>B<span-box>C</span-box>D",)"
+           R"("ext_user_account_notice":"&#00000039;&#xE9;&#x2122;&#x1F3AE;é &#1114112; &#xD800;"}}})");
+  CHECK(edges && edges->drm_notice == "Account: ok A B C D");
+  CHECK(edges->account_notice == "'\xC3\xA9\xE2\x84\xA2\xF0\x9F\x8E\xAE\xC3\xA9 &#1114112; &#xD800;");
+  for (const char* blank_space : {"&#160;", "&#xA0;", " ", "&nbsp;<br>&#xa0;"}) {
+    const auto spaces = ParseStoreDetails(240, std::string(R"({"240":{"success":true,"data":{"steam_appid":240,"drm_notice":")") +
+                                                   blank_space + "\"}}}");
+    CHECK(spaces && spaces->drm_notice.empty());
+  }
+  // A quote never closed inside a tag: the tag ends at its first '>', and later tags still go.
+  const auto quote = ParseStoreDetails(
+      240, R"({"240":{"success":true,"data":{"steam_appid":240,"drm_notice":"<a title=don't>Uplay</a><br>Online <b>only</b>"}}})");
+  CHECK(quote && quote->drm_notice == "Uplay\nOnline only");
+  // A '<' never closed is text, and the rest after it stays text too, in one pass however many there are.
+  std::string unclosed = R"({"240":{"success":true,"data":{"steam_appid":240,"drm_notice":"a <b c)";
+  for (int index = 0; index < 100000; ++index) unclosed += " <b";
+  unclosed += R"( <i d"}}})";
+  const auto open_tags = ParseStoreDetails(240, unclosed);
+  CHECK(open_tags && open_tags->drm_notice.substr(0, 7) == "a <b c " && open_tags->drm_notice.size() > 300000);
+  // Inline tags join what they wrap: "<b>Action</b><i>RPG</i>" reads as the store shows it.
+  const auto genres = ParseStoreDetails(
+      240, R"({"240":{"success":true,"data":{"steam_appid":240,"genres":[{"description":"<b>Action</b><i>RPG</i>"},{"description":"A<p>B"}]}}})");
+  CHECK(genres && genres->genres == (std::vector<std::string>{"ActionRPG", "A B"}));
+  // Nothing but markup and spaces: no notice.
+  const auto markup = ParseStoreDetails(
+      240, R"({"240":{"success":true,"data":{"steam_appid":240,"drm_notice":"<br><br/>&nbsp;<b> </b>"}}})");
+  CHECK(markup && markup->drm_notice.empty());
+  // The description and genres stay on one line: a <br> there is a space.
+  const auto described = ParseStoreDetails(
+      240, R"({"240":{"success":true,"data":{"steam_appid":240,"short_description":"One<br>two","genres":[{"description":"A<br/>B"}]}}})");
+  CHECK(described && described->description == "One two" && described->genres == std::vector<std::string>{"A B"});
   const auto blank = ParseStoreDetails(
       240, R"({"240":{"success":true,"data":{"steam_appid":240,"drm_notice":"","ext_user_account_notice":" \n "}}})");
   CHECK(blank && blank->drm_notice.empty() && blank->account_notice.empty());

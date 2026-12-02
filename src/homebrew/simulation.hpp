@@ -897,8 +897,9 @@ struct Game {
     std::string logo_key;
     std::vector<std::string> genres;
     std::string controller_support;
-    // The store's DRM and anti-cheat notices, as Steam words them (#1418): third-party DRM, a third-party account,
-    // and whether it lists Valve Anti-Cheat. Known once its store details were fetched; the details page lists them.
+    // The store's DRM and anti-cheat notices, in Steam's words as plain text (#1418): third-party DRM, a third-party
+    // account, and whether it lists Valve Anti-Cheat. Known once its store details were fetched; the details page lists
+    // them.
     std::string drm_notice;
     std::string account_notice;
     bool vac = false;
