@@ -404,7 +404,8 @@ void TestNextProgram() {
   assert(ShcAliveStamp(now, stamp, 18) == 17);
   assert(ShcAliveStamp(-1, stamp, sizeof stamp) == 0);
 
-  // Fresh: written at most SHC_NEXT_MAX_GAP_SECONDS before now, never after it.
+  // Fresh: written at most SHC_NEXT_MAX_GAP_SECONDS before now, never after it. 15 s: room for a slow restart, and a
+  // short window for a Home start after a game that holds the file without chaining.
   std::int64_t gap = 0;
   const auto fresh = [&](const std::string& text, std::int64_t at) {
     return ShcAliveFresh(text.data(), text.size(), at, &gap) != 0;
@@ -414,6 +415,8 @@ void TestNextProgram() {
   assert(fresh(stamp, now + 4) && gap == 4);  // the title's restart for the next program took about 3.5 s on the console
   assert(fresh(stamp, now + SHC_NEXT_MAX_GAP_SECONDS) && gap == SHC_NEXT_MAX_GAP_SECONDS);
   assert(!fresh(stamp, now + SHC_NEXT_MAX_GAP_SECONDS + 1) && gap == SHC_NEXT_MAX_GAP_SECONDS + 1);
+  assert(fresh(stamp, now + 15) && !fresh(stamp, now + 16));
+  assert(!fresh(stamp, now + 30));  // the earlier 30 s window
   assert(!fresh(stamp, now + 3600));  // a start from the Home screen later on
   assert(!fresh(stamp, now - 1) && gap == -1);  // from the future: not this Play's
   // No stamp, or one that says nothing: stale.

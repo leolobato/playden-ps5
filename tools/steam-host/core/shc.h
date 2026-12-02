@@ -55,14 +55,16 @@ void ShcWipeSession(ShcSession* session);
  * the host of the program the launcher starts, and to no later start. It renames the file to the next program's
  * (online-session.next.txt) and, while it runs, writes the time into a stamp beside it (online-session.next.alive,
  * "alive=<Unix seconds>", every SHC_NEXT_STAMP_SECONDS). The next start takes the file only when the stamp is at most
- * SHC_NEXT_MAX_GAP_SECONDS old: the title restarts for the next program within seconds of the launcher's end, while a
- * start from the Home screen comes later and removes what is left.
+ * SHC_NEXT_MAX_GAP_SECONDS old: the title restarts for the next program within seconds of the launcher's end (about 4 s
+ * on the console), while a start from the Home screen comes later and removes what is left. The limit is short because a
+ * game that does not chain, with Start through a launcher on, holds the file until it ends: a start from the Home screen
+ * within the limit after that takes it once.
  *
  * What the host does with the session it read: SHC_SESSION_KEEP leaves the file (keep=1, Kept for the Home screen),
  * SHC_SESSION_PASS_ON hands it to the next program (chain=1, read from Playden's file), SHC_SESSION_DELETE deletes it.
  * A session taken over from a launcher's host is always deleted, so a Play leaves no token behind once the game runs. */
 enum { SHC_SESSION_DELETE = 0, SHC_SESSION_KEEP, SHC_SESSION_PASS_ON };
-enum { SHC_NEXT_STAMP_SECONDS = 1, SHC_NEXT_MAX_GAP_SECONDS = 30 };
+enum { SHC_NEXT_STAMP_SECONDS = 1, SHC_NEXT_MAX_GAP_SECONDS = 15 };
 int ShcSessionAfterRead(const ShcSession* session, int taken_over);
 /* "alive=<now>\n", at most cap - 1 bytes; its length, or 0 when cap is too small or now is negative. */
 size_t ShcAliveStamp(int64_t now, char* out, size_t cap);
