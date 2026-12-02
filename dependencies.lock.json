@@ -297,18 +297,18 @@
     "template_preparation": "hl2-fresh-v16-neutral-bceed2d"
   },
   "publisher_pack": {
-    "version": "20261202.6",
+    "version": "20261202.10",
     "source": "external, not distributed with Playden: the Rockstar helper archive of one helper-tools release, hosted at https://builds.playden.club/packs/<version>/, where Playden downloads it from (feature publisher-pack-download). Also installed with tools/console_publisher_upload.py or the builds page; src/runtime/publisher_pack.cpp holds the same pins.",
     "archives": {
-      "playden-rgschost-20261202.6.tzst": {
-        "sha256": "a2e5dfdd4d4b9863826ef173cd6060864c7ffdbf8f86ed2585c0bfee76dff791",
-        "tree_sha256": "022135860e0acda380ad089013b987a3be738b73782972ca9e8a0014c6db1dae",
-        "size": 2403745
+      "playden-rgschost-20261202.10.tzst": {
+        "sha256": "9eab0809d0ed1f779198a82879f33d554d866a2f37de78e99feb95d6123f78b6",
+        "tree_sha256": "d724cb3a1e28213925182879c74be7dc2cc54fd5f9c081876136e8204ecc11d3",
+        "size": 2403666
       },
-      "playden-ubisoft-ps5-20261202.6.tzst": {
-        "sha256": "cd4d5a680136df5fadb93abb52e11759afc76dffdfcbf764859d2d206ae8b9f6",
-        "tree_sha256": "8f8cede601810992f6a356f9668dfd58db70b8f6e4c4031845e667d0e3ad4d32",
-        "size": 788689
+      "playden-ubisoft-ps5-20261202.10.tzst": {
+        "sha256": "21f5a00590bc74f5155c9de2ba934443dce9134191dca5b9ec4d828d9486dfb3",
+        "tree_sha256": "d0260f625a709a100c068e0e82c5b1ef4f1124a6e083665ece12196dbe3953b8",
+        "size": 1486450
       }
     }
   }

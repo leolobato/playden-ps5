@@ -214,24 +214,38 @@ class Unpacker {
 
 const std::vector<PublisherRelease>& PinnedPublisherReleases() {
   static const std::vector<PublisherRelease> releases = {
-      {Publisher::kRockstar, "playden-rgschost-20261202.6.tzst",
-       "a2e5dfdd4d4b9863826ef173cd6060864c7ffdbf8f86ed2585c0bfee76dff791",
-       "022135860e0acda380ad089013b987a3be738b73782972ca9e8a0014c6db1dae",
+      {Publisher::kRockstar, "playden-rgschost-20261202.10.tzst",
+       "9eab0809d0ed1f779198a82879f33d554d866a2f37de78e99feb95d6123f78b6",
+       "d724cb3a1e28213925182879c74be7dc2cc54fd5f9c081876136e8204ecc11d3",
        {"pdstub-sc.exe", "pdstub-sc32.exe", "pdlaunch-sc.dll", "pdlaunch-sc32.dll", "pdlaunch-helper.exe", "pdscpatch.dll", "pdscpatch32.dll",
         "bink2w64.dll", "binkw32.dll", "SocialClubD3D12Renderer.dll", "SocialClubVulkanLayer.dll",
         "playden-signin-shim.js", "stage.json", "signin/index.html", "values-rdr2.txt"},
-       2403745},
-      {Publisher::kUbisoft, "playden-ubisoft-ps5-20261202.6.tzst",
-       "cd4d5a680136df5fadb93abb52e11759afc76dffdfcbf764859d2d206ae8b9f6",
-       "8f8cede601810992f6a356f9668dfd58db70b8f6e4c4031845e667d0e3ad4d32",
-       {"uplay_r1.dll", "ubiorbitapi_r2.dll", "stage.json"},
-       788689},
+       2403666},
+      {Publisher::kUbisoft, "playden-ubisoft-ps5-20261202.10.tzst",
+       "21f5a00590bc74f5155c9de2ba934443dce9134191dca5b9ec4d828d9486dfb3",
+       "d0260f625a709a100c068e0e82c5b1ef4f1124a6e083665ece12196dbe3953b8",
+       {"uplay_r1.dll", "ubiorbitapi_r2.dll", "uplay_r164.dll", "uplay_aux_r164.dll", "stage.json"},
+       1486450},
   };
   return releases;
 }
 
 const std::vector<PublisherPackPin>& EarlierPublisherPacks() {
   static const std::vector<PublisherPackPin> pins = {
+      {"20261202.6",
+       {Publisher::kRockstar, "playden-rgschost-20261202.6.tzst",
+        "a2e5dfdd4d4b9863826ef173cd6060864c7ffdbf8f86ed2585c0bfee76dff791",
+        "022135860e0acda380ad089013b987a3be738b73782972ca9e8a0014c6db1dae",
+        {"pdstub-sc.exe", "pdstub-sc32.exe", "pdlaunch-sc.dll", "pdlaunch-sc32.dll", "pdlaunch-helper.exe", "pdscpatch.dll",
+         "pdscpatch32.dll", "bink2w64.dll", "binkw32.dll", "SocialClubD3D12Renderer.dll", "SocialClubVulkanLayer.dll",
+         "playden-signin-shim.js", "stage.json", "signin/index.html", "values-rdr2.txt"},
+        2403745}},
+      {"20261202.6",
+       {Publisher::kUbisoft, "playden-ubisoft-ps5-20261202.6.tzst",
+        "cd4d5a680136df5fadb93abb52e11759afc76dffdfcbf764859d2d206ae8b9f6",
+        "8f8cede601810992f6a356f9668dfd58db70b8f6e4c4031845e667d0e3ad4d32",
+        {"uplay_r1.dll", "ubiorbitapi_r2.dll", "stage.json"},
+        788689}},
       {"20261126.1",
        {Publisher::kRockstar, "playden-rgschost-20261126.1.tzst",
         "bd0ce596e2591d60d830cd7fc3a14147d8f13f12f57c668e43143a0b7b2820ef",

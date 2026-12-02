@@ -244,7 +244,7 @@ int main(int argc, char** argv) {
                                          &found, &at));
     CHECK(found == "0.1" && Read(fs::path(at) / "pdstub-sc.exe") == "MZv1");
   }
-  // This build's earlier pins: newest first, all older than its own pack, never its own archive.
+  // This build's earlier pins: newest first for each publisher, all older than its own pack, never its own archive.
   {
     const auto& earlier = EarlierPublisherPacks();
     CHECK(!earlier.empty());
@@ -254,11 +254,16 @@ int main(int argc, char** argv) {
       CHECK(dot == 8);
       return std::make_pair(std::stoul(version.substr(0, dot)), std::stoul(version.substr(dot + 1)));
     };
-    auto previous = order(kPublisherPackVersion);
+    // Per publisher: one archive per version, newest first, each older than this build's pack.
+    std::map<Publisher, std::pair<unsigned long, unsigned long>> previous;
     for (const auto& pin : earlier) {
-      CHECK(order(pin.version) < previous);
-      previous = order(pin.version);
-      CHECK(pin.release.archive == "playden-rgschost-" + pin.version + ".tzst");
+      const auto newest = previous.count(pin.release.publisher) ? previous.at(pin.release.publisher)
+                                                                : order(kPublisherPackVersion);
+      CHECK(order(pin.version) < newest);
+      previous[pin.release.publisher] = order(pin.version);
+      CHECK(pin.release.archive == std::string(pin.release.publisher == Publisher::kUbisoft ? "playden-ubisoft-ps5-"
+                                                                                            : "playden-rgschost-") +
+                                       pin.version + ".tzst");
       CHECK(!PinnedPublisherRelease(pin.release.publisher) ||
             pin.release.archive != PinnedPublisherRelease(pin.release.publisher)->archive);
       CHECK(pin.release.sha256.size() == 64 && pin.release.tree_sha256.size() == 64 && pin.release.size > 0);
@@ -267,9 +272,9 @@ int main(int argc, char** argv) {
 
   // The pinned releases: Rockstar's archive and Ubisoft Connect's console archive.
   CHECK(PinnedPublisherReleases().size() == 2);
-  CHECK(PinnedPublisherRelease(Publisher::kRockstar)->archive == "playden-rgschost-20261202.6.tzst");
-  CHECK(PinnedPublisherRelease(Publisher::kUbisoft)->archive == "playden-ubisoft-ps5-20261202.6.tzst");
-  CHECK(std::string(kPublisherPackVersion) == "20261202.6");
+  CHECK(PinnedPublisherRelease(Publisher::kRockstar)->archive == "playden-rgschost-20261202.10.tzst");
+  CHECK(PinnedPublisherRelease(Publisher::kUbisoft)->archive == "playden-ubisoft-ps5-20261202.10.tzst");
+  CHECK(std::string(kPublisherPackVersion) == "20261202.10");
   // dependencies.lock.json (read by the upload tool) pins the same pack.
   if (argc > 1) {
     playden::steam::json::Limits limits;
