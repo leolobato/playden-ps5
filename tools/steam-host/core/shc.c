@@ -79,6 +79,7 @@ int ShcParseSession(const char* text, size_t n, ShcSession* session) {
       else if (Key(line, eq, "account_name")) Copy(session->account, sizeof session->account, value, vn);
       else if (Key(line, eq, "refresh_token")) Copy(session->token, sizeof session->token, value, vn);
       else if (Key(line, eq, "keep")) session->keep = Number(value, vn) != 0;
+      else if (Key(line, eq, "chain")) session->chain = Is(value, vn, "1");
       else if (Key(line, eq, "invites")) session->invites = Invites(value, vn);
       else if (Key(line, eq, "persona")) session->persona = Is(value, vn, "invisible") ? SHC_PERSONA_INVISIBLE : SHC_PERSONA_ONLINE;
       else if (Key(line, eq, "adapters")) session->adapters_off = Is(value, vn, "off");
@@ -94,6 +95,66 @@ int ShcParseSession(const char* text, size_t n, ShcSession* session) {
 void ShcWipeSession(ShcSession* session) {
   volatile uint8_t* p = (volatile uint8_t*)session;
   for (size_t i = 0; i < sizeof *session; ++i) p[i] = 0;
+}
+
+int ShcSessionAfterRead(const ShcSession* session, int taken_over) {
+  if (taken_over) return SHC_SESSION_DELETE;
+  if (session->keep) return SHC_SESSION_KEEP;
+  return session->chain ? SHC_SESSION_PASS_ON : SHC_SESSION_DELETE;
+}
+
+size_t ShcAliveStamp(int64_t now, char* out, size_t cap) {
+  static const char kKey[] = "alive=";
+  char digits[24];
+  int count = 0;
+  size_t n = 0;
+  uint64_t value = (uint64_t)now;
+  if (!cap) return 0;
+  out[0] = 0;
+  if (now < 0) return 0;
+  do digits[count++] = (char)('0' + value % 10), value /= 10;
+  while (value);
+  if (sizeof kKey - 1 + (size_t)count + 1 >= cap) return 0;
+  for (size_t i = 0; i < sizeof kKey - 1; ++i) out[n++] = kKey[i];
+  while (count) out[n++] = digits[--count];
+  out[n++] = '\n';
+  out[n] = 0;
+  return n;
+}
+
+int64_t ShcFileTimeToUnix(uint64_t filetime) {
+  static const uint64_t kTicksPerSecond = 10000000u;
+  uint64_t quotient = 0, remainder = 0;
+  for (int bit = 63; bit >= 0; --bit) {
+    remainder = (remainder << 1) | ((filetime >> bit) & 1u);
+    if (remainder >= kTicksPerSecond) {
+      remainder -= kTicksPerSecond;
+      quotient |= (uint64_t)1 << bit;
+    }
+  }
+  return (int64_t)quotient - 11644473600LL;
+}
+
+int ShcAliveFresh(const char* text, size_t n, int64_t now, int64_t* gap) {
+  int64_t alive = -1;
+  size_t at = 0;
+  if (gap) *gap = -1;
+  while (at < n) {
+    size_t end = at;
+    while (end < n && text[end] != '\n' && text[end] != '\r') ++end;
+    const char* line = text + at;
+    const size_t length = end - at;
+    size_t eq = 0;
+    while (eq < length && line[eq] != '=') ++eq;
+    if (eq < length && Key(line, eq, "alive")) {
+      const uint64_t number = Number(line + eq + 1, length - eq - 1);
+      if (number && number < ((uint64_t)1 << 62)) alive = (int64_t)number;
+    }
+    at = end + 1;
+  }
+  if (alive < 0) return 0;
+  if (gap) *gap = now - alive;
+  return now >= alive && now - alive <= SHC_NEXT_MAX_GAP_SECONDS;
 }
 
 int ShcParseLaunch(const char* text, size_t n, int64_t now, ShcLaunch* launch) {

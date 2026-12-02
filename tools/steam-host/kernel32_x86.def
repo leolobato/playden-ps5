@@ -13,6 +13,7 @@ EXPORTS
   GetModuleFileNameW@12
   GetModuleHandleW@4
   GetProcAddress@8
+  GetSystemTimeAsFileTime@4
   GetTickCount64@0
   InitializeCriticalSection@4
   LeaveCriticalSection@4

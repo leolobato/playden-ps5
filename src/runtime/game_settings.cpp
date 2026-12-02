@@ -1916,6 +1916,11 @@ bool DxvkHudInConfig(const EffectiveSettings& settings) {
 }
 }  // namespace
 
+bool StartsThroughLauncher(const EffectiveSettings& settings) {
+  const auto& launcher = settings.values.at("start_through_launcher");
+  return launcher.available && launcher.value == "on" && settings.values.at("launcher_controller_preset").available;
+}
+
 bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& settings, const ProfileTarget& target,
                            ProsperoProfile* profile, std::string* reason) {
   const auto fail = [&](std::string why) {
@@ -2048,8 +2053,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   };
   // Starting through a launcher: the launcher's preset written out, since a title reads one preset file, and the
   // names the title's notification shows.
-  const bool launcher_section = settings.values.at("start_through_launcher").available &&
-                                value("start_through_launcher") == "on" && settings.values.at("launcher_controller_preset").available;
+  const bool launcher_section = StartsThroughLauncher(settings);
   if (launcher_section) {
     const auto label = [](const char* id, const std::string& choice) {
       for (const auto& option : FindSetting(id)->choices)

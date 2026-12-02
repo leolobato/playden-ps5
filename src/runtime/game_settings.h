@@ -556,6 +556,11 @@ inline constexpr const char* kSetByControllerLayout = "Set by the controller lay
 // Whether a layout applies: set, and the game's title runs a runtime kit with input-map. The profile then gets map = 1
 // and the layout's lines, and the rows SetByControllerLayout names are unavailable.
 bool ControllerLayoutInEffect(const EffectiveSettings& settings);
+
+// Whether the game's profile starts it through a launcher with the exec chain on ([launcher] without chain = off): Start
+// through a launcher is on and the runtime kit takes the launcher's preset. Each program the launcher starts is then a new
+// start of the title, with a Steam host of its own.
+bool StartsThroughLauncher(const EffectiveSettings& settings);
 // The rows a layout replaces: Controller preset, Pointer stick, Pointer speed and every button.<name>. Controller,
 // Rumble and Touchpad hold stay.
 bool SetByControllerLayout(std::string_view id);

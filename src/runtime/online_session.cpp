@@ -21,6 +21,8 @@ using platform::ManagedDirectory;
 
 constexpr const char* kTemporaryName = "online-session.txt.playden-tmp";
 constexpr const char* kLaunchTemporaryName = "online-launch.txt.playden-tmp";
+// The host's own temporary name for the stamp (tools/steam-host/win/host.c WriteAlive).
+constexpr const char* kAliveTemporaryName = "online-session.next.alive.tmp";
 
 bool Clean(const std::string& value) {
   return !value.empty() && std::none_of(value.begin(), value.end(), [](char c) {
@@ -124,7 +126,7 @@ std::string RenderOnlineSession(const OnlineSession& session) {
          "\nmachine_name=" + session.machine_name + "\nmachine_id=" + machine_id +
          "\nlogin_id=" + std::to_string(session.login_id) + "\ncell_id=" + std::to_string(session.cell_id) +
          "\npersona=" + (session.invisible ? "invisible" : "online") + "\n" +
-         (session.keep ? "keep=1\n" : "") + (session.invites.empty() ? "" : "invites=" + session.invites + "\n") +
+         (session.keep ? "keep=1\n" : "") + (session.chain && !session.keep ? "chain=1\n" : "") + (session.invites.empty() ? "" : "invites=" + session.invites + "\n") +
          (session.adapters_off ? "adapters=off\n" : "") +
          (session.notice ? "notice=1\n" : "") +
          (session.client_sha256.empty() ? "" : "client_sha256=" + session.client_sha256 + "\n") +
@@ -155,7 +157,10 @@ bool TightenOnlineSession(const std::filesystem::path& prefix) {
 }
 
 bool RemoveOnlineSession(const std::filesystem::path& prefix, bool* removed) {
-  return RemoveFiles(prefix, {kOnlineSessionFile, kTemporaryName, kOnlineLaunchFile, kLaunchTemporaryName}, removed);
+  return RemoveFiles(prefix,
+                     {kOnlineSessionFile, kTemporaryName, kOnlineLaunchFile, kLaunchTemporaryName, kOnlineSessionNextFile,
+                      kOnlineSessionAliveFile, kAliveTemporaryName},
+                     removed);
 }
 
 std::string RenderOnlineLaunch(const OnlineLaunch& launch, std::int64_t written_unix_seconds) {

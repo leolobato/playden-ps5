@@ -11,6 +11,7 @@
 #include <string>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <vector>
 
 #define CHECK(cond)                                                                     \
   do {                                                                                  \
@@ -79,6 +80,14 @@ int main() {
   auto kept = Session();
   kept.keep = true;
   CHECK(RenderOnlineSession(kept) == RenderOnlineSession(Session()) + "keep=1\n");
+  // At each Play through a launcher (#1423): chain=1, so the launcher's host leaves the file to the program it starts.
+  // A kept file needs none: it stays anyway.
+  auto chained = Session();
+  chained.chain = true;
+  CHECK(RenderOnlineSession(chained) == RenderOnlineSession(Session()) + "chain=1\n");
+  auto kept_chained = kept;
+  kept_chained.chain = true;
+  CHECK(RenderOnlineSession(kept_chained) == RenderOnlineSession(kept));
   // Game invites as the bridge reads it (invites=ask|join|show|off); none written leaves the bridge's join.
   for (const char* invites : {"ask", "join", "show", "off"}) {
     auto with = kept;
@@ -193,6 +202,29 @@ int main() {
   CHECK(WriteOnlineLaunch(prefix, launch));
   CHECK(RemoveOnlineSession(prefix, &removed) && !removed && !fs::exists(launch_file));  // a launch file alone goes too
   CHECK(!WriteOnlineLaunch(root / "missing", launch) && RemoveOnlineLaunch(root / "missing"));
+
+  // What a launcher's host left for the program the launcher starts (tools/steam-host/core/shc.h ShcSessionAfterRead):
+  // the session it renamed, its stamp and the stamp's temporary file go wherever a handoff goes.
+  {
+    const auto folder = prefix / kOnlineSessionFolder;
+    const std::vector<fs::path> left = {folder / kOnlineSessionNextFile, folder / kOnlineSessionAliveFile,
+                                        folder / "online-session.next.alive.tmp"};
+    const auto leave = [&] {
+      for (const auto& path : left) {
+        std::FILE* out = std::fopen(path.c_str(), "w");
+        CHECK(out != nullptr);
+        std::fputs("x", out);
+        std::fclose(out);
+      }
+    };
+    leave();
+    CHECK(RemoveOnlineSession(prefix, &removed) && !removed);
+    for (const auto& path : left) CHECK(!fs::exists(path));
+    leave();
+    CHECK(WriteOnlineSession(prefix, chained));
+    CHECK(RemoveOnlineSignIn(prefix, &removed) && removed && !fs::exists(file));
+    for (const auto& path : left) CHECK(!fs::exists(path));
+  }
 
   // The notify file beside the host's ready file: there, empty and owner-only, while on; kept as the host fills it;
   // removed when off.

@@ -373,6 +373,69 @@ void TestStatsReceivedUser() {
   assert(ShcStatsReceivedUser(nullptr, 24) == 0);
 }
 
+// A game that starts through a launcher, with Steam sign-in = At each Play (#1423): the launcher's host passes the
+// session on to the program the launcher starts, whose host takes it and deletes it; a later start finds it stale.
+void TestNextProgram() {
+  ShcSession session;
+  const std::string at_play =
+      "app_id=3601140\nsteam_id=76561198000000001\naccount_name=player\nrefresh_token=eyJ.secret.token\n";
+  // chain=1 only for exactly "1".
+  assert(Parse(at_play, &session) && !session.chain);
+  assert(Parse(at_play + "chain=1\n", &session) && session.chain);
+  for (const char* other : {"0", "2", "on", "11", ""})
+    assert(Parse(at_play + "chain=" + other + "\n", &session) && !session.chain);
+
+  // Playden's file at Play: deleted, unless it is kept or the launcher passes it on.
+  assert(Parse(at_play, &session) && ShcSessionAfterRead(&session, 0) == SHC_SESSION_DELETE);
+  assert(Parse(at_play + "chain=1\n", &session) && ShcSessionAfterRead(&session, 0) == SHC_SESSION_PASS_ON);
+  assert(Parse(at_play + "keep=1\n", &session) && ShcSessionAfterRead(&session, 0) == SHC_SESSION_KEEP);
+  assert(Parse(at_play + "keep=1\nchain=1\n", &session) && ShcSessionAfterRead(&session, 0) == SHC_SESSION_KEEP);
+  // Taken over from the launcher's host: always deleted, so a Play leaves no token behind once the game runs.
+  assert(Parse(at_play + "chain=1\n", &session) && ShcSessionAfterRead(&session, 1) == SHC_SESSION_DELETE);
+  assert(Parse(at_play + "keep=1\n", &session) && ShcSessionAfterRead(&session, 1) == SHC_SESSION_DELETE);
+
+  // The stamp the launcher's host writes while it runs.
+  char stamp[64];
+  const std::int64_t now = 1796202316;
+  assert(ShcAliveStamp(now, stamp, sizeof stamp) == std::strlen("alive=1796202316\n"));
+  assert(std::string(stamp) == "alive=1796202316\n");
+  assert(ShcAliveStamp(0, stamp, sizeof stamp) == 8 && std::string(stamp) == "alive=0\n");
+  assert(ShcAliveStamp(now, stamp, 17) == 0 && stamp[0] == 0);  // no room for the line and its NUL
+  assert(ShcAliveStamp(now, stamp, 18) == 17);
+  assert(ShcAliveStamp(-1, stamp, sizeof stamp) == 0);
+
+  // Fresh: written at most SHC_NEXT_MAX_GAP_SECONDS before now, never after it.
+  std::int64_t gap = 0;
+  const auto fresh = [&](const std::string& text, std::int64_t at) {
+    return ShcAliveFresh(text.data(), text.size(), at, &gap) != 0;
+  };
+  ShcAliveStamp(now, stamp, sizeof stamp);
+  assert(fresh(stamp, now) && gap == 0);
+  assert(fresh(stamp, now + 4) && gap == 4);  // the title's restart for the next program took about 3.5 s on the console
+  assert(fresh(stamp, now + SHC_NEXT_MAX_GAP_SECONDS) && gap == SHC_NEXT_MAX_GAP_SECONDS);
+  assert(!fresh(stamp, now + SHC_NEXT_MAX_GAP_SECONDS + 1) && gap == SHC_NEXT_MAX_GAP_SECONDS + 1);
+  assert(!fresh(stamp, now + 3600));  // a start from the Home screen later on
+  assert(!fresh(stamp, now - 1) && gap == -1);  // from the future: not this Play's
+  // No stamp, or one that says nothing: stale.
+  assert(!fresh("", now) && gap == -1);
+  assert(!fresh("alive=\n", now) && gap == -1);
+  assert(!fresh("alive=0\n", 10) && gap == -1);
+  assert(!fresh("alive=17962023x6\n", now) && gap == -1);
+  assert(!fresh("written=1796202316\n", now) && gap == -1);
+  assert(ShcAliveFresh(stamp, std::strlen(stamp), now, nullptr) == 1);
+  // A cut stamp reads as a shorter number, far in the past: stale.
+  assert(!fresh("alive=179620\n", now));
+
+  // The console's clock: FILETIME (100 ns since 1601) to Unix seconds, rounded down.
+  const std::uint64_t epoch = 116444736000000000ULL;
+  assert(ShcFileTimeToUnix(epoch) == 0);
+  assert(ShcFileTimeToUnix(epoch + 1796202316ULL * 10000000ULL) == now);
+  assert(ShcFileTimeToUnix(epoch + 1796202316ULL * 10000000ULL + 9999999ULL) == now);
+  assert(ShcFileTimeToUnix(epoch - 1) == -1);
+  assert(ShcFileTimeToUnix(0) == -11644473600LL);
+  assert(ShcFileTimeToUnix(~0ULL) == static_cast<std::int64_t>(~0ULL / 10000000ULL) - 11644473600LL);
+}
+
 }  // namespace
 
 int main() {
@@ -385,5 +448,6 @@ int main() {
   TestLobbyWatch();
   TestAchievements();
   TestStatsReceivedUser();
+  TestNextProgram();
   return 0;
 }

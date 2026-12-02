@@ -1104,9 +1104,11 @@ class RuntimeHost {
   // verbose (optional): the game's Logging is Verbose, so the title shows the Steam host's steps.
   // adapters_off (optional): Network adapters is Off, or Environment variables set PW_NSIPROXY_DISABLE = 1.
   // steam_ceg (optional): the game uses Steam CEG DRM (steam-ceg.exe, 32-bit steamclient.dll + SteamService.dll).
+  // launcher (optional): the game starts through a launcher whose programs each start the title anew
+  // (runtime::StartsThroughLauncher), so a handoff at Play goes on to the program the launcher starts.
   OnlineHandoff OnlineHandoffFor(Composition& composition, const runtime::RuntimeInstall& record,
                                  std::string* invites = nullptr, bool* verbose = nullptr, bool* adapters_off = nullptr,
-                                 bool* steam_ceg = nullptr);
+                                 bool* steam_ceg = nullptr, bool* launcher = nullptr);
   // At Play, as the game starts: the Steam session for a game set to Online, or no leftover one for any other. True
   // when the session was handed over.
   bool OnlineSessionStep(Composition& composition, const runtime::RuntimeInstall& record);

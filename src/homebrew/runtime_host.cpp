@@ -1195,7 +1195,7 @@ void RuntimeHost::LogPlaySettings(Composition& c, const rt::RuntimeInstall& reco
 
 RuntimeHost::OnlineHandoff RuntimeHost::OnlineHandoffFor(Composition& c, const rt::RuntimeInstall& record,
                                                          std::string* invites, bool* verbose, bool* adapters_off,
-                                                         bool* steam_ceg) {
+                                                         bool* steam_ceg, bool* launcher) {
   const auto* recipe = RecipeOf(c, record);
   if (!recipe) return OnlineHandoff::kNone;
   auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
@@ -1218,6 +1218,10 @@ RuntimeHost::OnlineHandoff RuntimeHost::OnlineHandoffFor(Composition& c, const r
     *adapters_off = (adapters.available && adapters.value == "off") ||
                     (environment.available && EnvironmentSets(environment.value, "PW_NSIPROXY_DISABLE", "1"));
   }
+  // Run launcher or setup publishes its program through a launcher too (RepublishSettings run_launcher_mode), while the
+  // saved settings may not say so.
+  if (launcher)
+    *launcher = rt::StartsThroughLauncher(settings) || (TitleKit(c, record).launcher_mode && !record.setup_program.empty());
   if (steam_ceg)
     *steam_ceg = rt::SummaryHasFact(recipe->detected, "steam-ceg") ||
                  !rt::FindSteamCegExecutables(HostPath(record.install_path).string()).empty();
@@ -1228,8 +1232,8 @@ bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& re
   const auto prefix = HostPath(record.data_root) / "library/prefixes/game";
   const auto number = std::to_string(record.runtime_number);
   std::string invites;
-  bool verbose = false, adapters_off = false, steam_ceg = false;
-  const auto handoff = OnlineHandoffFor(c, record, &invites, &verbose, &adapters_off, &steam_ceg);
+  bool verbose = false, adapters_off = false, steam_ceg = false, launcher = false;
+  const auto handoff = OnlineHandoffFor(c, record, &invites, &verbose, &adapters_off, &steam_ceg, &launcher);
   if (handoff == OnlineHandoff::kNone) {
     if (!rt::RemoveOnlineSignIn(prefix)) Log("online session app=" + number + " leftover could not be removed");
     rt::SetHostNotify(prefix, false);
@@ -1258,6 +1262,8 @@ bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& re
   }
   if (!session->app_id) session->app_id = GameOf(record).steam_app().value_or(0);
   session->keep = handoff == OnlineHandoff::kKept;
+  // At each Play through a launcher: the launcher's Steam host leaves the session to the program the launcher starts.
+  session->chain = !session->keep && launcher;
   session->invites = invites;
   // The host loads Valve's client only when it is the file Playden installed: the hash from Playden's own record.
   const auto client = SteamClientRecord();
@@ -1286,7 +1292,9 @@ bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& re
   steam::ZeroizeSecret(session->refresh_token);
   Log("online session app=" + number +
       (!written ? " could not be written: the emulator answers alone"
-                : session->keep ? " kept for the Home screen" : " handed over") +
+                : session->keep ? " kept for the Home screen"
+                : session->chain ? " handed over, for the launcher and the program it starts"
+                                 : " handed over") +
       (written ? " invites=" + invites + (session->invisible ? " persona=invisible" : " persona=online") +
                      (session->adapters_off ? " adapters=off" : "") + (session->notice ? " notice=1" : "")
                : std::string()));

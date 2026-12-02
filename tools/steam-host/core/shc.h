@@ -27,13 +27,16 @@ enum { SHC_PERSONA_ONLINE = 1, SHC_PERSONA_INVISIBLE = 7 };
  * steamclient64.dll Playden installed (64 lower-case hex digits; empty when the line is missing or malformed), how
  * the account shows to friends (persona=invisible, else online), whether the game goes without the console's
  * network adapters (adapters=off; anything else lists them) and whether the player is told the account is online as
- * the game starts (notice=1; anything else, or no line, tells nothing). Other keys are skipped. */
+ * the game starts (notice=1; anything else, or no line, tells nothing), and whether the game starts through a launcher
+ * whose exec chain runs the next program with a host of its own (chain=1; see ShcSessionAfterRead). Other keys are
+ * skipped. */
 typedef struct {
   uint32_t app_id;
   uint64_t steam_id;
   char account[128];
   char token[2048];
   int keep;
+  int chain;
   int invites; /* SHC_INVITES_* */
   char client_sha256[65];
   char service_sha256[65];
@@ -46,6 +49,29 @@ typedef struct {
 int ShcParseSession(const char* text, size_t n, ShcSession* session);
 /* Overwrites the token and the rest. */
 void ShcWipeSession(ShcSession* session);
+
+/* A game that starts through a launcher runs each program of the launcher's exec chain as a new start of its title, and
+ * each start runs a host of its own. With Steam sign-in = At each Play the launcher's host must leave the session to
+ * the host of the program the launcher starts, and to no later start. It renames the file to the next program's
+ * (online-session.next.txt) and, while it runs, writes the time into a stamp beside it (online-session.next.alive,
+ * "alive=<Unix seconds>", every SHC_NEXT_STAMP_SECONDS). The next start takes the file only when the stamp is at most
+ * SHC_NEXT_MAX_GAP_SECONDS old: the title restarts for the next program within seconds of the launcher's end, while a
+ * start from the Home screen comes later and removes what is left.
+ *
+ * What the host does with the session it read: SHC_SESSION_KEEP leaves the file (keep=1, Kept for the Home screen),
+ * SHC_SESSION_PASS_ON hands it to the next program (chain=1, read from Playden's file), SHC_SESSION_DELETE deletes it.
+ * A session taken over from a launcher's host is always deleted, so a Play leaves no token behind once the game runs. */
+enum { SHC_SESSION_DELETE = 0, SHC_SESSION_KEEP, SHC_SESSION_PASS_ON };
+enum { SHC_NEXT_STAMP_SECONDS = 1, SHC_NEXT_MAX_GAP_SECONDS = 30 };
+int ShcSessionAfterRead(const ShcSession* session, int taken_over);
+/* "alive=<now>\n", at most cap - 1 bytes; its length, or 0 when cap is too small or now is negative. */
+size_t ShcAliveStamp(int64_t now, char* out, size_t cap);
+/* 1 when the stamp was written at most SHC_NEXT_MAX_GAP_SECONDS before now (Unix seconds, the same console clock) and
+ * not after it; *gap (optional) gets now minus the stamp, or -1 when there is no stamp to read. */
+int ShcAliveFresh(const char* text, size_t n, int64_t now, int64_t* gap);
+/* A FILETIME (100 ns since 1601, GetSystemTimeAsFileTime) in Unix seconds, without a 64-bit division: the 32-bit host
+ * has no C runtime for one (__aulldiv). */
+int64_t ShcFileTimeToUnix(uint64_t filetime);
 
 /* The one-launch file (runtime/online_session.h RenderOnlineLaunch): written=<Unix seconds>, then connect_lobby=<id> and
  * invite=<steamid> lines. */

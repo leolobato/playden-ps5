@@ -14,6 +14,11 @@ namespace playden::runtime {
 // without permissions. Leftovers (a Play that did not start the game) are removed the next time Playden looks.
 // With Steam sign-in = Kept for the Home screen, the file says keep=1: the host leaves it, so a start from the PS5
 // Home screen signs in too, and Playden removes it only when the game leaves that mode or the account signs out.
+// A game that starts through a launcher (game_settings StartsThroughLauncher) runs each program of the launcher's exec
+// chain as a new start of its title, each with a host of its own. With At each Play the file says chain=1: the
+// launcher's host renames it to kOnlineSessionNextFile and keeps a stamp beside it (kOnlineSessionAliveFile) while it
+// runs, the host of the program the launcher starts takes it and deletes both, and a later start finds the stamp stale
+// and deletes them (tools/steam-host/core/shc.h ShcSessionAfterRead). Playden removes them wherever it removes a handoff.
 struct OnlineSession {
   std::uint32_t app_id = 0;
   std::uint64_t steam_id = 0;
@@ -26,6 +31,7 @@ struct OnlineSession {
   std::uint32_t login_id = 0;
   std::uint32_t cell_id = 0;
   bool keep = false;  // the host leaves the file for the next start
+  bool chain = false;  // the launcher's host leaves the file to the program the launcher starts, and to no later start
   // Game invites: ask, join, show or off: what the Steam host does with a friend's invite while the game runs. Empty
   // writes no key, which the host takes as off.
   std::string invites;
@@ -57,6 +63,9 @@ struct OnlineLaunch {
 inline constexpr const char* kOnlineSessionFolder = "drive_c/playden";
 inline constexpr const char* kOnlineSessionFile = "online-session.txt";
 inline constexpr const char* kOnlineLaunchFile = "online-launch.txt";
+// What the host of a launcher leaves to the program the launcher starts (chain=1), and its "alive=<Unix seconds>" stamp.
+inline constexpr const char* kOnlineSessionNextFile = "online-session.next.txt";
+inline constexpr const char* kOnlineSessionAliveFile = "online-session.next.alive";
 inline constexpr std::size_t kOnlineLaunchMaxInvites = 16;
 
 // A login ID that is never Playden's own, so neither session replaces the other, and stable for a device.
@@ -75,8 +84,8 @@ bool OnlineSessionExists(const std::filesystem::path& prefix);
 // they could not be checked or tightened.
 bool TightenOnlineSession(const std::filesystem::path& prefix);
 
-// Removes a handoff the host did not take, and a one-launch file with it. True when neither is left; removed
-// (optional) says whether a handoff was there.
+// Removes a handoff the host did not take, and a one-launch file and what a launcher's host left for its next program
+// with it. True when none is left; removed (optional) says whether a handoff was there.
 bool RemoveOnlineSession(const std::filesystem::path& prefix, bool* removed = nullptr);
 
 // The one-launch file's text: written=<Unix seconds>, then connect_lobby=<id> and invite=<steamid> lines (0 IDs and

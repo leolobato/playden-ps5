@@ -12,7 +12,12 @@
  * that a newer build may have moved; the log says which version ran.
  *
  * Files, all in the game's bottle:
- *   C:\playden\online-session.txt  read once, then deleted unless it says keep=1 (runtime/online_session.h)
+ *   C:\playden\online-session.txt  read once, then deleted unless it says keep=1 (runtime/online_session.h); with
+ *                                   chain=1 renamed to the next program's file below instead
+ *   C:\playden\online-session.next.txt  the session a launcher's host leaves to the program the launcher starts; that
+ *                                   program's host takes it and deletes it (core/shc.h ShcSessionAfterRead)
+ *   C:\playden\online-session.next.alive  "alive=<Unix seconds>", written every second while the file above is held:
+ *                                   a later start that finds it stale removes both
  *   C:\playden\online-launch.txt   one Play's friend lobby to join and friends to invite; always deleted
  *   C:\playden\steam-host.ready    written when the game may start: "ok", or "failed <reason>"
  *   C:\playden\steam-host.log      what happened; never a token
@@ -195,9 +200,13 @@ static void Ready(const char* status) {
   }
 }
 
-/* A failure the game should not wait for: say so and leave cleanly. A crash here would end the game with it. */
+static void DropNextSession(void);
+
+/* A failure the game should not wait for: say so and leave cleanly. A crash here would end the game with it. Nothing
+ * is left for a next program. */
 static void Fail(const char* reason) {
   Line line = {{0}, 0};
+  DropNextSession();
   Put(&line, "failed ");
   Put(&line, reason);
   line.text[line.n] = 0;
@@ -207,15 +216,99 @@ static void Fail(const char* reason) {
 
 /* ---- The session file -------------------------------------------------------------------------- */
 
+/* The console's clock in Unix seconds, as Playden wrote the one-launch file with. */
+static int64_t UnixNow(void) {
+  uint64_t ticks = 0; /* FILETIME: 100 ns since 1601 */
+  GetSystemTimeAsFileTime(&ticks);
+  return ShcFileTimeToUnix(ticks);
+}
+
 #define kHandoffPath L"C:\\playden\\online-session.txt"
+#define kNextPath L"C:\\playden\\online-session.next.txt"
+#define kAlivePath L"C:\\playden\\online-session.next.alive"
+#define kAliveTemporaryPath L"C:\\playden\\online-session.next.alive.tmp"
 
 static ShcSession g_session;
+static int g_passing_on;     /* this host holds the session for the program its launcher starts */
+static uint64_t g_alive_due; /* GetTickCount64 at which the stamp is written again */
+
+static int WriteAlive(void) {
+  char text[40];
+  DWORD written = 0;
+  const size_t n = ShcAliveStamp(UnixNow(), text, sizeof text);
+  HANDLE file;
+  int ok;
+  if (!n) return 0;
+  file = CreateFileW(kAliveTemporaryPath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+  if (file == INVALID_HANDLE) return 0;
+  ok = WriteFile(file, text, (DWORD)n, &written, 0) && written == n;
+  CloseHandle(file);
+  ok = ok && MoveFileExW(kAliveTemporaryPath, kAlivePath, MOVEFILE_REPLACE_EXISTING);
+  if (!ok) DeleteFileW(kAliveTemporaryPath);
+  return ok;
+}
+
+/* Removes the next program's session and its stamp. */
+static void DropNextSession(void) {
+  g_passing_on = 0;
+  DeleteFileW(kNextPath);
+  DeleteFileW(kAlivePath);
+  DeleteFileW(kAliveTemporaryPath);
+}
+
+/* While this host holds the session for the next program: the stamp says it is still alive. Called from Pump, which
+ * every wait and the game's loop go through. */
+static void KeepAlive(void) {
+  const uint64_t now = GetTickCount64();
+  if (!g_passing_on || now < g_alive_due) return;
+  g_alive_due = now + SHC_NEXT_STAMP_SECONDS * 1000u;
+  if (!WriteAlive()) LogValue("session: the next program's stamp was NOT written, error=", GetLastError());
+}
+
+/* Opens the session a launcher's host left to this program, when its stamp is fresh; removes a stale one. */
+static HANDLE OpenNextSession(void) {
+  static char stamp[64];
+  DWORD read = 0;
+  int64_t gap = -1;
+  int fresh = 0;
+  HANDLE file = CreateFileW(kNextPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+  HANDLE alive;
+  if (file == INVALID_HANDLE) {
+    DeleteFileW(kAlivePath);
+    return INVALID_HANDLE;
+  }
+  alive = CreateFileW(kAlivePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+  if (alive != INVALID_HANDLE) {
+    if (!ReadFile(alive, stamp, sizeof stamp - 1, &read, 0)) read = 0;
+    CloseHandle(alive);
+    fresh = ShcAliveFresh(stamp, read, UnixNow(), &gap);
+  }
+  {
+    Line line = {{0}, 0};
+    Put(&line, fresh ? "session: taken from the launcher's host, its stamp is seconds old: "
+                     : "session: a launcher's left one removed, not for this start; its stamp is seconds old: ");
+    if (gap < 0) Put(&line, "none");
+    else if (gap > 1000000) Put(&line, "many");
+    else PutNumber(&line, (uint64_t)gap);
+    Emit(&line);
+  }
+  if (!fresh) {
+    CloseHandle(file);
+    DropNextSession();
+    return INVALID_HANDLE;
+  }
+  return file;
+}
 
 static int ReadSession(void) {
   static char text[8192];
   DWORD read = 0;
-  int parsed, keep;
+  int parsed, after, taken_over = 0;
   HANDLE file = CreateFileW(kHandoffPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+  if (file == INVALID_HANDLE) {
+    file = OpenNextSession();
+    taken_over = file != INVALID_HANDLE;
+  }
   if (file == INVALID_HANDLE) {
     Log("session: none handed over");
     return 0;
@@ -223,21 +316,41 @@ static int ReadSession(void) {
   if (!ReadFile(file, text, sizeof text - 1, &read, 0)) read = 0;
   CloseHandle(file);
   parsed = ShcParseSession(text, read, &g_session);
-  keep = g_session.keep;
+  after = ShcSessionAfterRead(&g_session, taken_over);
+  if (!parsed && after == SHC_SESSION_PASS_ON) after = SHC_SESSION_DELETE;
   memset(text, 0, sizeof text);
-  if (!keep && !DeleteFileW(kHandoffPath)) LogValue("session: the file was NOT deleted, error=", GetLastError());
-  Log(parsed ? (keep ? "session: read, file kept for the Home screen" : "session: read, file deleted")
-             : "session: the file is incomplete");
+  if (taken_over) {
+    /* This program's now: nothing is left for a later start. */
+    if (!DeleteFileW(kNextPath)) LogValue("session: the next program's file was NOT deleted, error=", GetLastError());
+    DropNextSession();
+  } else if (after == SHC_SESSION_PASS_ON) {
+    /* The file leaves Playden's name first: a host that ends before the stamp is written leaves a file no start takes.
+     * An earlier start's stamp is removed first, so the moved file never pairs with it. */
+    DeleteFileW(kAlivePath);
+    if (MoveFileExW(kHandoffPath, kNextPath, MOVEFILE_REPLACE_EXISTING) && WriteAlive()) {
+      g_passing_on = 1;
+      g_alive_due = GetTickCount64() + SHC_NEXT_STAMP_SECONDS * 1000u;
+    } else {
+      LogValue("session: could not hold it for the program the launcher starts, error=", GetLastError());
+      DeleteFileW(kHandoffPath);
+      DropNextSession();
+      after = SHC_SESSION_DELETE;
+    }
+  } else {
+    if (after == SHC_SESSION_DELETE && !DeleteFileW(kHandoffPath))
+      LogValue("session: the file was NOT deleted, error=", GetLastError());
+    /* Playden's file is this Play's: whatever an earlier start left for a next program is not. */
+    DropNextSession();
+  }
+  Log(!parsed                         ? "session: the file is incomplete"
+      : taken_over                    ? "session: read, file deleted"
+      : after == SHC_SESSION_KEEP     ? "session: read, file kept for the Home screen"
+      : after == SHC_SESSION_PASS_ON  ? "session: read, held for the program the launcher starts"
+                                      : "session: read, file deleted");
   if (!parsed) ShcWipeSession(&g_session);
   return parsed;
 }
 
-/* The console's clock in Unix seconds, as Playden wrote the one-launch file with. */
-static int64_t UnixNow(void) {
-  uint64_t ticks = 0; /* FILETIME: 100 ns since 1601 */
-  GetSystemTimeAsFileTime(&ticks);
-  return (int64_t)(ticks / 10000000u) - 11644473600LL;
-}
 
 /* What a Play from Playden asked for once (runtime/online_session.h OnlineLaunch): a friend's lobby to join and friends
  * to invite to the first lobby the game is in. The file goes whatever it says, so a later start from the Home screen
@@ -466,6 +579,7 @@ static void HandleCallback(const CallbackMessage* message);
 static void Pump(void) {
   CallbackMessage message;
   int call = 0;
+  KeepAlive();
   if (!g_get_callback || !g_free_callback) return;
   for (int drained = 0; drained < 256 && g_get_callback(g_pipe, &message, &call); ++drained) {
     HandleCallback(&message);

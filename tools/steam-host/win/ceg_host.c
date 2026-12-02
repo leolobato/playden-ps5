@@ -8,7 +8,10 @@
  * startup handshake from the same Wine server ([helper]).
  *
  * Files, all in the game's bottle:
- *   C:\playden\online-session.txt       read once, then deleted unless it says keep=1 (runtime/online_session.h)
+ *   C:\playden\online-session.txt       read once, then deleted unless it says keep=1 (runtime/online_session.h); with
+ *                                       chain=1 left to the program the launcher starts, as host.c does
+ *   C:\playden\online-session.next.txt  that program's session; its host takes it and deletes it
+ *   C:\playden\online-session.next.alive  "alive=<Unix seconds>" while the file above is held (core/shc.h)
  *   C:\playden\steam-host.ready         written when the game may start: "ok", or "failed <reason>"
  *   C:\playden\steam-host.log           what happened; never a token
  *   C:\playden\steam-host.ready.notify  when present (Logging = Verbose): one line per step
@@ -55,6 +58,7 @@ IMPORT DWORD WINAPI GetLastError(void);
 IMPORT DWORD WINAPI GetModuleFileNameW(HANDLE, WCHAR*, DWORD);
 IMPORT HANDLE WINAPI GetModuleHandleW(const WCHAR*);
 IMPORT void* WINAPI GetProcAddress(HANDLE, const char*);
+IMPORT void WINAPI GetSystemTimeAsFileTime(uint64_t*);
 IMPORT uint64_t WINAPI GetTickCount64(void);
 IMPORT void WINAPI InitializeCriticalSection(CRITICAL_SECTION*);
 IMPORT void WINAPI LeaveCriticalSection(CRITICAL_SECTION*);
@@ -227,9 +231,12 @@ static void Ready(const char* status) {
   }
 }
 
+static void DropNextSession(void);
+
 static void Fail(const char* reason) {
   Line l = {{0}, 0};
   ShcWipeSession(&g_session);
+  DropNextSession();
   Put(&l, "failed ");
   Put(&l, reason);
   l.text[l.n] = 0;
@@ -241,17 +248,122 @@ static void Fail(const char* reason) {
 
 /* ---- Session & SHA-256 verification ------------------------------------------------------------ */
 
+/* The session Playden hands over, and the one a launcher's host leaves to the program the launcher starts: the same
+ * steps as host.c (core/shc.h ShcSessionAfterRead). */
+#define kHandoffPath L"C:\\playden\\online-session.txt"
+#define kNextPath L"C:\\playden\\online-session.next.txt"
+#define kAlivePath L"C:\\playden\\online-session.next.alive"
+#define kAliveTemporaryPath L"C:\\playden\\online-session.next.alive.tmp"
+
+static int g_passing_on;
+static uint64_t g_alive_due;
+
+static int64_t UnixNow(void) {
+  uint64_t ticks = 0; /* FILETIME: 100 ns since 1601 */
+  GetSystemTimeAsFileTime(&ticks);
+  return ShcFileTimeToUnix(ticks);
+}
+
+static int WriteAlive(void) {
+  char text[40];
+  DWORD written = 0;
+  const size_t n = ShcAliveStamp(UnixNow(), text, sizeof text);
+  HANDLE file;
+  int ok;
+  if (!n) return 0;
+  file = CreateFileW(kAliveTemporaryPath, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+  if (file == INVALID_HANDLE) return 0;
+  ok = WriteFile(file, text, (DWORD)n, &written, 0) && written == n;
+  CloseHandle(file);
+  ok = ok && MoveFileExW(kAliveTemporaryPath, kAlivePath, MOVEFILE_REPLACE_EXISTING);
+  if (!ok) DeleteFileW(kAliveTemporaryPath);
+  return ok;
+}
+
+static void DropNextSession(void) {
+  g_passing_on = 0;
+  DeleteFileW(kNextPath);
+  DeleteFileW(kAlivePath);
+  DeleteFileW(kAliveTemporaryPath);
+}
+
+static void KeepAlive(void) {
+  const uint64_t now = GetTickCount64();
+  if (!g_passing_on || now < g_alive_due) return;
+  g_alive_due = now + SHC_NEXT_STAMP_SECONDS * 1000u;
+  if (!WriteAlive()) LogValue("session: the next program's stamp was NOT written, error=", GetLastError());
+}
+
+static HANDLE OpenNextSession(void) {
+  static char stamp[64];
+  DWORD read = 0;
+  int64_t gap = -1;
+  int fresh = 0;
+  HANDLE file = CreateFileW(kNextPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+  HANDLE alive;
+  if (file == INVALID_HANDLE) {
+    DeleteFileW(kAlivePath);
+    return INVALID_HANDLE;
+  }
+  alive = CreateFileW(kAlivePath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+  if (alive != INVALID_HANDLE) {
+    if (!ReadFile(alive, stamp, sizeof stamp - 1, &read, 0)) read = 0;
+    CloseHandle(alive);
+    fresh = ShcAliveFresh(stamp, read, UnixNow(), &gap);
+  }
+  {
+    Line l = {{0}, 0};
+    Put(&l, fresh ? "session: taken from the launcher's host, its stamp is seconds old: "
+                  : "session: a launcher's left one removed, not for this start; its stamp is seconds old: ");
+    if (gap < 0) Put(&l, "none");
+    else if (gap > 1000000) Put(&l, "many");
+    else PutNumber(&l, (uint64_t)gap);
+    Emit(&l);
+  }
+  if (!fresh) {
+    CloseHandle(file);
+    DropNextSession();
+    return INVALID_HANDLE;
+  }
+  return file;
+}
+
 static int ReadSession(void) {
   static char text[8192];
   DWORD read = 0;
-  HANDLE file = CreateFileW(L"C:\\playden\\online-session.txt", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0,
-                            OPEN_EXISTING, 0, 0);
+  int ok, after, taken_over = 0;
+  HANDLE file = CreateFileW(kHandoffPath, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
+  if (file == INVALID_HANDLE) {
+    file = OpenNextSession();
+    taken_over = file != INVALID_HANDLE;
+  }
   if (file == INVALID_HANDLE) return 0;
   if (!ReadFile(file, text, sizeof text - 1, &read, 0)) read = 0;
   CloseHandle(file);
-  const int ok = ShcParseSession(text, read, &g_session);
+  ok = ShcParseSession(text, read, &g_session);
+  after = ShcSessionAfterRead(&g_session, taken_over);
+  if (!ok && after == SHC_SESSION_PASS_ON) after = SHC_SESSION_DELETE;
   memset(text, 0, sizeof text);
-  if (!g_session.keep) DeleteFileW(L"C:\\playden\\online-session.txt");
+  if (taken_over) {
+    if (!DeleteFileW(kNextPath)) LogValue("session: the next program's file was NOT deleted, error=", GetLastError());
+    else Log("session: taken from the launcher's host, file deleted");
+    DropNextSession();
+  } else if (after == SHC_SESSION_PASS_ON) {
+    /* As host.c: the file leaves Playden's name before the stamp is written. */
+    DeleteFileW(kAlivePath);
+    if (MoveFileExW(kHandoffPath, kNextPath, MOVEFILE_REPLACE_EXISTING) && WriteAlive()) {
+      g_passing_on = 1;
+      g_alive_due = GetTickCount64() + SHC_NEXT_STAMP_SECONDS * 1000u;
+      Log("session: read, held for the program the launcher starts");
+    } else {
+      LogValue("session: could not hold it for the program the launcher starts, error=", GetLastError());
+      DeleteFileW(kHandoffPath);
+      DropNextSession();
+    }
+  } else {
+    if (after == SHC_SESSION_DELETE) DeleteFileW(kHandoffPath);
+    DropNextSession();
+  }
   return ok;
 }
 
@@ -748,6 +860,7 @@ static void* Slot(void* obj, int index) { return (*(void***)obj)[index]; }
 static void Pump(void) {
   CallbackMessage m;
   int call = 0;
+  KeepAlive();
   if (!g_get_cb || !g_free_cb) return;
   for (int i = 0; i < 256 && g_get_cb(g_pipe, &m, &call); ++i) {
     if (m.id == kCbDrmDownloadFinished) {

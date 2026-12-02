@@ -2013,6 +2013,7 @@ void FinishSetupHandsOverForHome() {
   };
   auto kit = SyntheticKit(fixture.root / "kit");
   kit.capabilities.push_back(kKitHelperProcess);
+  kit.capabilities.push_back(kKitLauncherMode);  // Start through a launcher, for the handoff's chain=1
   std::sort(kit.capabilities.begin(), kit.capabilities.end());
   config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
   unsigned uuids = 0;
@@ -2086,6 +2087,29 @@ void FinishSetupHandsOverForHome() {
   CHECK(host.HandOverForHome(220, std::chrono::seconds(30)));
   CHECK(Read(handoff).find("notice=") == std::string::npos);
   host.SetSteamOnlineNotice(true);
+  // At each Play through a launcher (#1423): each program the launcher starts is a new start of the title with a Steam
+  // host of its own, so the file says chain=1 and the launcher's host leaves it to the program it starts. Not without
+  // the launcher, and not for a kept session (it stays anyway).
+  CHECK(Read(handoff).find("chain=") == std::string::npos);
+  CHECK(fs::remove(handoff));
+  {
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    saved.overrides["start_through_launcher"] = "on";
+  }
+  CHECK(host.HandOverForHome(220, std::chrono::seconds(30)));
+  CHECK(Read(handoff).find("\nchain=1\n") != std::string::npos && Read(handoff).find("keep=") == std::string::npos);
+  CHECK(logged("online session app=220 handed over, for the launcher and the program it starts"));
+  CHECK(fs::remove(handoff));
+  {
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    saved.overrides["steam_sign_in"] = "kept";
+  }
+  CHECK(host.HandOverForHome(220, std::chrono::seconds(30)));
+  CHECK(Read(handoff).find("\nkeep=1\n") != std::string::npos && Read(handoff).find("chain=") == std::string::npos);
+  {
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    saved.overrides = online;
+  }
 
   // Settings saved after the title was published don't reach it before Playden starts again: no session for a title
   // that may still be Offline.
