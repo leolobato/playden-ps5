@@ -8345,6 +8345,23 @@ void RuntimeHost::ReportHomeStarts(Composition& c, std::uint32_t app_id) {
 
 std::string RuntimeHost::RestorePublisher(Composition& c, const rt::RuntimeInstall& record, bool removing) {
   const auto* game = PublisherOf(c, record);
+  if (!game && removing && !record.install_path.empty() && GameOf(record).store == Store::kSteam) {
+    // Not the publisher's now (its pack is gone, so a pack that serves only the games it lists decides nothing): what
+    // Playden placed while it was still leaves with the title, from the record in the game's folder.
+    std::vector<std::string> targets;
+    if (const auto* recipe = RecipeOf(c, record))
+      for (const auto& entry : recipe->launch_entries) targets.push_back(entry.executable);
+    if (!record.launch_path.empty()) targets.push_back(record.launch_path);
+    const auto root = HostPath(record.install_path);
+    const auto detected = rt::DetectPublisher(root.string(), targets);
+    if (!detected.found) return {};
+    const auto folder = detected.title_directory.empty() ? root : root / detected.title_directory;
+    const auto recorded = rt::RestorePublisherRecord(folder.string());
+    if (!recorded.changed.empty() || !recorded.ok)
+      Log("publisher restore app=" + std::to_string(record.runtime_number) + " from record (not the publisher's now) changed=" +
+          Joined(recorded.changed) + (recorded.ok ? std::string() : " failed=" + recorded.message));
+    return recorded.ok ? std::string() : recorded.message;
+  }
   if (!game) return {};
   if (auto failed = LoadPublisher(c, game->publisher); !failed.empty()) {
     if (!removing) return failed;

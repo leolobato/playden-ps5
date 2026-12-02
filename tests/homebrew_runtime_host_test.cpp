@@ -12706,7 +12706,8 @@ std::string NsisInstaller(const std::vector<std::string>& blocks) {
 // publisher's installer once and takes the allowed DLL from it, stages it with the pack's files, writes the pack's
 // machine registry value with the title folder, and the pack's program starts with its arguments. Play needs no
 // sign-in, and doesn't download again.
-void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false, bool restart_without_dll = false) {
+void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false, bool restart_without_dll = false,
+                                              bool remove_without_pack = false) {
   PublisherFixture f;
   const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
   std::string pe(0x80 + 26, '\0');
@@ -12793,6 +12794,31 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false, bool re
   CHECK(system.find("[Software\\\\Ubisoft\\\\Launcher]") != std::string::npos);
   CHECK(system.find("[Software\\\\Wow6432Node\\\\Ubisoft\\\\Launcher]") != std::string::npos);
   CHECK(system.find(value) != std::string::npos);
+  if (remove_without_pack) {
+    // The pack is gone after a restart (removed by FTP, or this Playden no longer finds it): removing the game's PS5
+    // title still takes Playden's files out of the game's folder, from the record of what it placed.
+    host->Shutdown();
+    f.config.publisher_release = [](Publisher) { return PublisherReleaseResult{false, {}, "no pack"}; };
+    f.config.removal_confirm_polls = 3;
+    f.config.removal_poll_interval = std::chrono::milliseconds(1);
+    f.config.unregister_title = [fixture = &f.fixture](const std::string&, const std::string&) {
+      fixture->registered = false; fixture->submitted = false;
+      return TitleRemoverResult{true, 0, "answered"};
+    };
+    host = std::make_unique<RuntimeHost>(f.config);
+    CHECK(host->Start());
+    CHECK(WaitFor(*host, Started).kit_available);
+    const auto removals = host->Snapshot().removals_handled;
+    host->Remove(4300, false);
+    const auto removed = WaitFor(*host, [removals](const RuntimeSnapshot& s) { return s.removals_handled > removals; }, 30);
+    if (removed.removal_failures.count(4300))
+      std::fprintf(stderr, "Remove failed: %s\n", removed.removal_failures.at(4300).c_str());
+    CHECK(!removed.removal_failures.count(4300) && removed.installs.empty());
+    CHECK(!fs::exists(game / ".pub/uplay_r1.dll") && !fs::exists(game / ".pub/uplay_r1_real.dll"));
+    CHECK(fs::exists(game / "bin/game64.exe"));
+    host->Shutdown();
+    return;
+  }
   if (restart_without_dll) {
     // Newer settings republished at start-up while the DLL is gone: nothing is downloaded then (only for work the
     // player starts), and that isn't held against the next Play, which downloads it.
@@ -13546,6 +13572,7 @@ int main(int argc, char** argv) {
   UbisoftGamePreparesAndPlaysWithoutSignIn();
   UbisoftGamePreparesAndPlaysWithoutSignIn(true);
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, true);
+  UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, true);
   UbisoftGamesThePackDoesNotServeAreUntouched();
   PublisherProgramReachesAPreparedGame();
   PublisherGameWithoutPackSaysWhy();
