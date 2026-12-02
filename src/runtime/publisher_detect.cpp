@@ -156,4 +156,13 @@ PublisherDetection DetectPublisher(const std::string& install_root, const std::v
   return detection;
 }
 
+bool StoreNoticesNamePublisher(Publisher publisher, std::string_view account_notice, std::string_view drm_notice) {
+  if (publisher != Publisher::kUbisoft) return false;
+  const auto names = [](std::string_view notice) {
+    const auto text = Lower(std::string(notice));
+    return text.find("ubisoft") != std::string::npos || text.find("uplay") != std::string::npos;
+  };
+  return names(account_notice) || names(drm_notice);
+}
+
 }  // namespace playden::runtime

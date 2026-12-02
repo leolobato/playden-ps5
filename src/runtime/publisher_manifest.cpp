@@ -754,10 +754,12 @@ PublisherChoice PublisherChoiceFromSetting(std::string_view value) {
 }
 
 std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
-                                                    PublisherChoice choice, std::optional<StageArch> program_arch) {
+                                                    PublisherChoice choice, std::optional<StageArch> program_arch,
+                                                    bool store_names) {
   if (choice == PublisherChoice::kOff) return std::nullopt;
   if (const auto listed = manifest.titles.find(app_id); listed != manifest.titles.end()) return listed->second;
-  if (choice != PublisherChoice::kOn || !manifest.default_title || !program_arch) return std::nullopt;
+  const bool on = choice == PublisherChoice::kOn || (choice == PublisherChoice::kAuto && store_names);
+  if (!on || !manifest.default_title || !program_arch) return std::nullopt;
   auto title = *manifest.default_title;
   title.arch = *program_arch;
   return title;

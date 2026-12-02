@@ -3,6 +3,7 @@
 #include "runtime/publisher_pack.h"
 
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace playden::runtime {
@@ -26,5 +27,10 @@ struct PublisherDetection {
 // folder of a relative launch target, not in other folders; title_directory is then the root.
 // Names are compared without case; links are never followed.
 PublisherDetection DetectPublisher(const std::string& install_root, const std::vector<std::string>& launch_targets);
+
+// Whether a Steam game's store page names the publisher's launcher in its notices (store appdetails
+// ext_user_account_notice and drm_notice: "Uplay (Supports Linking to Steam Account)", "Ubisoft Connect launcher ...").
+// Ubisoft Connect: "ubisoft" or "uplay", without case. Other publishers: never.
+bool StoreNoticesNamePublisher(Publisher publisher, std::string_view account_notice, std::string_view drm_notice);
 
 }  // namespace playden::runtime

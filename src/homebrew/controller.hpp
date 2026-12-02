@@ -373,6 +373,9 @@ class Controller {
   std::set<GameId> launches_any_branch_;
   // Steam's folder name for each game (installdir), from app details: a preparation records it for the title.
   std::map<GameId, std::string> steam_install_dirs_;
+  // What each Steam game's store page says about Ubisoft Connect ("ubisoft" or "none"), once read this run
+  // (RuntimePrepareRequest::store_publisher).
+  std::map<GameId, std::string> store_publishers_;
   std::map<GameId, std::string> launch_options_reason_;
   // The programs an installed game's own files name (GOG's play tasks), from its install record: Prepare uses them
   // signed out and offline. Refilled from every install snapshot; no sign-in or sign-out touches them.

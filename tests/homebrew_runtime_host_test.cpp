@@ -12888,6 +12888,87 @@ void UbisoftGamePreparesAndPlaysWithoutSignIn(bool network_down = false, bool re
 
 }
 
+// Game settings › Ubisoft Connect = Automatic serves a game the pack doesn't list when its Steam page names Ubisoft
+// Connect: also when Playden reads the page after the game was prepared, and after a restart that hasn't read it again.
+// Off still wins.
+void UbisoftConnectAutomaticFollowsSteamPage() {
+  const std::string stage = R"({ "version": 1, "titles": { "9999": { "arch": "x86", "args": "" } },
+      "default_title": { "args": "-uplay_steam_mode", "program_args": "-upc_session_id playden" },
+      "files": [ { "source": "helper.dll", "target": ".pub/uplay_r1.dll", "arch": "x86" },
+                 { "source": "helper64.dll", "target": ".pub/uplay_r164.dll", "arch": "x64" } ],
+      "ini": { "target": ".pub/pdubi.ini", "lines": [ "appid=${app}", "args=${title.args}" ] },
+      "registry": [ { "key": "Software\\Ubisoft\\Launcher", "name": "InstallDir", "value": "${title_folder}\\.pub\\" } ]
+    })";
+  for (const bool off : {false, true}) {
+    PublisherFixture f;
+    const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    Write(game / "Start.exe", pe, 0644);
+    Write(game / "uplay_r1_loader64.dll", "loader", 0644);
+    CHECK(chmod(game.c_str(), 0755) == 0);
+    Write(f.pack / "stage.json", stage, 0644);
+    Write(f.pack / "helper64.dll", "helper-64", 0644);
+    f.config.publisher_release = [pack = f.pack](Publisher publisher) {
+      if (publisher != Publisher::kUbisoft) return PublisherReleaseResult{false, {}, "no pack"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    if (off) {
+      GameSettingsRecord saved;
+      saved.revision = 1;
+      saved.overrides["ubisoft_connect"] = "off";
+      f.config.settings_record = [saved](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+    }
+    const auto profile = f.fixture.root / "data/playden/games/steam-4300/library/profiles/playden-steam-4300.profile";
+    auto host = std::make_unique<RuntimeHost>(f.config);
+    CHECK(host->Start());
+    CHECK(WaitFor(*host, Started).kit_available);
+    RuntimePrepareRequest request{4300, "/data/homebrew/FAKE77031/games/4300", "internal", "Example Title"};
+    request.launches = {{"", "Play", "Start.exe", "", ""}};
+    if (off) request.store_publisher = "ubisoft";
+    host->Prepare(request);
+    const auto done = WaitFor(*host, [](const RuntimeSnapshot& s) {
+      return !s.preparing_app && (s.refusals.count(4300) ||
+                                  (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    if (done.refusals.count(4300)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4300).c_str());
+    CHECK(done.installs.size() == 1);
+    if (off) {
+      CHECK(!done.installs[0].publisher && !fs::exists(game / ".pub"));
+      CHECK(f.Logged("publisher app=4300 publisher=ubisoft left as it is: ubisoft_connect=off"));
+      host->Shutdown();
+      continue;
+    }
+    // Steam's page not read yet: an ordinary game.
+    CHECK(!done.installs[0].publisher && !fs::exists(game / ".pub"));
+    CHECK(f.Logged("publisher app=4300 publisher=ubisoft left as it is: the pack doesn't list it steam_names=unknown"));
+    CHECK(Read(profile).find("-upc_session_id") == std::string::npos);
+    // The page names Ubisoft Connect: the record keeps it, and the next Play serves the game with the pack's arguments.
+    host->SetStorePublishers({{4300, "ubisoft"}});
+    for (int i = 0; i < 200 && !f.Logged("store publisher app=4300 unknown->ubisoft"); ++i)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    CHECK(f.Logged("store publisher app=4300 unknown->ubisoft"));
+    for (int round = 0; round < 2; ++round) {
+      host->Play(4300);
+      const auto played =
+          WaitFor(*host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
+      if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+      CHECK(played.handoff_ready);
+      CHECK(Read(game / ".pub/uplay_r164.dll") == "helper-64" && !fs::exists(game / ".pub/uplay_r1.dll"));
+      CHECK(Read(game / ".pub/pdubi.ini") == "appid=4300\r\nargs=-uplay_steam_mode\r\n");
+      CHECK(Read(profile).find("arguments = -upc_session_id playden\n") != std::string::npos);
+      CHECK(f.Logged("publisher play app=4300 publisher=ubisoft ubisoft_connect=auto steam_names=ubisoft unlisted"));
+      // A restart that hasn't read the page again keeps serving it, from the record.
+      host->Shutdown();
+      if (round == 1) break;
+      host = std::make_unique<RuntimeHost>(f.config);
+      CHECK(host->Start());
+      CHECK(WaitFor(*host, Started).kit_available);
+    }
+  }
+}
+
 // A Ubisoft Connect game its pack doesn't list, or any while the pack is missing, is an ordinary game: prepared and
 // played as before, with nothing staged, downloaded or refused.
 void UbisoftGamesThePackDoesNotServeAreUntouched() {
@@ -13776,6 +13857,7 @@ int main(int argc, char** argv) {
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, true);
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, true);
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, false, true);
+  UbisoftConnectAutomaticFollowsSteamPage();
   UbisoftGamesThePackDoesNotServeAreUntouched();
   UbisoftConnectChoiceServesAnyGame();
   PublisherProgramReachesAPreparedGame();

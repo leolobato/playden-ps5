@@ -192,9 +192,11 @@ enum class PublisherChoice { kAuto, kOn, kOff };
 PublisherChoice PublisherChoiceFromSetting(std::string_view value);  // "on", "off", anything else automatic
 
 // The title a game is served with: the pack's own entry for app_id (automatic or on), or, when the player turned it on
-// and the pack has a default title, that one with program_arch (from the game's program; none: not served). Nothing
-// when the choice is off.
+// (or left it automatic and the game's Steam page names the publisher's launcher: store_names) and the pack has a
+// default title, that one with program_arch (from the game's program; none: not served). Nothing when the choice is
+// off.
 std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
-                                                    PublisherChoice choice, std::optional<StageArch> program_arch);
+                                                    PublisherChoice choice, std::optional<StageArch> program_arch,
+                                                    bool store_names = false);
 
 }  // namespace playden::runtime

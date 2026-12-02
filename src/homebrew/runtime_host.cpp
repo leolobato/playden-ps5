@@ -132,6 +132,13 @@ GameId GameOf(const GameId& game, std::uint32_t runtime_number) {
 GameId GameOf(const rt::RuntimeInstall& record) { return GameOf(record.game, record.runtime_number); }
 // The game a request names.
 GameId GameOf(const RuntimePrepareRequest& request) { return GameOf(request.game, request.runtime_number); }
+
+// RuntimeInstall::store_publisher from what the controller says: only for a Steam game, and only a value the record
+// takes; anything else is unknown ("").
+std::string StorePublisherOf(const std::string& value, const GameId& game) {
+  if (game.store != Store::kSteam) return {};
+  return value == "none" || value == "ubisoft" ? value : std::string();
+}
 // Where a title that reads [steam] shows a Steam game in steamapps\common: Steam's folder name for it, or its app ID
 // for a game prepared before Playden recorded the name (a game that looks for steamapps\common in its path finds it
 // either way). Empty for another store's game, or a title whose runtime does not read [steam]. The profile names it
@@ -503,7 +510,10 @@ struct RuntimeHost::InstallPublisher {
   // pack's entry, or its default title when the player turned the publisher on for a game it doesn't list. Unset for
   // the others, whose pack's entry is looked up by app id.
   std::optional<rt::PublisherTitleSpec> title;
-  bool unlisted = false;  // served through the default title (Game settings › Ubisoft Connect = On)
+  // Served through the default title: the player turned Game settings › Ubisoft Connect on, or left it automatic and
+  // the game's Steam page names Ubisoft Connect. why says which, for the logs ("ubisoft_connect=on", ...).
+  bool unlisted = false;
+  std::string why;
 };
 
 // What PublisherOf decided for an install, and what it decided from: the game is looked at again when its folder, its
@@ -518,6 +528,7 @@ struct RuntimeHost::CachedPublisher {
   // With choice set: the publisher whose pack listing decided, and that pack's version. A new pack decides again.
   std::optional<rt::Publisher> listed_by;
   std::string pack;
+  std::string store;  // the install record's store_publisher it decided from
 };
 
 // A publisher account request for the worker. The credential is wiped when the request goes.
@@ -3016,6 +3027,31 @@ void RuntimeHost::SetTitleNames(std::map<std::uint32_t, std::string> names) {
   wake_.notify_all();
 }
 
+void RuntimeHost::SetStorePublishers(std::map<std::uint32_t, std::string> values) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || values == store_publishers_) return;
+    store_publishers_ = std::move(values);
+    store_publishers_changed_ = true;
+  }
+  wake_.notify_all();
+}
+
+void RuntimeHost::RecordStorePublishers(Composition& c, const std::map<std::uint32_t, std::string>& values) {
+  if (!c.repository.Loaded()) return;
+  for (auto record : c.repository.Snapshot()) {
+    const auto found = values.find(record.runtime_number);
+    if (found == values.end()) continue;
+    const auto value = StorePublisherOf(found->second, record.game);
+    if (value.empty() || value == record.store_publisher) continue;
+    Log("store publisher app=" + std::to_string(record.runtime_number) + " " +
+        (record.store_publisher.empty() ? std::string("unknown") : record.store_publisher) + "->" + value);
+    record.store_publisher = value;
+    if (const auto written = c.repository.Update(record); !written.ok())
+      Log("store publisher app=" + std::to_string(record.runtime_number) + " not recorded: " + written.message());
+  }
+}
+
 void RuntimeHost::RecheckInstalls() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -3972,8 +4008,16 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
   // takes it at its next Play or Apply settings, and an unchanged profile isn't published again. Only a refresh:
   // whatever would refuse it before the publication starts leaves the game playing as published (refresh_steps_ran
   // says whether the steps ran on the way).
+  // And a game with Ubisoft Connect's loader, whose serving can change without its revision (its Steam page read, a
+  // new pack): the publisher's arguments in its profile follow.
+  const bool publisher_candidate = [&] {
+    if (!usual || refresh_player_preset) return false;
+    PublisherOf(c, record);
+    const auto cached = c.install_publishers.find(record.install_id);
+    return cached != c.install_publishers.end() && cached->second.listed_by.has_value();
+  }();
   const bool refresh_recipe = usual && !refresh_player_preset && c.kit && applied && saved.revision == record.settings_revision &&
-                              !applied_is_community && !rt::IsGeneratedRecipeId(applied->id);
+                              !applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate);
   bool refresh_armed = false;
   bool refresh_steps_ran = false;
   // A refusal while switching is the switch not finishing: the game plays on with its applied recipe.
@@ -4109,7 +4153,7 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     }
     if (refresh_recipe)
       Log("settings refresh app=" + std::to_string(record.runtime_number) + " publishes again: the profile from recipe " +
-          record.recipe_id + " differs from the published one");
+          record.recipe_id + " differs from the published one" + (publisher_candidate ? " (Ubisoft Connect)" : ""));
   }
   // Recorded before the program's profile is published, so a publication cut off part way still gets the saved
   // settings back.
@@ -5791,6 +5835,14 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     named.steam_install_dir = steam_install_dir;
     if (c.records.Update(named).ok) existing = named;
   }
+  // Whether the game's Steam page names Ubisoft Connect (Game settings › Ubisoft Connect = Automatic): recorded whenever
+  // a preparation knows; unknown keeps what was recorded.
+  const std::string store_publisher = StorePublisherOf(request.store_publisher, GameOf(request));
+  if (existing && !store_publisher.empty() && existing->store_publisher != store_publisher) {
+    auto named = *existing;
+    named.store_publisher = store_publisher;
+    if (c.records.Update(named).ok) existing = named;
+  }
   // The game's files may have changed (an update): its publisher is looked for again.
   c.install_publishers.erase(existing ? existing->install_id : ToInstallId(GameOf(request)));
   rt::InstallServiceResult started = rt::InstallServiceResult::Success();
@@ -6141,6 +6193,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     reserve.install_path = request.install_path;
     reserve.volume_id = request.volume_id;
     reserve.steam_install_dir = steam_install_dir;
+    reserve.store_publisher = store_publisher;
     // Titles removed during this run go last: a kit with fixed titles still gets one back.
     std::vector<std::string> retired;
     for (auto& title : rt::KitTitleCandidates(c.kit->view)) {
@@ -7744,7 +7797,7 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
       found != c.install_publishers.end() && found->second.install_path == record.install_path &&
       found->second.program == record.launch_path &&
       (found->second.choice.empty() ||
-       (found->second.choice == PublisherChoiceOf(c, record) &&
+       (found->second.choice == PublisherChoiceOf(c, record) && found->second.store == record.store_publisher &&
         found->second.pack == PublisherPackVersion(c, found->second.listed_by))))
     return found->second.game ? &*found->second.game : nullptr;
   std::optional<InstallPublisher> result;
@@ -7792,24 +7845,29 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
         std::optional<rt::StageArch> arch;
         if (architecture == "pe32") arch = rt::StageArch::kX86;
         if (architecture == "pe64") arch = rt::StageArch::kX64;
-        auto title = rt::PublisherTitleFor(manifest, app, rt::PublisherChoiceFromSetting(choice), arch);
+        // Automatic serves a game the pack doesn't list too when its Steam page names the publisher's launcher.
+        const bool store_names = choice == "auto" && record.store_publisher == slug;
+        auto title = rt::PublisherTitleFor(manifest, app, rt::PublisherChoiceFromSetting(choice), arch, store_names);
+        const std::string why = "ubisoft_connect=" + choice + (store_names ? " steam_names=" + slug : std::string());
         if (title) {
           const bool unlisted = !manifest.titles.count(app);
-          result = InstallPublisher{detected.publisher, folder, record.install_path, std::move(title), unlisted};
-          // An unlisted game the player turned on: the line a shared log needs to add it to the pack's list.
+          result = InstallPublisher{detected.publisher, folder, record.install_path, std::move(title), unlisted, why};
+          // An unlisted game served by the player's choice or Steam's page: the line a shared log needs to add it to
+          // the pack's list.
           Log("publisher app=" + app + " publisher=" + slug + " folder=" +
               (detected.title_directory.empty() ? "." : detected.title_directory) +
-              (unlisted ? " ubisoft_connect=on unlisted program=" + program + " arch=" + architecture : std::string()) +
+              (unlisted ? " " + why + " unlisted program=" + program + " arch=" + architecture : std::string()) +
               " evidence=" + detected.evidence);
-        } else if (choice == "on") {
-          Log("publisher app=" + app + " publisher=" + slug + " left as it is: ubisoft_connect=on but " +
+        } else if (choice == "on" || store_names) {
+          Log("publisher app=" + app + " publisher=" + slug + " left as it is: " + why + " but " +
               (manifest.default_title ? "the program " + (program.empty() ? std::string("-") : program) +
                                             " is not a Windows program"
                                       : std::string("the pack has no default title")) +
               " evidence=" + detected.evidence);
         } else {
-          Log("publisher app=" + app + " publisher=" + slug + " left as it is: the pack doesn't list it evidence=" +
-              detected.evidence);
+          Log("publisher app=" + app + " publisher=" + slug + " left as it is: the pack doesn't list it steam_names=" +
+              (record.store_publisher.empty() ? std::string("unknown") : record.store_publisher) +
+              " evidence=" + detected.evidence);
         }
       }
     } else if (detected.found) {
@@ -7828,7 +7886,7 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
   }
   auto& slot = c.install_publishers[record.install_id];
   slot = CachedPublisher{std::move(result), record.install_path, record.launch_path, choice, unserved_folder, listed_by,
-                         PublisherPackVersion(c, listed_by)};
+                         PublisherPackVersion(c, listed_by), record.store_publisher};
   return slot.game ? &*slot.game : nullptr;
 }
 
@@ -8154,7 +8212,7 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
   }
   const auto staged =
       rt::ApplyPublisherStage(loaded.manifest, loaded.directory, game->title_folder, app, served, runtime_path, vendor_dir);
-  Log("publisher stage app=" + app + " publisher=" + slug + (game->unlisted ? " ubisoft_connect=on unlisted" : "") +
+  Log("publisher stage app=" + app + " publisher=" + slug + (game->unlisted ? " " + game->why + " unlisted" : "") +
       " changed=" + Joined(staged.changed) +
       (staged.ok ? std::string() : " failed=" + staged.message));
   if (!staged.ok)
@@ -8279,8 +8337,8 @@ std::string RuntimeHost::PlacePublisherCredential(Composition& c, const rt::Runt
     *code = kPlayRefusalPublisherUnsupported;
     return "This game isn't supported yet.";
   }
-  if (game->unlisted) Log("publisher play app=" + app + " publisher=" + rt::PublisherSlug(game->publisher) +
-                          " ubisoft_connect=on unlisted: report it if it works, so the pack can list it");
+  if (game->unlisted) Log("publisher play app=" + app + " publisher=" + rt::PublisherSlug(game->publisher) + " " +
+                          game->why + " unlisted: report it if it works, so the pack can list it");
   const auto title_untested = served->untested;
   const auto name = PublisherDisplayName(game->publisher);
   const auto root = PublisherAccountRoot().string();
@@ -9135,6 +9193,7 @@ bool RuntimeHost::RunServices() {
     std::vector<std::uint32_t> checks;
     std::vector<std::unique_ptr<PublisherRequest>> publisher_requests;
     bool names_changed = false;
+    std::optional<std::map<std::uint32_t, std::string>> store_values;
     bool gone_changed = false;
     bool account_changed = false;
     bool prepare_pending = false;
@@ -9152,7 +9211,7 @@ bool RuntimeHost::RunServices() {
         return stopping_ || (!prepare_requests_.empty() && !snapshot_.handoff_ready && !PreparesHeldLocked()) ||
                !play_requests_.empty() ||
                cleanup_requested_ || measure_requested_ || play_scan_requested_ || !activity_requests_.empty() ||
-               title_names_changed_ ||
+               title_names_changed_ || store_publishers_changed_ ||
                gone_installs_changed_ ||
                installs_recheck_requested_ ||
                steam_account_changed_ ||
@@ -9232,6 +9291,7 @@ bool RuntimeHost::RunServices() {
       checks.swap(activity_requests_);
       names_changed = title_names_changed_ || installs_recheck_requested_;
       title_names_changed_ = false;
+      if (std::exchange(store_publishers_changed_, false)) store_values = store_publishers_;
       installs_recheck_requested_ = false;
       gone_changed = std::exchange(gone_installs_changed_, false);
       account_changed = steam_account_changed_;
@@ -9273,6 +9333,7 @@ bool RuntimeHost::RunServices() {
       SavePreparedHistory();
       PublishPrepared(composition.get());
     }
+    if (store_values && composition) RecordStorePublishers(*composition, *store_values);
     if (names_changed && composition) PublishInstalls(*composition);
     if (gone_changed && composition) PublishLeftoverTitles(*composition);
     if (account_changed && composition) SyncOnlineSessions(*composition, false);

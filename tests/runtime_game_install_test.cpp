@@ -556,6 +556,19 @@ void MovedRecordsRewriteTogetherAndKeepTheirMark() {
   CHECK(by_name.Update(named).ok());
   const auto unnamed = storage.ReadDurable("installs.json", 1 << 20);
   CHECK(unnamed.ok() && std::string(unnamed.value().begin(), unnamed.value().end()).find("steam_install_dir") == std::string::npos);
+
+  // What the game's Steam page says about Ubisoft Connect: kept only while known, and only a value the record takes.
+  auto paged = *by_name.Find("install-a"); paged.store_publisher = "ubisoft";
+  auto odd = paged; odd.store_publisher = "rockstar";
+  CHECK(!by_name.Update(odd).ok());
+  CHECK(by_name.Update(paged).ok());
+  RuntimeInstallRepository by_page(storage, "installs.json", Free);
+  CHECK(by_page.Load().ok() && by_page.Find("install-a")->store_publisher == "ubisoft" &&
+        by_page.Find("install-b")->store_publisher.empty());
+  paged.store_publisher.clear();
+  CHECK(by_page.Update(paged).ok());
+  const auto unpaged = storage.ReadDurable("installs.json", 1 << 20);
+  CHECK(unpaged.ok() && std::string(unpaged.value().begin(), unpaged.value().end()).find("store_publisher") == std::string::npos);
 }
 
 std::string ReadText(const std::string& path) {

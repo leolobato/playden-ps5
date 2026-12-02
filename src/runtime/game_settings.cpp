@@ -274,14 +274,15 @@ std::vector<SettingDefinition> BuildCatalogue() {
                          {"try", "Try anyway", "Prepares the game anyway. It may not start."}},
                         "stop", 1));
   // Playden's offline stand-in for Ubisoft Connect (the publisher pack, runtime/publisher_pack.h). Automatic serves the
-  // games the pack lists; On serves any game with Ubisoft Connect's loader through the pack's default title; Off
+  // games the pack lists, and those whose Steam page names Ubisoft Connect or Uplay (RuntimeInstall::store_publisher)
+  // like On; On serves any game with Ubisoft Connect's loader through the pack's default title; Off
   // serves none. Shown only for a Steam game with the loader, or one the pack lists (Simulation::
   // game_settings_row_shown).
   {
     auto ubisoft = Choice("ubisoft_connect", "Ubisoft Connect",
                           "Whether the game starts with Playden's offline stand-in for Ubisoft Connect.", "Uplay",
                           G::kCompatibility,
-                          {{"auto", "Automatic", "On for the games Playden knows need it."},
+                          {{"auto", "Automatic", "On for the games Playden knows need it, and for those whose Steam page names Ubisoft Connect."},
                            {"on", "On",
                             "For a game that says Ubisoft Connect or Uplay isn't installed. No sign-in: online features "
                             "don't work."},

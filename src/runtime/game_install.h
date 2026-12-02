@@ -97,6 +97,10 @@ struct RuntimeInstall {
   // A Steam game's folder name in a Steam library (its app info's installdir), from the preparation that last read
   // it: where a runtime with [steam] shows the game (ProfileTarget::steam_install_dir). Stored only when set.
   std::string steam_install_dir;
+  // Whether a Steam game's store page names a launcher that the publisher pack serves only for the games it lists
+  // (StoreNoticesNamePublisher): "ubisoft", or "none". Empty while Playden hasn't read the page. Game settings ›
+  // Ubisoft Connect = Automatic then serves the game too. Stored only when set.
+  std::string store_publisher;
 };
 
 // The title range reserved for Playden games; excludes the launcher itself.
@@ -129,6 +133,7 @@ struct ReserveRequest {
   std::string install_path;
   std::string volume_id;
   std::string steam_install_dir;  // RuntimeInstall::steam_install_dir; empty when unknown
+  std::string store_publisher;    // RuntimeInstall::store_publisher; empty when unknown
   std::vector<std::string> kit_title_variants;
 };
 

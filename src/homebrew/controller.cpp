@@ -1,6 +1,7 @@
 #include "homebrew/controller.hpp"
 #include "homebrew/program_icon.hpp"
 #include "runtime/kit_version.h"
+#include "runtime/publisher_detect.h"
 #include "diagnostics/redaction.h"
 #include "platform/secret.h"
 #include "platform/usb_mount.h"
@@ -1154,6 +1155,11 @@ void Controller::TickRuntime() {
         if (const auto number = NumberIn(*numbers_shared, id); game.id == id && !game.title.empty() && number)
           names[number] = model_.state().title_store_suffix ? game.title + TitleStoreSuffix(id.store) : game.title;
     runtime_->SetTitleNames(std::move(names));
+    // What the Steam pages read so far say about Ubisoft Connect, for the games prepared already.
+    std::map<std::uint32_t, std::string> store_publishers;
+    for (const auto& [id, value] : store_publishers_)
+      if (const auto number = NumberIn(*numbers_shared, id)) store_publishers[number] = value;
+    runtime_->SetStorePublishers(std::move(store_publishers));
   }
   // A quit to Home waits for the running preparation; the queued ones would be cut off.
   runtime_->HoldPreparations(model_.state().quit_waiting);
@@ -3072,10 +3078,16 @@ void Controller::TickStoreDetails() {
     requested_store_detail_ = detail;
     store_details_->Request(*detail);
   }
-  for (auto& details : store_details_->Pump())
+  for (auto& details : store_details_->Pump()) {
+    if (details.id.store == Store::kSteam)
+      store_publishers_[details.id] =
+          runtime::StoreNoticesNamePublisher(runtime::Publisher::kUbisoft, details.account_notice, details.drm_notice)
+              ? "ubisoft"
+              : "none";
     model_.UpdateStoreDetails(details.id, std::move(details.description), std::move(details.genres),
                               std::move(details.controller_support), details.vac, std::move(details.drm_notice),
                               std::move(details.account_notice));
+  }
 }
 void Controller::TickAppDetails() {
   if (!app_details_) {
@@ -3440,6 +3452,12 @@ void Controller::SubmitPrepare(GameId id, bool announce) {
   const bool steam = id.store == Store::kSteam;
   if (const auto folder = steam_install_dirs_.find(id); steam && folder != steam_install_dirs_.end())
     request.steam_install_dir = folder->second;
+  // Whether its Steam page names Ubisoft Connect (Game settings › Ubisoft Connect = Automatic). Not read yet: asked for
+  // now, and the answer reaches the game's record when it comes (SetStorePublishers).
+  if (const auto named = store_publishers_.find(id); steam && named != store_publishers_.end())
+    request.store_publisher = named->second;
+  else if (steam && store_details_)
+    store_details_->Request(id);
   if (!steam) {
     if (!from_record) request.launch_reason = "Choose the program that starts this game in Game settings.";
   } else if (const auto reason = launch_options_reason_.find(id); reason != launch_options_reason_.end()) {

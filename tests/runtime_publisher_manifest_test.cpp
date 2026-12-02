@@ -531,6 +531,10 @@ int main() {
     CHECK(!PublisherTitleFor(served, "220240", PublisherChoice::kOff, StageArch::kX86));
     CHECK(!PublisherTitleFor(served, "582160", PublisherChoice::kAuto, StageArch::kX64));
     CHECK(!PublisherTitleFor(served, "582160", PublisherChoice::kOn, std::nullopt));
+    // Automatic serves it like On when its Steam page names the launcher; Off still serves none.
+    CHECK(PublisherTitleFor(served, "582160", PublisherChoice::kAuto, StageArch::kX64, true)->arch == StageArch::kX64);
+    CHECK(!PublisherTitleFor(served, "582160", PublisherChoice::kOff, StageArch::kX64, true));
+    CHECK(!PublisherTitleFor(served, "582160", PublisherChoice::kAuto, std::nullopt, true));
     const auto origins = PublisherTitleFor(served, "582160", PublisherChoice::kOn, StageArch::kX64);
     CHECK(origins && origins->arch == StageArch::kX64 && origins->args == "-uplay_steam_mode");
     CHECK(ExpandPublisherStageIni(served, *origins, "", &lines, &reason, "582160"));

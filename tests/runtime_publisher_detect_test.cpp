@@ -126,6 +126,15 @@ int main() {
   // A missing folder is simply not a publisher game.
   CHECK(!Detect(base / "missing").found);
 
+  // A Steam page names Ubisoft Connect in its account notice (Steam's own words, 2026-12), or in its DRM notice.
+  CHECK(StoreNoticesNamePublisher(Publisher::kUbisoft, "Uplay (Supports Linking to Steam Account)", ""));
+  CHECK(StoreNoticesNamePublisher(Publisher::kUbisoft, "Ubisoft Account (Supports Linking to Steam Account)", ""));
+  CHECK(StoreNoticesNamePublisher(Publisher::kUbisoft, "", "Requires UBISOFT CONNECT"));
+  CHECK(!StoreNoticesNamePublisher(Publisher::kUbisoft, "EA Account (Supports Linking to Steam Account)",
+                                   "Denuvo Anti-tamper<br>5 different PC within a day machine activation limit"));
+  CHECK(!StoreNoticesNamePublisher(Publisher::kUbisoft, "", ""));
+  CHECK(!StoreNoticesNamePublisher(Publisher::kRockstar, "Uplay (Supports Linking to Steam Account)", ""));
+
   fs::remove_all(base);
   std::printf("runtime_publisher_detect: ok\n");
   return 0;

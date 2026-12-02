@@ -666,6 +666,9 @@ struct RuntimePrepareRequest {
   std::string added_program;
   // A Steam game's folder name in a Steam library (installdir), when Steam's app details gave it.
   std::string steam_install_dir;
+  // Whether the game's Steam store page names Ubisoft Connect (runtime::StoreNoticesNamePublisher): "ubisoft", "none",
+  // or "" when Playden hasn't read it (the install record keeps what it had). RuntimeInstall::store_publisher.
+  std::string store_publisher;
   // The game; a default one stands for the Steam game runtime_number names.
   GameId game;
 };
@@ -756,6 +759,10 @@ class RuntimeHost {
   // The names each game's PS5 title should carry. A Ready title whose installed
   // name differs reports an update, and Prepare applies the new name.
   void SetTitleNames(std::map<std::uint32_t, std::string> names);
+  // What each Steam game's store page says about Ubisoft Connect, by runtime number (RuntimePrepareRequest::
+  // store_publisher), as Playden reads the pages. A prepared game's install record takes a changed value, and Game
+  // settings › Ubisoft Connect = Automatic follows it at the game's next Play.
+  void SetStorePublishers(std::map<std::uint32_t, std::string> values);
   // Queues Play of a Ready game. With setup_program (a program in the game folder, relative to it), the title starts
   // that program once instead, with the Mouse controller preset, and the game's saved settings come back with the
   // next publication: the next Play, or the next start of Playden (RuntimeInstall::setup_program).
@@ -1456,6 +1463,10 @@ class RuntimeHost {
   std::atomic<bool> steam_invisible_{false};
   std::atomic<bool> steam_online_notice_{true};
   bool title_names_changed_ = false;
+  std::map<std::uint32_t, std::string> store_publishers_;  // SetStorePublishers; guarded by mutex_
+  bool store_publishers_changed_ = false;
+  // Records the store_publisher values SetStorePublishers gave on the prepared Steam games that differ.
+  void RecordStorePublishers(Composition& composition, const std::map<std::uint32_t, std::string>& values);
   bool installs_recheck_requested_ = false;
   bool steam_catch_up_due_ = false;  // guarded by mutex_: CatchUpSteamworks has games to try
   bool steam_account_changed_ = false;  // guarded by mutex_: kept Steam sessions follow the account
