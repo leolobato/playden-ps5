@@ -102,8 +102,9 @@ enum class LogState { Loading, Ready, Failed };
 // RestoreDrmPrograms: an installed Steam CEG game's programs downloaded again, as an update (InstallOptions::
 // restore_drm_programs), from Maintenance or the dialog after a start that quit at once.
 // A Steam CEG game that quit within this many seconds of getting going (its title's session report) is offered its
-// program again. A stopped CEG check quits about 8 seconds in; a player who quits that soon is asked too.
-inline constexpr double kDrmQuickExitSeconds = 30;
+// program again. A stopped CEG check quits about 8 seconds in; a player who quits that soon is asked too. DeathSpank quit
+// from its menu right after it appeared ran 28 seconds, so the limit stays well under that.
+inline constexpr double kDrmQuickExitSeconds = 15;
 enum class InstallRequestKind { Install, Pause, Resume, DownloadNow, MoveUp, MoveDown, Cancel, Uninstall, SetDefaultVolume,
                                 DismissCompleted, ClearCompleted, Update, Move, ChangeDlc, ChangeWorkshop,
                                 RestoreDrmPrograms };

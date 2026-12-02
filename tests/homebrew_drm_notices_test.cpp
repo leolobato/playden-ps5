@@ -396,7 +396,11 @@ void live_ceg_restore(const std::filesystem::path& base) {
     while (!model.state().navigation.modals.empty()) model.action("circle");
     // Exactly the limit is no quick exit.
     model.NotifySessionEnded(SteamId(18040), 30, playden::homebrew::kDrmQuickExitSeconds);
-    check(top_modal().find("quit right after") == std::string::npos, "30 seconds is not quitting at once");
+    check(top_modal().find("quit right after") == std::string::npos, "the limit itself is not quitting at once");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    // A player who opens the menu and quits from it (DeathSpank, 28.3 s on the console) is not offered the program.
+    model.NotifySessionEnded(SteamId(18040), 30, 28.3);
+    check(top_modal().find("quit right after") == std::string::npos, "quitting from the menu is not quitting at once");
     while (!model.state().navigation.modals.empty()) model.action("circle");
     // Without the run's time (a report without it): nothing to go on.
     model.NotifySessionEnded(SteamId(18040), 30, std::nullopt);
