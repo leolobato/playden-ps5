@@ -220,12 +220,12 @@ const std::vector<PublisherRelease>& PinnedPublisherReleases() {
        {"pdstub-sc.exe", "pdstub-sc32.exe", "pdlaunch-sc.dll", "pdlaunch-sc32.dll", "pdlaunch-helper.exe", "pdscpatch.dll", "pdscpatch32.dll",
         "bink2w64.dll", "binkw32.dll", "SocialClubD3D12Renderer.dll", "SocialClubVulkanLayer.dll",
         "playden-signin-shim.js", "stage.json", "signin/index.html", "values-rdr2.txt"},
-       2403666},
+       2385399},
       {Publisher::kUbisoft, "playden-ubisoft-ps5-20261202.10.tzst",
        "21f5a00590bc74f5155c9de2ba934443dce9134191dca5b9ec4d828d9486dfb3",
        "d0260f625a709a100c068e0e82c5b1ef4f1124a6e083665ece12196dbe3953b8",
        {"uplay_r1.dll", "ubiorbitapi_r2.dll", "uplay_r164.dll", "uplay_aux_r164.dll", "stage.json"},
-       1486450},
+       1486359},
   };
   return releases;
 }
