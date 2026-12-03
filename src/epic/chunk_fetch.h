@@ -49,6 +49,12 @@ struct ChunkFetchResult {
   int stalls = 0;
   long http_status = 0;
   std::string endpoint_label;  // sanitized CDN label ("epic", "fastly", "akamai", "cloudflare", "other")
+  // For the log, never a URL or a key: the check the last corrupt answer failed ("size got=… want=…", "decode chunk
+  // SHA-1 does not match CDL header=3 stored=1", …) and the CDN that sent it, and the last other failure (a
+  // transport error or an HTTP status).
+  std::string corrupt_check;
+  std::string corrupt_endpoint;
+  std::string last_failure;
   Bytes plain;                 // decoded uncompressed chunk bytes when kind == kOk
 };
 

@@ -451,10 +451,25 @@ int main(int argc, char** argv) {
     CHECK(runner.Remove((vol_internal / "badman").string()).empty());
 
     stub.corrupt_all_chunks = true;
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      install_logs.clear();
+    }
     const auto c_res =
         runner.Install(GameId::Epic(kCatalogId), (vol_internal / "badchunk").string(), {}, no_cancel, {}, {});
     CHECK(!c_res.ok && c_res.failure.find("failed verification") != std::string::npos);
     stub.corrupt_all_chunks = false;
+    {
+      // The log says which chunk failed, which check its answers failed, and why the download stopped.
+      std::lock_guard<std::mutex> lk(log_mu);
+      CHECK(install_logs.find("result=chunk_corrupt chunk=ChunksV") != std::string::npos);
+      CHECK(install_logs.find(" attempts=" + std::to_string(epic::kChunkAttempts) + " corrupt=" +
+                              std::to_string(epic::kChunkAttempts)) != std::string::npos);
+      CHECK(install_logs.find("check=decode chunk") != std::string::npos);
+      CHECK(install_logs.find("step=download result=stopped error=corrupt corrupt_retries=") != std::string::npos);
+      CHECK(install_logs.find("?") == std::string::npos);  // the chunk's path only, never a CDN query
+      AssertNoSecretsInText(install_logs);
+    }
     CHECK(runner.Remove((vol_internal / "badchunk").string()).empty());
   }
 
@@ -477,6 +492,38 @@ int main(int argc, char** argv) {
     CHECK(result.kind == epic::ChunkFetchResult::Kind::kMissing);
     CHECK(asked.size() == bases.size());
     CHECK(!asked.empty() && asked.back().rfind(bases.back(), 0) == 0);
+  }
+
+  // 3a'. A CDN answer of the wrong length is corrupt, and the result says by how much (for the job's log).
+  {
+    std::vector<std::string> bases{"https://cdn0.test/Builds", "https://cdn1.test/Builds"};
+    Transport short_body = [&](const steam::HttpRequest&, const std::atomic<bool>&) { return MakeResp(200, "short"); };
+    epic::ChunkFetchSpec spec;
+    spec.rel_path = "ChunksV4/00/0000000000000000_00000000000000000000000000000000.chunk";
+    spec.compressed_size = 64;
+    spec.window_size = 1024;
+    const auto result = epic::FetchAndDecodeChunk(short_body, bases, spec, {},
+                                                  [](std::uint32_t, const std::atomic<bool>&) {}, no_cancel);
+    CHECK(result.kind == epic::ChunkFetchResult::Kind::kCorrupt);
+    CHECK(result.corrupt_attempts == epic::kChunkAttempts);
+    CHECK(result.corrupt_check == "size got=5 want=64" && result.corrupt_endpoint == "other");
+  }
+
+  // 3a''. A corrupt answer followed by 404s from the other CDNs is still corrupt, and keeps the check it failed.
+  {
+    std::vector<std::string> bases{"https://cdn0.test/Builds", "https://cdn1.test/Builds"};
+    int calls = 0;
+    Transport mixed = [&](const steam::HttpRequest&, const std::atomic<bool>&) {
+      return calls++ == 0 ? MakeResp(200, "short") : MakeResp(404, "missing");
+    };
+    epic::ChunkFetchSpec spec;
+    spec.rel_path = "ChunksV4/00/0000000000000000_00000000000000000000000000000000.chunk";
+    spec.compressed_size = 64;
+    spec.window_size = 1024;
+    const auto result = epic::FetchAndDecodeChunk(mixed, bases, spec, {},
+                                                  [](std::uint32_t, const std::atomic<bool>&) {}, no_cancel);
+    CHECK(result.kind == epic::ChunkFetchResult::Kind::kCorrupt);
+    CHECK(result.corrupt_check == "size got=5 want=64" && result.last_failure == "status=404");
   }
 
   // 3b. A chunk Epic doesn't have stops the job with a clear error instead of waiting for Epic without end: 404 on

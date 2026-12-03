@@ -142,7 +142,7 @@ class Logger {
   explicit Logger(const std::function<void(const std::string&)>& log) : log_(log) {}
   void operator()(const char* fmt, ...) const __attribute__((format(printf, 2, 3))) {
     if (!log_) return;
-    char buf[320];
+    char buf[512];
     va_list args;
     va_start(args, fmt);
     std::vsnprintf(buf, sizeof(buf), fmt, args);
@@ -1080,6 +1080,8 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       if (dl.status != ApiStatus::kOk) {
         out.error = cancel.load() ? Error::kCanceled
                                   : (dl.status == ApiStatus::kNetwork ? Error::kNetwork : Error::kCorrupt);
+        if (out.error == Error::kCorrupt)
+          log("epic %s step=manifest result=corrupt status=%ld", job_kind, dl.http_status);
         return;
       }
       Error save_err = Error::kNone;
@@ -1091,9 +1093,11 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     }
 
     Manifest manifest;
-    if (ParseManifest(raw_manifest_bytes->data(), raw_manifest_bytes->size(), location.secrets, &manifest) !=
-        ManifestStatus::kOk) {
+    std::string manifest_reason;
+    if (ParseManifest(raw_manifest_bytes->data(), raw_manifest_bytes->size(), location.secrets, &manifest,
+                      &manifest_reason) != ManifestStatus::kOk) {
       out.error = Error::kCorrupt;
+      log("epic %s step=manifest result=unreadable reason=%s", job_kind, manifest_reason.c_str());
       return;
     }
     raw_manifest_bytes.reset();
@@ -1364,6 +1368,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       }
       if (!VerifyFinishedFile(full, 0, entries[i].sha1)) {
         out.error = Error::kCorrupt;
+        log("epic %s step=verify result=corrupt file=%zu size=0", job_kind, i);
         return;
       }
       if (!AppendVerifiedFileJournal(journal_fp, journal_fd, i, 0, entries[i].sha1)) {
@@ -1545,7 +1550,16 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
           if (fetched.kind != ChunkFetchResult::Kind::kOk) {
             switch (fetched.kind) {
               case ChunkFetchResult::Kind::kCanceled: record_error(Error::kCanceled); break;
-              case ChunkFetchResult::Kind::kCorrupt: record_error(Error::kCorrupt); break;
+              // Every attempt failed a check: the log names the chunk (its path names no account or key) and the
+              // check its last answer failed.
+              case ChunkFetchResult::Kind::kCorrupt:
+                log("epic %s step=download result=chunk_corrupt chunk=%s attempts=%d corrupt=%d stalls=%d "
+                    "endpoint=%s check=%s last=%s",
+                    job_kind, spec.rel_path.c_str(), fetched.attempts, fetched.corrupt_attempts, fetched.stalls,
+                    fetched.corrupt_endpoint.c_str(), fetched.corrupt_check.c_str(),
+                    fetched.last_failure.empty() ? "-" : fetched.last_failure.c_str());
+                record_error(Error::kCorrupt);
+                break;
               case ChunkFetchResult::Kind::kMissingKey: record_error(Error::kProtocol); break;
               // Missing everywhere, or refused even with fresh links: a retry won't fetch it, so the job stops
               // instead of waiting for Epic without end. The chunk's path names no account or key.
@@ -1555,7 +1569,14 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
                     ChunkFetchKindName(fetched.kind), fetched.http_status, spec.rel_path.c_str());
                 record_error(Error::kChunkUnavailable);
                 break;
-              case ChunkFetchResult::Kind::kNetwork: record_error(Error::kNetwork); break;
+              case ChunkFetchResult::Kind::kNetwork:
+                log("epic %s step=download result=chunk_network chunk=%s attempts=%d corrupt=%d stalls=%d "
+                    "endpoint=%s last=%s check=%s",
+                    job_kind, spec.rel_path.c_str(), fetched.attempts, fetched.corrupt_attempts, fetched.stalls,
+                    fetched.endpoint_label.c_str(), fetched.last_failure.c_str(),
+                    fetched.corrupt_check.empty() ? "-" : fetched.corrupt_check.c_str());
+                record_error(Error::kNetwork);
+                break;
               case ChunkFetchResult::Kind::kOk: break;
             }
             return;
@@ -1568,6 +1589,8 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
           std::vector<std::size_t> finished_now;
           for (const auto& use : job.uses) {
             if (use.slice_offset > fetched.plain.size() || use.slice_size > fetched.plain.size() - use.slice_offset) {
+              log("epic %s step=download result=slice_outside chunk=%s plain=%zu offset=%u size=%u", job_kind,
+                  spec.rel_path.c_str(), fetched.plain.size(), use.slice_offset, use.slice_size);
               platform::ZeroizeSecret(fetched.plain);
               record_error(Error::kCorrupt);
               return;
@@ -1670,6 +1693,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     for (std::size_t i = 0; i < entries.size(); ++i) {
       if (!entries[i].directory && !verified[i]) {
         out.error = Error::kCorrupt;
+        log("epic %s step=verify result=unverified file=%zu", job_kind, i);
         return;
       }
     }

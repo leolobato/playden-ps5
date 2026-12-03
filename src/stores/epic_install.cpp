@@ -64,6 +64,33 @@ const char* InstallerFailure(Error error) {
   return "Epic returned unexpected data.";
 }
 
+const char* ErrorName(Error error) {
+  switch (error) {
+    case Error::kNone: return "none";
+    case Error::kCanceled: return "canceled";
+    case Error::kSignedOut: return "signed_out";
+    case Error::kNetwork: return "network";
+    case Error::kCorrupt: return "corrupt";
+    case Error::kNoSpace: return "no_space";
+    case Error::kStorage: return "storage";
+    case Error::kProtocol: return "protocol";
+    case Error::kNoBuild: return "no_build";
+    case Error::kNotOwned: return "not_owned";
+    case Error::kPartnerLauncher: return "partner_launcher";
+    case Error::kOwnershipTokenUnsupported: return "ownership_token";
+    case Error::kChunkUnavailable: return "chunk_unavailable";
+  }
+  return "protocol";
+}
+
+// Why a download or staging stopped, with the counts its success line carries.
+std::string StoppedDetail(const epic::EpicInstaller::Outcome& outcome) {
+  return std::string(" error=") + ErrorName(outcome.error) +
+         " corrupt_retries=" + std::to_string(outcome.stats.corrupt_retries) +
+         " stalls=" + std::to_string(outcome.stats.stalls) + " links=" + std::to_string(outcome.stats.link_fetches) +
+         " redone=" + std::to_string(outcome.stats.redone_files);
+}
+
 void SyncFolder(const std::string& folder) {
   const int fd = ::open(folder.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
   if (fd >= 0) {
@@ -319,7 +346,7 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
                      [&progress](const epic::EpicInstaller::Progress& p) { progress(p.done, p.total, p.held); })
                : std::function<void(const epic::EpicInstaller::Progress&)>{});
   if (Stopped(outcome.error, cancel, &result)) {
-    Log(game + " step=download result=stopped");
+    Log(game + " step=download result=stopped" + StoppedDetail(outcome));
     return result;
   }
   return Finish(id, root, steam_language, outcome);
@@ -475,7 +502,7 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
                     static_cast<unsigned long long>(outcome.removed_files),
                     static_cast<unsigned long long>(outcome.hashed_files),
                     static_cast<unsigned long long>(outcome.download_bytes));
-      Log(game + line);
+      Log(game + line + (outcome.error == Error::kNone ? std::string() : StoppedDetail(outcome)));
     }
     if (Stopped(outcome.error, cancel, &result)) return result;
 

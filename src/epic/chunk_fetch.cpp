@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "epic/chunk_fetch.h"
 
+#include "platform/secret.h"
+
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <thread>
 
 namespace playden::epic {
@@ -91,6 +94,10 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
   if (spec.rel_path.empty() || spec.compressed_size == 0 || spec.compressed_size > kMaxCompressedChunkBytes ||
       spec.window_size == 0) {
     out.kind = ChunkFetchResult::Kind::kCorrupt;
+    char text[96];
+    std::snprintf(text, sizeof(text), "plan size=%llu window=%u",
+                  static_cast<unsigned long long>(spec.compressed_size), spec.window_size);
+    out.corrupt_check = text;
     return out;
   }
   if (!spec.secret_guid_hex.empty() && secrets.find(spec.secret_guid_hex) == secrets.end()) {
@@ -140,9 +147,14 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
       return out;
     }
     if (!resp.ok()) {
+      out.last_failure = steam::HttpFailureName(resp);
       if (resp.error == steam::HttpError::kTimeout) ++out.stalls;
       else if (resp.error == steam::HttpError::kResponseTooLarge) {
         ++out.corrupt_attempts;
+        char text[64];
+        std::snprintf(text, sizeof(text), "size got>%llu", static_cast<unsigned long long>(spec.compressed_size));
+        out.corrupt_check = text;
+        out.corrupt_endpoint = out.endpoint_label;
         continue;
       }
       saw_network = true;
@@ -150,6 +162,7 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
     }
 
     out.http_status = resp.status_code;
+    if (resp.status_code != 200) out.last_failure = "status=" + std::to_string(resp.status_code);
     if (resp.status_code == 401 || resp.status_code == 403) {
       saw_auth_expired = true;
       continue;
@@ -164,12 +177,18 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
     }
     if (resp.body.size() != spec.compressed_size) {
       ++out.corrupt_attempts;
+      char text[80];
+      std::snprintf(text, sizeof(text), "size got=%zu want=%llu", resp.body.size(),
+                    static_cast<unsigned long long>(spec.compressed_size));
+      out.corrupt_check = text;
+      out.corrupt_endpoint = out.endpoint_label;
       continue;
     }
 
     DecodedChunk decoded;
+    std::string reason;
     const auto status =
-        DecodeChunk(resp.body.data(), resp.body.size(), secrets, &spec.expected_sha1, &decoded, nullptr);
+        DecodeChunk(resp.body.data(), resp.body.size(), secrets, &spec.expected_sha1, &decoded, &reason);
     if (status == ChunkStatus::kMissingKey) {
       out.kind = ChunkFetchResult::Kind::kMissingKey;
       return out;
@@ -177,6 +196,25 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
     if (status != ChunkStatus::kOk || decoded.guid != spec.guid || decoded.data.empty() ||
         decoded.data.size() > spec.window_size) {
       ++out.corrupt_attempts;
+      if (status != ChunkStatus::kOk) {
+        // The chunk's header version and storage flags say which format it came in.
+        const auto* b = resp.body.data();
+        const std::uint32_t version =
+            resp.body.size() >= 8 ? std::uint32_t{b[4]} | (std::uint32_t{b[5]} << 8) | (std::uint32_t{b[6]} << 16) |
+                                        (std::uint32_t{b[7]} << 24)
+                                  : 0u;
+        const unsigned stored = resp.body.size() > 40 ? b[40] : 0u;
+        out.corrupt_check = "decode " + reason + " header=" + std::to_string(version) + " stored=" +
+                            std::to_string(stored);
+      } else if (decoded.guid != spec.guid) {
+        out.corrupt_check = "guid";
+      } else {
+        char text[80];
+        std::snprintf(text, sizeof(text), "window got=%zu want<=%u", decoded.data.size(), spec.window_size);
+        out.corrupt_check = text;
+      }
+      out.corrupt_endpoint = out.endpoint_label;
+      platform::ZeroizeSecret(decoded.data);
       continue;
     }
 
