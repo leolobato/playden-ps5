@@ -165,4 +165,8 @@ bool StoreNoticesNamePublisher(Publisher publisher, std::string_view account_not
   return names(account_notice) || names(drm_notice);
 }
 
+bool StoreNoticeNamesDenuvo(std::string_view drm_notice) {
+  return Lower(std::string(drm_notice)).find("denuvo") != std::string::npos;
+}
+
 }  // namespace playden::runtime

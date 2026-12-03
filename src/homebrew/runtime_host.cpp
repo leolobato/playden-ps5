@@ -139,6 +139,11 @@ std::string StorePublisherOf(const std::string& value, const GameId& game) {
   if (game.store != Store::kSteam) return {};
   return value == "none" || value == "ubisoft" ? value : std::string();
 }
+// RuntimeInstall::store_drm from what the controller says, the same way: "denuvo" or "none" for a Steam game.
+std::string StoreDrmOf(const std::string& value, const GameId& game) {
+  if (game.store != Store::kSteam) return {};
+  return value == "none" || value == "denuvo" ? value : std::string();
+}
 // Where a title that reads [steam] shows a Steam game in steamapps\common: Steam's folder name for it, or its app ID
 // for a game prepared before Playden recorded the name (a game that looks for steamapps\common in its path finds it
 // either way). Empty for another store's game, or a title whose runtime does not read [steam]. The profile names it
@@ -3052,6 +3057,31 @@ void RuntimeHost::RecordStorePublishers(Composition& c, const std::map<std::uint
   }
 }
 
+void RuntimeHost::SetStoreDrm(std::map<std::uint32_t, std::string> values) {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_ || values == store_drm_) return;
+    store_drm_ = std::move(values);
+    store_drm_changed_ = true;
+  }
+  wake_.notify_all();
+}
+
+void RuntimeHost::RecordStoreDrm(Composition& c, const std::map<std::uint32_t, std::string>& values) {
+  if (!c.repository.Loaded()) return;
+  for (auto record : c.repository.Snapshot()) {
+    const auto found = values.find(record.runtime_number);
+    if (found == values.end()) continue;
+    const auto value = StoreDrmOf(found->second, record.game);
+    if (value.empty() || value == record.store_drm) continue;
+    Log("store drm app=" + std::to_string(record.runtime_number) + " " +
+        (record.store_drm.empty() ? std::string("unknown") : record.store_drm) + "->" + value);
+    record.store_drm = value;
+    if (const auto written = c.repository.Update(record); !written.ok())
+      Log("store drm app=" + std::to_string(record.runtime_number) + " not recorded: " + written.message());
+  }
+}
+
 void RuntimeHost::RecheckInstalls() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -3335,6 +3365,7 @@ void RuntimeHost::PublishInstalls(const Composition& composition, const std::str
     view.install_path = record.install_path;
     view.moving = record.journal && record.journal->operation == "remove-move";
     view.republish_pending = !record.moved_from.empty();
+    view.store_drm = record.store_drm;
     if (!record.data_root.empty()) view.prefix_root = record.data_root + "/library/prefixes/game";
     view.state = record.state;
     if (record.journal) view.step = record.journal->step;
@@ -4009,15 +4040,35 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
   // whatever would refuse it before the publication starts leaves the game playing as published (refresh_steps_ran
   // says whether the steps ran on the way).
   // And a game with Ubisoft Connect's loader, whose serving can change without its revision (its Steam page read, a
-  // new pack): the publisher's arguments in its profile follow.
+  // new pack): the publisher's arguments in its profile follow. And a game whose Steam page was read for Denuvo
+  // (RuntimeInstall::store_drm): DRM system calls = Automatic follows it.
   const bool publisher_candidate = [&] {
     if (!usual || refresh_player_preset) return false;
     PublisherOf(c, record);
     const auto cached = c.install_publishers.find(record.install_id);
     return cached != c.install_publishers.end() && cached->second.listed_by.has_value();
   }();
+  // A community recipe never changes in place, but DRM system calls = Automatic can follow a page read since: only
+  // when the title takes the switch, the row is left at Automatic, and the published profile disagrees with the page.
+  const bool drm_candidate = [&] {
+    if (!usual || refresh_player_preset || record.store_drm.empty() || !c.kit || !TitleKit(c, record).syscall_dispatch)
+      return false;
+    if (const auto row = saved.overrides.find("syscall_dispatch"); row != saved.overrides.end() && row->second != "auto")
+      return false;
+    std::string published;
+    const auto path = HostPath(record.data_root) / "library/profiles" / (record.default_profile_id + ".profile");
+    if (const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC); fd >= 0) {
+      char chunk[4096];
+      for (ssize_t count; (count = ::read(fd, chunk, sizeof(chunk))) > 0;)
+        published.append(chunk, static_cast<std::size_t>(count));
+      close(fd);
+    }
+    const bool dispatching = published.find("env = PW_SYSCALL_DISPATCH=1\n") != std::string::npos;
+    return dispatching != (record.store_drm == "denuvo");
+  }();
   const bool refresh_recipe = usual && !refresh_player_preset && c.kit && applied && saved.revision == record.settings_revision &&
-                              !applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate);
+                              ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate)) ||
+                               drm_candidate);
   bool refresh_armed = false;
   bool refresh_steps_ran = false;
   // A refusal while switching is the switch not finishing: the game plays on with its applied recipe.
@@ -4153,7 +4204,8 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     }
     if (refresh_recipe)
       Log("settings refresh app=" + std::to_string(record.runtime_number) + " publishes again: the profile from recipe " +
-          record.recipe_id + " differs from the published one" + (publisher_candidate ? " (Ubisoft Connect)" : ""));
+          record.recipe_id + " differs from the published one" + (publisher_candidate ? " (Ubisoft Connect)" : "") +
+          (drm_candidate ? " store_drm=" + record.store_drm : std::string()));
   }
   // Recorded before the program's profile is published, so a publication cut off part way still gets the saved
   // settings back.
@@ -5821,6 +5873,8 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     existing = c.records.Find(existing->install_id);
     if (!existing) return "The game's install record is missing.";
   }
+  // What the game's record knew of its Steam page, kept across a move that removes the record.
+  const std::string recorded_store_drm = existing ? existing->store_drm : std::string();
   if (existing && (moving || (!existing->journal && existing->install_path != request.install_path))) {
     // Installed again on another drive (an uninstall that stopped part way can leave the title behind):
     // the old title starts files that are no longer the game's. It goes, keeping its saves, and the
@@ -5857,6 +5911,20 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
   if (existing && !store_publisher.empty() && existing->store_publisher != store_publisher) {
     auto named = *existing;
     named.store_publisher = store_publisher;
+    if (c.records.Update(named).ok) existing = named;
+  }
+  // Whether its Steam page names Denuvo (Game settings › DRM system calls = Automatic), the same way.
+  // A request queued before the page was read takes this run's answer (SetStoreDrm), else what the record knew.
+  std::string store_drm = StoreDrmOf(request.store_drm, GameOf(request));
+  if (store_drm.empty()) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (const auto known = store_drm_.find(request.runtime_number); known != store_drm_.end())
+      store_drm = StoreDrmOf(known->second, GameOf(request));
+  }
+  if (store_drm.empty()) store_drm = recorded_store_drm;
+  if (existing && !store_drm.empty() && existing->store_drm != store_drm) {
+    auto named = *existing;
+    named.store_drm = store_drm;
     if (c.records.Update(named).ok) existing = named;
   }
   // The game's files may have changed (an update): its publisher is looked for again.
@@ -6210,6 +6278,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     reserve.volume_id = request.volume_id;
     reserve.steam_install_dir = steam_install_dir;
     reserve.store_publisher = store_publisher;
+    reserve.store_drm = store_drm;
     // Titles removed during this run go last: a kit with fixed titles still gets one back.
     std::vector<std::string> retired;
     for (auto& title : rt::KitTitleCandidates(c.kit->view)) {
@@ -8252,6 +8321,7 @@ std::string RuntimeHost::PublisherProgram(Composition& c, std::uint32_t app_id, 
 
 void RuntimeHost::PublisherHelperTarget(Composition& c, const rt::RuntimeInstall& record, rt::ProfileTarget* target) {
   target->steam_ceg = !rt::FindSteamCegExecutables(HostPath(record.install_path).string()).empty();
+  target->denuvo = record.store_drm == "denuvo";
   const auto* game = PublisherOf(c, record);
   if (!game || !LoadPublisher(c, game->publisher).empty()) return;
   // A game the player turned Ubisoft Connect on for starts its own program: the default title's program_args
@@ -9219,6 +9289,7 @@ bool RuntimeHost::RunServices() {
     std::vector<std::unique_ptr<PublisherRequest>> publisher_requests;
     bool names_changed = false;
     std::optional<std::map<std::uint32_t, std::string>> store_values;
+    std::optional<std::map<std::uint32_t, std::string>> store_drm_values;
     bool gone_changed = false;
     bool account_changed = false;
     bool prepare_pending = false;
@@ -9236,7 +9307,7 @@ bool RuntimeHost::RunServices() {
         return stopping_ || (!prepare_requests_.empty() && !snapshot_.handoff_ready && !PreparesHeldLocked()) ||
                !play_requests_.empty() ||
                cleanup_requested_ || measure_requested_ || play_scan_requested_ || !activity_requests_.empty() ||
-               title_names_changed_ || store_publishers_changed_ ||
+               title_names_changed_ || store_publishers_changed_ || store_drm_changed_ ||
                gone_installs_changed_ ||
                installs_recheck_requested_ ||
                steam_account_changed_ ||
@@ -9317,6 +9388,7 @@ bool RuntimeHost::RunServices() {
       names_changed = title_names_changed_ || installs_recheck_requested_;
       title_names_changed_ = false;
       if (std::exchange(store_publishers_changed_, false)) store_values = store_publishers_;
+      if (std::exchange(store_drm_changed_, false)) store_drm_values = store_drm_;
       installs_recheck_requested_ = false;
       gone_changed = std::exchange(gone_installs_changed_, false);
       account_changed = steam_account_changed_;
@@ -9359,6 +9431,7 @@ bool RuntimeHost::RunServices() {
       PublishPrepared(composition.get());
     }
     if (store_values && composition) RecordStorePublishers(*composition, *store_values);
+    if (store_drm_values && composition) RecordStoreDrm(*composition, *store_drm_values);
     if (names_changed && composition) PublishInstalls(*composition);
     if (gone_changed && composition) PublishLeftoverTitles(*composition);
     if (account_changed && composition) SyncOnlineSessions(*composition, false);

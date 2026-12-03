@@ -101,6 +101,10 @@ struct RuntimeInstall {
   // (StoreNoticesNamePublisher): "ubisoft", or "none". Empty while Playden hasn't read the page. Game settings ›
   // Ubisoft Connect = Automatic then serves the game too. Stored only when set.
   std::string store_publisher;
+  // Whether a Steam game's store page names copy protection that makes its own system calls (StoreNoticesNameDenuvo):
+  // "denuvo", or "none". Empty while Playden hasn't read the page. Game settings › DRM system calls = Automatic then
+  // turns them on for the game. Stored only when set.
+  std::string store_drm;
 };
 
 // The title range reserved for Playden games; excludes the launcher itself.
@@ -134,6 +138,7 @@ struct ReserveRequest {
   std::string volume_id;
   std::string steam_install_dir;  // RuntimeInstall::steam_install_dir; empty when unknown
   std::string store_publisher;    // RuntimeInstall::store_publisher; empty when unknown
+  std::string store_drm;          // RuntimeInstall::store_drm; empty when unknown
   std::vector<std::string> kit_title_variants;
 };
 

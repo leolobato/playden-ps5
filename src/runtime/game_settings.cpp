@@ -291,6 +291,22 @@ std::vector<SettingDefinition> BuildCatalogue() {
     ubisoft.since = "0.13.0";
     list.push_back(std::move(ubisoft));
   }
+  // kstuff-ng's syscall dispatch ([debug] env PW_SYSCALL_DISPATCH=1, prospero-win 1053): copy protection that makes its
+  // own system calls (Denuvo) closes the game without it, but it hooks every system call the game makes and costs
+  // syscall-heavy games most of their frame rate (Cyberpunk 2077's benchmark: 9 fps with it, 35 without). Automatic
+  // turns it on for a game whose Steam page names Denuvo (RuntimeInstall::store_drm, ProfileTarget::denuvo).
+  {
+    auto dispatch = Choice("syscall_dispatch", "DRM system calls",
+                           "Lets copy protection such as Denuvo Anti-Tamper make its own system calls. Slows other "
+                           "games down a lot.",
+                           "", G::kCompatibility,
+                           {{"auto", "Automatic", "On for games whose Steam page names Denuvo."},
+                            {"on", "On", "For a game whose copy protection, such as Denuvo, closes it at start."},
+                            {"off", "Off", "Fastest. Games with Denuvo close at start."}},
+                           "auto", 1, ApplyMode::kGameClosed);
+    dispatch.since = "0.13.0";
+    list.push_back(std::move(dispatch));
+  }
   // Compatibility › Graphics.
   // "OpenGL worker thread" ([display] opengl_thread) was the PS5 OpenGL SDK's; Zink has none, so the row is gone.
   // Saved values for it are dropped when the record loads (RecordFromValue).
@@ -770,6 +786,8 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
   if (id == "subpage_fixes" && !kit.subpage_fixes)
     return kit.subpage_fixes_needs_update ? kAppliesAfterKitUpdate
                                           : "Needs a newer runtime kit with the memory fault fixes.";
+  if (id == "syscall_dispatch" && !kit.syscall_dispatch)
+    return kit.syscall_dispatch_needs_update ? kAppliesAfterKitUpdate : "Needs a newer runtime kit.";
   if (id == "network_adapters") {
     if (kit.nsiproxy_switch_needs_update) return kAppliesAfterKitUpdate;
     if (!kit.nsiproxy_switch) return "Needs a newer runtime kit that can turn network adapters off.";
@@ -1857,6 +1875,15 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
       fixes->second.shown = EnvironmentValueOf(environment.value, "PW_SUBPAGE_FIXES") == "1" ? "on" : "off";
     }
   }
+  // DRM system calls the same way, with PW_SYSCALL_DISPATCH.
+  if (auto dispatch = out.values.find("syscall_dispatch"); dispatch != out.values.end() && dispatch->second.available) {
+    const auto& environment = out.values["environment"];
+    if (environment.available && EnvironmentSetsName(environment.value, "PW_SYSCALL_DISPATCH")) {
+      dispatch->second.available = false;
+      dispatch->second.reason = "Environment variables set PW_SYSCALL_DISPATCH.";
+      dispatch->second.shown = EnvironmentValueOf(environment.value, "PW_SYSCALL_DISPATCH") == "1" ? "on" : "off";
+    }
+  }
   // It also brings DXVK's dxgi, which it presents through, when no other entry names dxgi.
   if (out.vkd3d_proton || overrides_row.value.find(kVkd3dProtonOverrides) != std::string::npos ||
       overrides_row.value.find(kVkd3dProtonDxgiOverrides) != std::string::npos) {
@@ -2176,6 +2203,12 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   const auto& subpage_fixes = OptionalValue(settings, "subpage_fixes");
   if (subpage_fixes.available && subpage_fixes.value == "on" && settings.debug_env_lines)
     environment_entries = "PW_SUBPAGE_FIXES=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
+  // DRM system calls On, or Automatic for a game whose Steam page names Denuvo: PW_SYSCALL_DISPATCH=1 first in [debug]
+  // env the same way.
+  const auto& syscall_dispatch = OptionalValue(settings, "syscall_dispatch");
+  if (syscall_dispatch.available && settings.debug_env_lines &&
+      (syscall_dispatch.value == "on" || (syscall_dispatch.value == "auto" && target.denuvo)))
+    environment_entries = "PW_SYSCALL_DISPATCH=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
   bool debug_env = false;
   if (!environment_entries.empty() && settings.debug_env_lines) {
     // [debug] env = NAME=value, one line per variable; names the runtime does not take are left out, and so are
@@ -5233,6 +5266,7 @@ KitCapabilities KitCapabilitiesFromManifest(const std::vector<std::string>& capa
   kit.launch_arguments_4096 = has(kKitLaunchArguments4096);
   kit.large_address_aware = has(kKitLargeAddressAware);
   kit.nsiproxy_switch = has(kKitNsiproxySwitch);
+  kit.syscall_dispatch = has(kKitSyscallDispatch);
   kit.environment_file_budgets = has(kKitEnvironmentFileBudgets);
   kit.registry = bottle_access;
   return kit;
@@ -5337,6 +5371,11 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
   if (lacks({0, 33}) && kit.subpage_fixes) {
     kit.subpage_fixes = false;
     kit.subpage_fixes_needs_update = true;
+  }
+  // No kit has syscall-dispatch yet: the first that does is past 0.40.
+  if (lacks({0, 41}) && kit.syscall_dispatch) {
+    kit.syscall_dispatch = false;
+    kit.syscall_dispatch_needs_update = true;
   }
   if (lacks({0, 24}) && kit.title_notify) {
     kit.title_notify = false;

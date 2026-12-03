@@ -314,6 +314,9 @@ struct RuntimeInstallView {
   bool awaiting_registration = false;
   // False when a Ready title was made from an earlier kit; Prepare updates it.
   bool title_current = true;
+  // What the game's Steam page said about Denuvo when Playden last read it (RuntimeInstall::store_drm); empty while
+  // unknown, and the controller reads the page then.
+  std::string store_drm;
   // The game's own icon file (a GOG copy's .ico, homebrew/gog_icon.hpp; console path), empty when it has none.
   // The library's poster and the title's icon both use it when the store has no cover.
   std::string title_icon_file;
@@ -672,6 +675,9 @@ struct RuntimePrepareRequest {
   // Whether the game's Steam store page names Ubisoft Connect (runtime::StoreNoticesNamePublisher): "ubisoft", "none",
   // or "" when Playden hasn't read it (the install record keeps what it had). RuntimeInstall::store_publisher.
   std::string store_publisher;
+  // Whether the game's Steam store page names Denuvo (runtime::StoreNoticeNamesDenuvo): "denuvo", "none", or "" when
+  // Playden hasn't read it (the install record keeps what it had). RuntimeInstall::store_drm.
+  std::string store_drm;
   // The game; a default one stands for the Steam game runtime_number names.
   GameId game;
 };
@@ -766,6 +772,9 @@ class RuntimeHost {
   // store_publisher), as Playden reads the pages. A prepared game's install record takes a changed value, and Game
   // settings › Ubisoft Connect = Automatic follows it at the game's next Play.
   void SetStorePublishers(std::map<std::uint32_t, std::string> values);
+  // What each Steam game's store page says about Denuvo, by runtime number (RuntimePrepareRequest::store_drm), the same
+  // way: Game settings › DRM system calls = Automatic follows a changed value at the game's next Play.
+  void SetStoreDrm(std::map<std::uint32_t, std::string> values);
   // Queues Play of a Ready game. With setup_program (a program in the game folder, relative to it), the title starts
   // that program once instead, with the Mouse controller preset, and the game's saved settings come back with the
   // next publication: the next Play, or the next start of Playden (RuntimeInstall::setup_program).
@@ -1470,6 +1479,10 @@ class RuntimeHost {
   bool title_names_changed_ = false;
   std::map<std::uint32_t, std::string> store_publishers_;  // SetStorePublishers; guarded by mutex_
   bool store_publishers_changed_ = false;
+  std::map<std::uint32_t, std::string> store_drm_;  // SetStoreDrm; guarded by mutex_
+  bool store_drm_changed_ = false;
+  // Records the store_drm values SetStoreDrm gave on the prepared Steam games that differ.
+  void RecordStoreDrm(Composition& composition, const std::map<std::uint32_t, std::string>& values);
   // Records the store_publisher values SetStorePublishers gave on the prepared Steam games that differ.
   void RecordStorePublishers(Composition& composition, const std::map<std::uint32_t, std::string>& values);
   bool installs_recheck_requested_ = false;

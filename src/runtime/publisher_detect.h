@@ -33,4 +33,9 @@ PublisherDetection DetectPublisher(const std::string& install_root, const std::v
 // Ubisoft Connect: "ubisoft" or "uplay", without case. Other publishers: never.
 bool StoreNoticesNamePublisher(Publisher publisher, std::string_view account_notice, std::string_view drm_notice);
 
+// Whether a Steam game's store page names Denuvo in its DRM notice (store appdetails drm_notice: "Denuvo
+// Anti-Tampering", "Denuvo Anti-tamper"), without case: copy protection that makes its own system calls, which the
+// console only lets through with the runtime kit's syscall dispatch (Game settings › DRM system calls).
+bool StoreNoticeNamesDenuvo(std::string_view drm_notice);
+
 }  // namespace playden::runtime

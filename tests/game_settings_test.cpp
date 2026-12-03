@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
         "touchpad_hold_controller",
         "pointer_stick", "pointer_speed", "rumble",
         "volume", "microphone",
-        "start_check", "ubisoft_connect",
+        "start_check", "ubisoft_connect", "syscall_dispatch",
         "graphics", "d3d12", "d3d12_feature_level", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
         "reported_vram",
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",
@@ -1856,6 +1856,58 @@ int main(int argc, char** argv) {
         CHECK(profile.text.find("PW_SUBPAGE_FIXES") == std::string::npos);
         CHECK(!KitForTitleRuntime(fixes, false, KitVersion{0, 32}).subpage_fixes);
         CHECK(KitForTitleRuntime(fixes, false, KitVersion{0, 33}).subpage_fixes);
+      }
+      // DRM system calls: PW_SYSCALL_DISPATCH=1 in [debug] env, where the title's Wine reads it (prospero-win 1053), for
+      // On, and for Automatic on a game whose Steam page names Denuvo. Anything else writes nothing: the dispatch costs
+      // a syscall-heavy game most of its frame rate.
+      {
+        auto dispatch = KitCapabilitiesFromManifest({kKitEnvironment, kKitOpenGLZink, kKitSyscallDispatch}, true);
+        CHECK(dispatch.syscall_dispatch);
+        CHECK(!KitCapabilitiesFromManifest({kKitEnvironment, kKitOpenGLZink}, true).syscall_dispatch);
+        ProfileTarget denuvo = target;
+        denuvo.denuvo = true;
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {}, dispatch, &settings, &error));
+        CHECK(settings.values.at("syscall_dispatch").available && settings.values.at("syscall_dispatch").value == "auto");
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("PW_SYSCALL_DISPATCH") == std::string::npos);
+        CHECK(RenderProsperoProfile(pe64, settings, denuvo, &profile, &reason));
+        CHECK(profile.text.find("\n[debug]\nenv = PW_SYSCALL_DISPATCH=1\n") != std::string::npos);
+        CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"syscall_dispatch", "on"}}, dispatch, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("\n[debug]\nenv = PW_SYSCALL_DISPATCH=1\n") != std::string::npos);
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"syscall_dispatch", "off"}}, dispatch, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, denuvo, &profile, &reason));
+        CHECK(profile.text.find("PW_SYSCALL_DISPATCH") == std::string::npos);
+        // With Memory fault fixes too, both go first.
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"syscall_dispatch", "on"}, {"subpage_fixes", "on"}},
+                                     KitCapabilitiesFromManifest({kKitEnvironment, kKitInputMap, kKitOpenGLZink,
+                                                                  kKitSyscallDispatch}, true),
+                                     &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("\n[debug]\nenv = PW_SYSCALL_DISPATCH=1\nenv = PW_SUBPAGE_FIXES=1\n") != std::string::npos);
+        // Typed in Environment variables, the variable goes as typed, once, and the row shows it.
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"environment", "PW_SYSCALL_DISPATCH=0"}}, dispatch, &settings,
+                                     &error));
+        CHECK(!settings.values.at("syscall_dispatch").available && settings.values.at("syscall_dispatch").shown == "off" &&
+              settings.values.at("syscall_dispatch").reason == "Environment variables set PW_SYSCALL_DISPATCH.");
+        CHECK(RenderProsperoProfile(pe64, settings, denuvo, &profile, &reason));
+        CHECK(profile.text.find("PW_SYSCALL_DISPATCH=1") == std::string::npos);
+        // A kit without the switch has the row closed and writes nothing: kits 0.38 to 0.40 dispatch for every game.
+        auto older = dispatch;
+        older.syscall_dispatch = false;
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"syscall_dispatch", "on"}}, older, &settings, &error));
+        CHECK(!settings.values.at("syscall_dispatch").available &&
+              settings.values.at("syscall_dispatch").reason == "Needs a newer runtime kit.");
+        CHECK(RenderProsperoProfile(pe64, settings, denuvo, &profile, &reason));
+        CHECK(profile.text.find("PW_SYSCALL_DISPATCH") == std::string::npos);
+        // A title from before the switch keeps the choice for its update.
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"syscall_dispatch", "on"}}, KitForTitleRuntime(dispatch, false),
+                                     &settings, &error));
+        CHECK(settings.values.at("syscall_dispatch").waits_for_update &&
+              settings.values.at("syscall_dispatch").after_update == "on");
+        CHECK(!KitForTitleRuntime(dispatch, false, KitVersion{0, 40}).syscall_dispatch);
+        CHECK(KitForTitleRuntime(dispatch, false, KitVersion{0, 41}).syscall_dispatch);
       }
       // 32-bit code: Native writes nothing; Translator writes [runtime] cpu, once, with the version when there is one.
       auto v2 = every;

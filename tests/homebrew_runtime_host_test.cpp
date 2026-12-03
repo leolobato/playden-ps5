@@ -12969,6 +12969,68 @@ void UbisoftConnectAutomaticFollowsSteamPage() {
   }
 }
 
+// Game settings › DRM system calls = Automatic turns on the runtime kit's syscall dispatch for a game whose Steam page
+// names Denuvo: also when Playden reads the page after the game was prepared, and after a restart that hasn't read it
+// again. Any other game goes without, since the dispatch costs a syscall-heavy game most of its frame rate.
+void DrmSystemCallsFollowSteamPage() {
+  PublisherFixture f;
+  f.kit.capabilities.push_back(kKitOpenGLZink);
+  f.kit.capabilities.push_back(kKitSyscallDispatch);
+  std::sort(f.kit.capabilities.begin(), f.kit.capabilities.end());
+  f.config.admit_kit = [kit = f.kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/4300";
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(game / "Start.exe", pe, 0644);
+  CHECK(chmod(game.c_str(), 0755) == 0);
+  const auto profile = f.fixture.root / "data/playden/games/steam-4300/library/profiles/playden-steam-4300.profile";
+  auto host = std::make_unique<RuntimeHost>(f.config);
+  CHECK(host->Start());
+  CHECK(WaitFor(*host, Started).kit_available);
+  RuntimePrepareRequest request{4300, "/data/homebrew/FAKE77031/games/4300", "internal", "Example Title"};
+  request.launches = {{"", "Play", "Start.exe", "", ""}};
+  host->Prepare(request);
+  const auto done = WaitFor(*host, [](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(4300) ||
+                                (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (done.refusals.count(4300)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4300).c_str());
+  CHECK(done.installs.size() == 1);
+  // Steam's page not read yet: no dispatch.
+  CHECK(fs::exists(profile) && Read(profile).find("PW_SYSCALL_DISPATCH") == std::string::npos);
+  // The page names Denuvo: the record keeps it, and the next Play publishes the dispatch, also after a restart.
+  host->SetStoreDrm({{4300, "denuvo"}});
+  for (int i = 0; i < 200 && !f.Logged("store drm app=4300 unknown->denuvo"); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  CHECK(f.Logged("store drm app=4300 unknown->denuvo"));
+  for (int round = 0; round < 2; ++round) {
+    host->Play(4300);
+    const auto played =
+        WaitFor(*host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30);
+    if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+    CHECK(played.handoff_ready);
+    CHECK(Read(profile).find("\nenv = PW_SYSCALL_DISPATCH=1\n") != std::string::npos);
+    host->Shutdown();
+    if (round == 1) break;
+    host = std::make_unique<RuntimeHost>(f.config);
+    CHECK(host->Start());
+    CHECK(WaitFor(*host, Started).kit_available);
+  }
+  // A page that no longer names it turns it off again.
+  host = std::make_unique<RuntimeHost>(f.config);
+  CHECK(host->Start());
+  CHECK(WaitFor(*host, Started).kit_available);
+  host->SetStoreDrm({{4300, "none"}});
+  for (int i = 0; i < 200 && !f.Logged("store drm app=4300 denuvo->none"); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  host->Play(4300);
+  CHECK(WaitFor(*host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4300); }, 30)
+            .handoff_ready);
+  CHECK(Read(profile).find("PW_SYSCALL_DISPATCH") == std::string::npos);
+  host->Shutdown();
+}
+
 // A Ubisoft Connect game its pack doesn't list, or any while the pack is missing, is an ordinary game: prepared and
 // played as before, with nothing staged, downloaded or refused.
 void UbisoftGamesThePackDoesNotServeAreUntouched() {
@@ -13858,6 +13920,7 @@ int main(int argc, char** argv) {
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, true);
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, false, true);
   UbisoftConnectAutomaticFollowsSteamPage();
+  DrmSystemCallsFollowSteamPage();
   UbisoftGamesThePackDoesNotServeAreUntouched();
   UbisoftConnectChoiceServesAnyGame();
   PublisherProgramReachesAPreparedGame();

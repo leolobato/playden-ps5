@@ -569,6 +569,18 @@ void MovedRecordsRewriteTogetherAndKeepTheirMark() {
   CHECK(by_page.Update(paged).ok());
   const auto unpaged = storage.ReadDurable("installs.json", 1 << 20);
   CHECK(unpaged.ok() && std::string(unpaged.value().begin(), unpaged.value().end()).find("store_publisher") == std::string::npos);
+
+  // What it says about Denuvo, the same way.
+  auto drm = *by_page.Find("install-a"); drm.store_drm = "denuvo";
+  auto odd_drm = drm; odd_drm.store_drm = "securom";
+  CHECK(!by_page.Update(odd_drm).ok());
+  CHECK(by_page.Update(drm).ok());
+  RuntimeInstallRepository by_drm(storage, "installs.json", Free);
+  CHECK(by_drm.Load().ok() && by_drm.Find("install-a")->store_drm == "denuvo" && by_drm.Find("install-b")->store_drm.empty());
+  drm.store_drm.clear();
+  CHECK(by_drm.Update(drm).ok());
+  const auto undrm = storage.ReadDurable("installs.json", 1 << 20);
+  CHECK(undrm.ok() && std::string(undrm.value().begin(), undrm.value().end()).find("store_drm") == std::string::npos);
 }
 
 std::string ReadText(const std::string& path) {

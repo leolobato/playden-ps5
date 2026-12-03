@@ -156,6 +156,12 @@ struct KitCapabilities {
   // waits for its update like helper_launcher_identity.
   bool subpage_fixes = false;
   bool subpage_fixes_needs_update = false;
+  // [debug] env PW_SYSCALL_DISPATCH=1 opts the game into kstuff-ng's syscall dispatch, which copy protection that makes
+  // its own system calls (Denuvo) needs (kKitSyscallDispatch, prospero-win patch 1053): the DRM system calls row.
+  // Runtime kits 0.38 to 0.40 dispatch for every game and have no such switch. An older title's Wine ignores the
+  // variable, so the row waits for its update like subpage_fixes.
+  bool syscall_dispatch = false;
+  bool syscall_dispatch_needs_update = false;
   // [input] map = 1 and a controller layout's lines (kKitInputMap): the Controller layout row. Counts only for a title
   // that runs this kit's runtime, like display_120hz.
   bool input_map = false;
@@ -615,6 +621,9 @@ struct ProfileTarget {
   std::string helper_identity;
   // True when the game uses Steam CEG DRM: [helper] runs steam-ceg.exe instead of steam.exe.
   bool steam_ceg = false;
+  // True when the game's Steam page names Denuvo (RuntimeInstall::store_drm): DRM system calls = Automatic turns them
+  // on.
+  bool denuvo = false;
   // Arguments a publisher's pack adds after the game's own (its default title's program_args, for a game the player
   // turned the publisher on for: -upc_session_id for Ubisoft Connect). Empty: none.
   std::string publisher_arguments;
@@ -1100,6 +1109,9 @@ inline constexpr const char* kKitLaunchArguments4096 = "launch-arguments-4096";
 // large-address-aware flag would; older titles refuse the variable.
 inline constexpr const char* kKitLargeAddressAware = "wine-large-address-aware";
 inline constexpr const char* kKitNsiproxySwitch = "nsiproxy-switch";
+// The title's Wine opts into kstuff-ng's syscall dispatch only when [debug] env sets PW_SYSCALL_DISPATCH=1 (prospero-win
+// patch 1053). Older titles of kits 0.38 to 0.40 dispatch for every game, and older ones for none.
+inline constexpr const char* kKitSyscallDispatch = "syscall-dispatch";
 // The title takes WINE_PS5_PARK_FILES and WINE_PS5_CACHED_FILES in [environment]: the in-process server's open-file
 // budgets. Older titles refuse them.
 inline constexpr const char* kKitEnvironmentFileBudgets = "environment-file-budgets";

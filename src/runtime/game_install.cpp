@@ -184,6 +184,8 @@ playden::GameId RequestGame(const playden::GameId& game, std::uint32_t runtime_n
 
 // RuntimeInstall::store_publisher: "none", or a publisher whose pack serves only the games it lists.
 bool IsStorePublisher(const std::string& value) { return value == "none" || value == "ubisoft"; }
+// RuntimeInstall::store_drm: "none", or "denuvo".
+bool IsStoreDrm(const std::string& value) { return value == "none" || value == "denuvo"; }
 
 bool ValidRecord(const RuntimeInstall& record) {
   if (record.schema_version != 1 || !IsDescriptorId(record.install_id) ||
@@ -212,6 +214,7 @@ bool ValidRecord(const RuntimeInstall& record) {
   if (!record.setup_program.empty() && !IsRelativeLaunchPath(record.setup_program)) return false;
   if (!record.steam_install_dir.empty() && !IsProsperoSteamInstallDir(record.steam_install_dir)) return false;
   if (!record.store_publisher.empty() && !IsStorePublisher(record.store_publisher)) return false;
+  if (!record.store_drm.empty() && !IsStoreDrm(record.store_drm)) return false;
   return true;
 }
 
@@ -314,6 +317,10 @@ std::optional<RuntimeInstall> ParseRecord(const JsonValue& value, RepositoryErro
     if (!named->is_string() || named->text().empty()) return std::nullopt;
     record.store_publisher = named->text();
   }
+  if (const auto* drm = value.Find("store_drm")) {
+    if (!drm->is_string() || drm->text().empty()) return std::nullopt;
+    record.store_drm = drm->text();
+  }
   if (!ValidRecord(record)) return std::nullopt;
   return record;
 }
@@ -362,6 +369,10 @@ void WriteRecord(TextOutput& output, const RuntimeInstall& record) {
   if (!record.store_publisher.empty()) {
     output << ',';
     StringField(output, "store_publisher", record.store_publisher, false);
+  }
+  if (!record.store_drm.empty()) {
+    output << ',';
+    StringField(output, "store_drm", record.store_drm, false);
   }
   output << '}';
 }
@@ -712,6 +723,7 @@ RepositoryResult<RuntimeInstall> RuntimeInstallRepository::Reserve(const Reserve
   candidate.volume_id = request.volume_id;
   candidate.steam_install_dir = request.steam_install_dir;
   candidate.store_publisher = request.store_publisher;
+  candidate.store_drm = request.store_drm;
   if (!NormalizeLaunchPaths(candidate))
     return RepositoryResult<RuntimeInstall>::Failure(RepositoryError::kInvalidRecord,
         "launch paths must remain within the game install");

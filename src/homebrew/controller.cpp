@@ -1160,6 +1160,22 @@ void Controller::TickRuntime() {
     for (const auto& [id, value] : store_publishers_)
       if (const auto number = NumberIn(*numbers_shared, id)) store_publishers[number] = value;
     runtime_->SetStorePublishers(std::move(store_publishers));
+    // And about Denuvo.
+    std::map<std::uint32_t, std::string> store_drm;
+    for (const auto& [id, value] : store_drm_)
+      if (const auto number = NumberIn(*numbers_shared, id)) store_drm[number] = value;
+    runtime_->SetStoreDrm(std::move(store_drm));
+    // A game prepared before Playden read its page for Denuvo (an older Playden) has its page read now, so DRM system
+    // calls = Automatic finds out before its next Play.
+    // One game every two seconds, so a long list never fills the queue that the page the player opens goes through.
+    if (store_details_ && std::chrono::steady_clock::now() >= store_drm_backfill_at_)
+      for (const auto& install : numbers_shared->installs)
+        if (install.game.store == Store::kSteam && install.store_drm.empty() && !store_drm_.count(install.game) &&
+            store_drm_backfilled_.insert(install.game).second) {
+          store_details_->Request(install.game);
+          store_drm_backfill_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+          break;
+        }
   }
   // A quit to Home waits for the running preparation; the queued ones would be cut off.
   runtime_->HoldPreparations(model_.state().quit_waiting);
@@ -3089,6 +3105,8 @@ void Controller::TickStoreDetails() {
           runtime::StoreNoticesNamePublisher(runtime::Publisher::kUbisoft, details.account_notice, details.drm_notice)
               ? "ubisoft"
               : "none";
+    if (details.id.store == Store::kSteam)
+      store_drm_[details.id] = runtime::StoreNoticeNamesDenuvo(details.drm_notice) ? "denuvo" : "none";
     model_.UpdateStoreDetails(details.id, std::move(details.description), std::move(details.genres),
                               std::move(details.controller_support), details.vac, std::move(details.drm_notice),
                               std::move(details.account_notice));
@@ -3463,6 +3481,8 @@ void Controller::SubmitPrepare(GameId id, bool announce) {
     request.store_publisher = named->second;
   else if (steam && store_details_)
     store_details_->Request(id);
+  // Whether it names Denuvo (Game settings › DRM system calls = Automatic): read with the same page.
+  if (const auto drm = store_drm_.find(id); steam && drm != store_drm_.end()) request.store_drm = drm->second;
   if (!steam) {
     if (!from_record) request.launch_reason = "Choose the program that starts this game in Game settings.";
   } else if (const auto reason = launch_options_reason_.find(id); reason != launch_options_reason_.end()) {
