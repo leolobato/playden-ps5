@@ -5372,7 +5372,7 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
     kit.subpage_fixes = false;
     kit.subpage_fixes_needs_update = true;
   }
-  // No kit has syscall-dispatch yet: the first that does is past 0.40.
+  // Kit 0.41 is the first with syscall-dispatch (Wine 1053).
   if (lacks({0, 41}) && kit.syscall_dispatch) {
     kit.syscall_dispatch = false;
     kit.syscall_dispatch_needs_update = true;
