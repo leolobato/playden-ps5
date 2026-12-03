@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.39, installed as playden-kit. Kit 0.38 with Wine and the any-title shell of prospero-win 878e2e3. Wine 1051 trusts the code-signing roots TLS bundles leave out, so Metal Gear Solid V gets past \"Failed to load SteamAPI\" (wintrust.dll); the PS5 audio mixer takes streams of up to 18 channels, so a game whose spatial audio opens 12 channels gets sound (Sonic Racing: CrossWorlds, compat #107; wineps5.prx). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8). Bottles need no Recreate.",
-    "manifest_sha256": "19542a5ea2909149331c6ffa7bbdc23fad8442113bf32cb9b05b170d98dbd802",
-    "files_sha256": "57b1cf56c15bdf7d4e8a25a48696fed0a489b3e6be054f2a99d0731956876b19",
+    "status": "Kit 0.40, installed as playden-kit. Kit 0.39 with Wine and the any-title shell of prospero-win 18fad5e. Wine 1052 implements D3DX11CreateShaderResourceViewFromMemory, so a game that loads textures from memory through D3DX11 gets them instead of a stub (Mystara, #1414; d3dx11_43.dll). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8). Bottles need no Recreate.",
+    "manifest_sha256": "d4e51dde506a4971c912c0d2701aff2684c431ff3ada27691eccab42af5b13e7",
+    "files_sha256": "c17c935bb8d30c65e8a9f128fafde89ca4db99f44da1ca1a1570b6e32a62d273",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -284,9 +284,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "878e2e38ec117eec7b45718a4eee61e0e2043b22",
-    "runtime_artifact_revision": "878e2e3-kit-0.39",
-    "runtime_inventory_source": "Kit 0.39: staged by kits/kit-0.39/stage.py in the kit archive: kit 0.38 with the modules that differ in a release cross build of 878e2e3 with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-039-2): wineps5.prx and wintrust.dll (x86-64 and i386, also in the template's system32 and syswow64); PE modules compared with kit 0.38's own cross build of e16e84f (wine-ps5-038-3). The any-title shell is built from a clean clone of 878e2e3; its Zink files and the built-in recipe are kit 0.38's byte for byte. Earlier kits: see this file's git history.",
+    "wrapper_revision": "18fad5e2346d6b787ccc86206dddeda864655d9a",
+    "runtime_artifact_revision": "18fad5e-kit-0.40",
+    "runtime_inventory_source": "Kit 0.40: staged by kits/kit-0.40/stage.py in the kit archive: kit 0.39 with the modules that differ in a release cross build of 18fad5e with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-040-1): d3dx11_43.dll (x86-64 and i386, also in the template's system32 and syswow64); PE modules compared with kit 0.39's own cross build of 878e2e3 (wine-ps5-039-2). The any-title shell is built from a clean clone of 18fad5e; its Zink files and the built-in recipe are kit 0.39's byte for byte. Earlier kits: see this file's git history.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
