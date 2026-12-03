@@ -108,6 +108,7 @@ int main(int argc, char** argv) {
   bool outage = false;
   bool collections_down = false;
   int catalog_fetches = 0;
+  std::string game1_process_names;  // Game1's catalog ProcessNames, when set
 
   // Build a JSON BuildPatch manifest (UE 3-digit little-endian byte blobs) where TWO files share ONE 4096-byte chunk
   // (compressed size 1024) -> download_bytes (1024) != install_bytes (8192)!
@@ -177,7 +178,11 @@ int main(int argc, char** argv) {
       ++catalog_fetches;
       if (req.url.find(kGame1) != std::string::npos) {
         return Json(200,
-                    R"({"11111111111111111111111111111111":{"id":"11111111111111111111111111111111","namespace":"ns1","title":"Delores","description":" delores ","keyImages":[{"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/offer/ns1/tall.jpg"},{"type":"DieselGameBox","url":"https://cdn1.epicgames.com/offer/ns1/wide.jpg"}],"categories":[{"path":"games"}],"customAttributes":{"FolderName":{"value":"Delores"},"AdditionalCommandLine":{"value":"-epicextra"}}}})");
+                    R"({"11111111111111111111111111111111":{"id":"11111111111111111111111111111111","namespace":"ns1","title":"Delores","description":" delores ","keyImages":[{"type":"DieselGameBoxTall","url":"https://cdn1.epicgames.com/offer/ns1/tall.jpg"},{"type":"DieselGameBox","url":"https://cdn1.epicgames.com/offer/ns1/wide.jpg"}],"categories":[{"path":"games"}],"customAttributes":{"FolderName":{"value":"Delores"},"AdditionalCommandLine":{"value":"-epicextra"})" +
+                        (game1_process_names.empty()
+                             ? std::string()
+                             : R"(,"ProcessNames":{"value":")" + game1_process_names + R"("})") +
+                        "}}}");
       }
       return Json(200,
                   R"({"33333333333333333333333333333333":{"id":"33333333333333333333333333333333","namespace":"ns1","title":"Delores DLC","mainGameItem":{"id":"11111111111111111111111111111111"},"categories":[{"path":"addons"}]}})");
@@ -295,6 +300,29 @@ int main(int argc, char** argv) {
   CHECK(d1.download_bytes == 1024u && d1.install_bytes == 8192u);
   CHECK(d1.launches.size() == 1 && d1.launches[0].executable == "Binaries/Win64/Game1.exe");
   CHECK(d1.launches[0].arguments == "-windowed -epicextra");
+
+  // A game that runs as programs its build doesn't have (League of Legends: the build is Riot's installer) has no
+  // size: the build's is the installer's, not the game's. A build with one of the programs keeps its sizes.
+  for (const auto& [names, sized] : {std::pair<std::string, bool>{"LeagueClientUx.exe", false},
+                                     std::pair<std::string, bool>{"Helper.exe, GAME1.EXE", true}}) {
+    {
+      std::lock_guard<std::mutex> lk(mu);
+      game1_process_names = names;
+    }
+    const auto fresh_root = root / ("details-" + std::to_string(sized));  // no cached catalog item
+    std::filesystem::create_directories(fresh_root);
+    EpicDetailsSource fresh(session, [&] { return tx; }, fresh_root.string());
+    fresh.RequestFirst(GameId{Store::kEpic, kGame1}, 1);
+    const auto d = WaitDetails(fresh);
+    CHECK(d.available && d.windows_installable);
+    CHECK(d.download_bytes.has_value() == sized && d.install_bytes.has_value() == sized);
+    if (sized) CHECK(d.download_bytes == 1024u && d.install_bytes == 8192u);
+    fresh.Shutdown();
+  }
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    game1_process_names.clear();
+  }
 
   details.RequestFirst(GameId{Store::kEpic, kGame2Ovt}, 1);
   const auto d2 = WaitDetails(details);

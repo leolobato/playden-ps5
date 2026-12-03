@@ -983,6 +983,25 @@ std::uint64_t Manifest::TotalInstallBytes() const {
   return sum;
 }
 
+bool ManifestHasProgram(const Manifest& manifest, const std::vector<std::string>& names) {
+  for (const auto& file : manifest.files) {
+    const auto slash = file.filename.find_last_of("/\\");
+    const std::string_view base =
+        slash == std::string::npos ? std::string_view(file.filename) : std::string_view(file.filename).substr(slash + 1);
+    for (const auto& name : names) {
+      if (name.size() != base.size()) continue;
+      bool same = true;
+      for (std::size_t i = 0; i < base.size() && same; ++i) {
+        char c = base[i];
+        if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+        same = c == name[i];
+      }
+      if (same) return true;
+    }
+  }
+  return false;
+}
+
 std::string Manifest::ChunkPath(const ChunkInfo& chunk) const {
   return ChunkRelativePath(chunk, meta.feature_level);
 }

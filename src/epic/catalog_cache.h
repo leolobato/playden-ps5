@@ -29,6 +29,8 @@ inline constexpr std::uint64_t kCatalogCacheTtlSeconds = 24 * 3600;
 struct CachedCatalogItem {
   std::uint64_t fetched_at_unix_seconds = 0;
   CatalogItem item;
+  // False for an item saved before the cache kept program names (format 1): its process_names say nothing.
+  bool process_names_known = true;
 };
 
 Bytes EncodeCatalogItem(const CachedCatalogItem& cached);

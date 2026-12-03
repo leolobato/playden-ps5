@@ -119,4 +119,7 @@ ManifestStatus ParseManifest(const void* data, std::size_t size,
 std::string ChunkRelativePath(const ChunkInfo& chunk, std::uint32_t feature_level);
 std::uint8_t JsonChunkGroupNumber(const Guid& guid);
 
+// Whether the build has a file named one of `names` (lower-case file names), in any folder, case ignored.
+bool ManifestHasProgram(const Manifest& manifest, const std::vector<std::string>& names);
+
 }  // namespace playden::epic

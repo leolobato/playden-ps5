@@ -34,6 +34,10 @@ struct LibraryRecord {
   std::string sandbox_type;
 };
 
+// How many program names a catalog item keeps, and how long one may be.
+inline constexpr std::size_t kMaxProcessNames = 32;
+inline constexpr std::size_t kMaxProcessNameBytes = 260;
+
 struct CatalogItem {
   std::string id;
   std::string namespace_id;
@@ -48,6 +52,9 @@ struct CatalogItem {
   std::string folder_name;
   std::string third_party_store;
   std::string additional_command_line;
+  // The programs the game runs as (ProcessNames and MainWindowProcessName), file names only, lower case. A build
+  // that has none of them only installs the game's own installer or launcher.
+  std::vector<std::string> process_names;
   bool can_run_offline = true;  // true unless CanRunOffline == "false"
   bool requires_ownership_token = false;
 

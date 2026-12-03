@@ -70,6 +70,32 @@ std::string AttributeValue(const json::Value& attrs, std::string_view key) {
   return val && val->is_string() ? val->text() : std::string{};
 }
 
+// The programs a catalog item names (ProcessNames, MainWindowProcessName): file names, lower case, each once. A
+// list that doesn't fit (too many names, one too long) comes back empty: it can't say a build lacks them all.
+std::vector<std::string> ProcessNames(const json::Value& attrs) {
+  std::vector<std::string> out;
+  for (const char* key : {"ProcessNames", "MainWindowProcessName"}) {
+    const std::string names = AttributeValue(attrs, key);
+    std::string_view rest(names);
+    while (!rest.empty()) {
+      const auto end = rest.find_first_of(",;");
+      std::string_view name = rest.substr(0, end);
+      rest = end == std::string_view::npos ? std::string_view() : rest.substr(end + 1);
+      const auto first = name.find_first_not_of(" \t\r\n");
+      if (first == std::string_view::npos) continue;
+      name = name.substr(first, name.find_last_not_of(" \t\r\n") - first + 1);
+      if (const auto slash = name.find_last_of("/\\"); slash != std::string_view::npos) name.remove_prefix(slash + 1);
+      if (name.empty()) continue;
+      if (name.size() > kMaxProcessNameBytes) return {};
+      std::string lower = LowerAscii(name);
+      if (std::find(out.begin(), out.end(), lower) != out.end()) continue;
+      if (out.size() == kMaxProcessNames) return {};
+      out.push_back(std::move(lower));
+    }
+  }
+  return out;
+}
+
 std::string PickImage(const json::Value* key_images, const std::vector<std::string_view>& preferred_types) {
   if (!key_images || !key_images->is_array()) return {};
   for (const auto wanted : preferred_types) {
@@ -305,6 +331,7 @@ CatalogResult ParseCatalogResponse(std::string_view body, std::string_view catal
     if (item.additional_command_line.empty()) {
       item.additional_command_line = AttributeValue(*attrs, "AdditionalCommandline");
     }
+    item.process_names = ProcessNames(*attrs);
     const std::string offline = LowerAscii(AttributeValue(*attrs, "CanRunOffline"));
     item.can_run_offline = (offline != "false");
     item.requires_ownership_token = (LowerAscii(AttributeValue(*attrs, "OwnershipToken")) == "true");

@@ -51,6 +51,7 @@ void TestDiskCacheAndSymlinkSafety(const std::filesystem::path& root) {
   entry.item.hero_url = "https://cdn2.unrealengine.com/offer/ns_delores/wide.jpg";
   entry.item.categories = {"games", "applications"};
   entry.item.folder_name = "Delores";
+  entry.item.process_names = {"leagueclientux.exe", "helper.exe"};
   entry.item.can_run_offline = true;
   entry.item.requires_ownership_token = false;
 
@@ -66,12 +67,39 @@ void TestDiskCacheAndSymlinkSafety(const std::filesystem::path& root) {
   CHECK(loaded->item.title == entry.item.title);
   CHECK(loaded->item.cover_url == entry.item.cover_url);
   CHECK(loaded->item.hero_url == entry.item.hero_url);
+  CHECK(loaded->item.process_names == entry.item.process_names);
   CHECK(!cache.Load("other_namespace", kIdDelores).has_value());
 
   // Non-Epic image host is refused by EncodeCatalogItem.
   CachedCatalogItem bad_art = entry;
   bad_art.item.cover_url = "https://evil.example.com/tall.jpg";
   CHECK(EncodeCatalogItem(bad_art).empty());
+
+  // A format 1 file (saved before program names) still reads, and says its program names are unknown.
+  {
+    CachedCatalogItem plain = entry;
+    plain.item.process_names.clear();
+    auto v1 = EncodeCatalogItem(plain);
+    CHECK(v1.size() > 21 + 5);
+    v1[8] = 1;                                      // format version
+    v1.erase(v1.end() - 5, v1.end() - 1);           // the empty program list's count, before the flags byte
+    const std::uint32_t payload = static_cast<std::uint32_t>(v1.size() - 17);
+    for (int i = 0; i < 4; ++i) v1[9 + i] = static_cast<std::uint8_t>(payload >> (8 * i));
+    std::uint32_t crc = 0xFFFFFFFFu;
+    for (std::size_t i = 17; i < v1.size(); ++i) {
+      crc ^= v1[i];
+      for (int bit = 0; bit < 8; ++bit) crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+    }
+    crc ^= 0xFFFFFFFFu;
+    for (int i = 0; i < 4; ++i) v1[13 + i] = static_cast<std::uint8_t>(crc >> (8 * i));
+    CachedCatalogItem old;
+    CHECK(DecodeCatalogItem(v1, &old));
+    CHECK(old.item.title == entry.item.title && old.item.process_names.empty() && !old.process_names_known);
+    CachedCatalogItem current;
+    CHECK(DecodeCatalogItem(EncodeCatalogItem(entry), &current) && current.process_names_known);
+    v1[8] = 3;  // a format this Playden doesn't know is refused
+    CHECK(!DecodeCatalogItem(v1, &old));
+  }
 
   // Corrupt payload byte -> rejected by CRC-32.
   auto raw = EncodeCatalogItem(entry);

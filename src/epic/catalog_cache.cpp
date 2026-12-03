@@ -25,7 +25,9 @@ using platform::DirectoryPolicy;
 using platform::ManagedDirectory;
 
 constexpr std::uint8_t kMagic[8] = {'P', 'D', 'E', 'P', 'I', 'C', 'C', 1};
-constexpr std::uint8_t kVersion = 1;
+// 2: the catalog item's program names. A format 1 file still reads, without them.
+constexpr std::uint8_t kVersion = 2;
+constexpr std::uint8_t kVersionWithoutProcessNames = 1;
 constexpr std::size_t kHeaderBytes = sizeof(kMagic) + 1 + 4 + 4;
 constexpr std::size_t kMaxTitleBytes = 512;
 constexpr std::size_t kMaxDescriptionBytes = 16 * 1024;
@@ -142,6 +144,10 @@ bool ValidCached(const CachedCatalogItem& cached) {
   for (const auto& cat : item.categories) {
     if (cat.empty() || cat.size() > 256) return false;
   }
+  if (item.process_names.size() > kMaxProcessNames) return false;
+  for (const auto& name : item.process_names) {
+    if (name.empty() || name.size() > kMaxProcessNameBytes || name != LowerAscii(name)) return false;
+  }
   return true;
 }
 
@@ -204,6 +210,7 @@ Bytes EncodeCatalogItem(const CachedCatalogItem& cached) {
   PutString(payload, item.folder_name);
   PutString(payload, item.third_party_store);
   PutString(payload, item.additional_command_line);
+  PutStringList(payload, item.process_names);
   const std::uint8_t flags =
       (item.can_run_offline ? 0x01u : 0u) | (item.requires_ownership_token ? 0x02u : 0u);
   payload.push_back(flags);
@@ -225,7 +232,8 @@ bool DecodeCatalogItem(const Bytes& bytes, CachedCatalogItem* cached) {
   for (std::size_t i = 0; i < sizeof(kMagic); ++i) {
     if (bytes[i] != kMagic[i]) return false;
   }
-  if (bytes[sizeof(kMagic)] != kVersion) return false;
+  const std::uint8_t version = bytes[sizeof(kMagic)];
+  if (version != kVersion && version != kVersionWithoutProcessNames) return false;
   const std::uint32_t payload_size = Get32(bytes.data() + sizeof(kMagic) + 1);
   const std::uint32_t crc = Get32(bytes.data() + sizeof(kMagic) + 5);
   if (payload_size != bytes.size() - kHeaderBytes) return false;
@@ -251,6 +259,8 @@ bool DecodeCatalogItem(const Bytes& bytes, CachedCatalogItem* cached) {
       !TakeString(bytes, &offset, kMaxFieldBytes, &item.folder_name) ||
       !TakeString(bytes, &offset, kMaxFieldBytes, &item.third_party_store) ||
       !TakeString(bytes, &offset, kMaxFieldBytes, &item.additional_command_line) ||
+      (version == kVersion &&
+       !TakeStringList(bytes, &offset, kMaxProcessNames, kMaxProcessNameBytes, &item.process_names)) ||
       bytes.size() - offset != 1) {
     return false;
   }
@@ -258,6 +268,7 @@ bool DecodeCatalogItem(const Bytes& bytes, CachedCatalogItem* cached) {
   if ((flags & ~0x03u) != 0) return false;
   item.can_run_offline = (flags & 0x01u) != 0;
   item.requires_ownership_token = (flags & 0x02u) != 0;
+  decoded.process_names_known = version == kVersion;
   if (!ValidCached(decoded)) return false;
   *cached = std::move(decoded);
   return true;

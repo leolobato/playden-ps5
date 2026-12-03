@@ -420,7 +420,9 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
   const auto asset = found_asset->second;
 
   std::optional<epic::CatalogItem> catalog;
-  if (auto cached = catalog_cache_.Load(asset.namespace_id, asset.catalog_item_id)) {
+  // An item saved before the cache kept program names is read again: the page's sizes depend on them.
+  auto cached = catalog_cache_.Load(asset.namespace_id, asset.catalog_item_id);
+  if (cached && cached->process_names_known) {
     catalog = std::move(cached->item);
   } else {
     auto cfg = session_.config();
@@ -434,6 +436,8 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     } else if (fetched.status == epic::ApiStatus::kNotFound) {
       token.Wipe();
       return not_installable(kNoWindowsReason, "catalog_missing");
+    } else if (cached) {
+      catalog = std::move(cached->item);  // Epic didn't answer: the older saved item still does
     } else {
       token.Wipe();
       out.failed = true;
@@ -491,17 +495,23 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     return not_installable(kNoWindowsReason, "no_launch_exe");
   }
 
+  // The game runs as programs this build doesn't have: the build is the game's own installer or launcher (League of
+  // Legends: Riot's installer), which fetches the game later. Its size isn't the game's, so none is given.
+  const bool installer_only =
+      !catalog->process_names.empty() && !epic::ManifestHasProgram(manifest, catalog->process_names);
   const auto sizes = epic::MeasureManifestSelection(manifest);
   out.available = true;
   out.windows_installable = true;
-  out.download_bytes = sizes.download_bytes;
-  out.install_bytes = sizes.install_bytes;
+  if (!installer_only) {
+    out.download_bytes = sizes.download_bytes;
+    out.install_bytes = sizes.install_bytes;
+  }
   out.install_dir = catalog->folder_name;
   LaunchOption launch;
   launch.executable = std::move(launch_exe);
   launch.arguments = JoinArguments(manifest.meta.launch_command, catalog->additional_command_line);
   out.launches.push_back(std::move(launch));
-  Log("details result=ok");
+  Log(installer_only ? "details result=ok sizes=installer_only" : "details result=ok");
   if (record) {
     // Builds are opaque: another build version or another manifest is an update.
     const char* update = "none";

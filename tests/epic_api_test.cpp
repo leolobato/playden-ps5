@@ -99,7 +99,9 @@ void TestAssetsRecordsAndCatalog() {
             "FolderName": {"type": "STRING", "value": "Delores"},
             "CanRunOffline": {"type": "STRING", "value": "false"},
             "OwnershipToken": {"type": "STRING", "value": "true"},
-            "AdditionalCommandLine": {"type": "STRING", "value": "-windowed"}
+            "AdditionalCommandLine": {"type": "STRING", "value": "-windowed"},
+            "ProcessNames": {"type": "STRING", "value": "LeagueClientUx.exe, Bin/Helper.EXE,,LeagueClientUx.exe"},
+            "MainWindowProcessName": {"type": "STRING", "value": "leagueclientux.exe"}
           }
         }
       })",
@@ -108,6 +110,25 @@ void TestAssetsRecordsAndCatalog() {
   CHECK(cat.item.title == "Delores" && cat.item.developer == "Terrible Toybox");
   CHECK(cat.item.cover_url == "https://cdn1.epicgames.com/delores/tall.jpg");
   CHECK(cat.item.hero_url == "https://cdn2.unrealengine.com/delores/wide.jpg");
+  // Program names: both attributes, file names only, lower case, each once.
+  CHECK((cat.item.process_names == std::vector<std::string>{"leagueclientux.exe", "helper.exe"}));
+  {
+    const auto with_names = [](const std::string& names) {
+      return ParseCatalogResponse(
+                 R"({"0f8fad5bd9cb469fa16570867728950e":{"id":"0f8fad5bd9cb469fa16570867728950e","title":"G",)"
+                 R"("customAttributes":{"ProcessNames":{"value":")" + names + R"("},)"
+                 R"("MainWindowProcessName":{"value":"Main.exe"}}}})",
+                 "0f8fad5bd9cb469fa16570867728950e")
+          .item.process_names;
+    };
+    // Semicolons separate too; spaces, tabs and line breaks around a name go; a Windows path keeps its file name.
+    CHECK((with_names(R"(A.exe;  B.exe\r\n, C:\\Games\\D.EXE)") ==
+           std::vector<std::string>{"a.exe", "b.exe", "d.exe", "main.exe"}));
+    // Too many names to keep: the list says nothing rather than leave out the one the build has.
+    std::string many;
+    for (std::size_t i = 0; i < kMaxProcessNames; ++i) many += "p" + std::to_string(i) + ".exe,";
+    CHECK(with_names(many).empty());
+  }
   CHECK(!cat.item.can_run_offline && cat.item.requires_ownership_token && !cat.item.is_dlc());
   CHECK(cat.item.dlc_catalog_ids == std::vector<std::string>{"7c9e6679742540de944be07fc1f90ae7"});
   CHECK(cat.item.additional_command_line == "-windowed");
