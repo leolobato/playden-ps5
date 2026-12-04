@@ -20,6 +20,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <set>
 
@@ -137,8 +138,31 @@ std::string RootFolder(const GameSaveLocation& location, SaveRoot root) {
   return root == SaveRoot::kGame ? location.game_root : location.prefix_root;
 }
 
+// The file or folder a path below a root names on this device. The emulator's Steam storage in the bottle stands for the
+// account's Steam storage, which is elsewhere when steam_user_root says so (an Online game: Valve's client folder).
+std::string Physical(const GameSaveLocation& location, SaveRoot root, const std::string& path) {
+  const std::string steam = kEmulatorUserData;
+  if (root == SaveRoot::kPrefix && !location.steam_user_root.empty() && !location.prefix_root.empty() &&
+      path.compare(0, steam.size(), steam) == 0 && (path.size() == steam.size() || path[steam.size()] == '/'))
+    return location.steam_user_root + path.substr(steam.size());
+  const auto base = RootFolder(location, root);
+  return path.empty() ? base : base + "/" + path;
+}
+
 std::string Absolute(const GameSaveLocation& location, const LocalSavePath& local) {
-  return RootFolder(location, local.root) + "/" + local.path;
+  return Physical(location, local.root, local.path);
+}
+
+// Where the account's Steam storage is on this device, as the baseline records it: empty for the emulator's folder in the
+// bottle, which stays the same folder when the bottle moves (Keep saves renames it).
+std::string SteamUserFolder(const GameSaveLocation& location) {
+  return location.prefix_root.empty() ? std::string() : location.steam_user_root;
+}
+
+bool InSteamUserFolder(const SaveRule& rule) {
+  const std::string steam = kEmulatorUserData;
+  return rule.root == SaveRoot::kPrefix && rule.directory.compare(0, steam.size(), steam) == 0 &&
+         (rule.directory.size() == steam.size() || rule.directory[steam.size()] == '/');
 }
 
 // Size and SHA-1 of a file, hashed in chunks so large saves are never held in memory whole.
@@ -172,10 +196,10 @@ std::optional<FileFact> Fingerprint(const std::string& path) {
 }
 
 // Files below a rule's folder (relative to the save root). Playden's own staging names are skipped.
-void Enumerate(const std::string& root, const std::string& relative, bool recursive, int depth,
+void Enumerate(const GameSaveLocation& location, SaveRoot root, const std::string& relative, bool recursive, int depth,
                std::vector<std::string>* out) {
   if (depth > 16 || out->size() >= kMaxLocalSaveFiles) return;
-  const auto folder = relative.empty() ? root : root + "/" + relative;
+  const auto folder = Physical(location, root, relative);
   DIR* directory = opendir(folder.c_str());
   if (!directory) return;
   while (dirent* entry = readdir(directory)) {
@@ -185,9 +209,9 @@ void Enumerate(const std::string& root, const std::string& relative, bool recurs
       continue;
     const auto child = relative.empty() ? name : relative + "/" + name;
     struct stat info {};
-    if (stat((root + "/" + child).c_str(), &info) != 0) continue;
+    if (stat((folder + "/" + name).c_str(), &info) != 0) continue;
     if (S_ISDIR(info.st_mode)) {
-      if (recursive) Enumerate(root, child, recursive, depth + 1, out);
+      if (recursive) Enumerate(location, root, child, recursive, depth + 1, out);
     } else if (S_ISREG(info.st_mode)) {
       out->push_back(child);
       if (out->size() >= kMaxLocalSaveFiles) break;
@@ -202,6 +226,9 @@ struct Baseline {
   std::uint64_t change_number = 0;
   std::map<std::string, FileFact> files;  // by lowercased remote name
   bool uploaded = false;  // this console has changed this game's Cloud saves before
+  // Where the account's Steam storage was (SteamUserFolder) when the files were in step; empty for the emulator's folder
+  // in the bottle, as in every baseline from before it was recorded.
+  std::string steam_user;
 };
 
 std::string Lower(std::string text) {
@@ -221,6 +248,7 @@ Baseline LoadBaseline(const std::string& state_root) {
     if (text.rfind("account=", 0) == 0) baseline.account_key = text.substr(8);
     else if (text.rfind("change=", 0) == 0) baseline.change_number = std::strtoull(text.c_str() + 7, nullptr, 10);
     else if (text == "uploaded=1") baseline.uploaded = true;
+    else if (text.rfind("steam_user=", 0) == 0) baseline.steam_user = text.substr(11);
     else {
       const auto first = text.find('\t');
       const auto second = first == std::string::npos ? std::string::npos : text.find('\t', first + 1);
@@ -240,9 +268,9 @@ Baseline LoadBaseline(const std::string& state_root) {
 }
 
 bool SaveBaseline(const std::string& state_root, const std::string& account_key, std::uint64_t change_number,
-                  const std::vector<std::pair<std::string, FileFact>>& files, bool uploaded) {
+                  const std::vector<std::pair<std::string, FileFact>>& files, bool uploaded, const std::string& steam_user) {
   std::string text = "version=1\naccount=" + account_key + "\nchange=" + std::to_string(change_number) + "\n" +
-                     (uploaded ? "uploaded=1\n" : "");
+                     (uploaded ? "uploaded=1\n" : "") + (steam_user.empty() ? "" : "steam_user=" + steam_user + "\n");
   for (const auto& [name, fact] : files)
     text += Hex(fact.sha1.data(), fact.sha1.size()) + "\t" + std::to_string(fact.size) + "\t" + name + "\n";
   return WriteFileAtomic(state_root + "/" + kBaselineFile, std::vector<std::uint8_t>(text.begin(), text.end()));
@@ -299,7 +327,9 @@ void PruneBackups(const std::string& state_root) {
   while (names.size() > kKeptBackups) {
     // Backups are only ever Playden's copies; remove the oldest folder tree.
     std::vector<std::string> files;
-    Enumerate(folder + "/" + names.front(), "", true, 0, &files);
+    GameSaveLocation backup;
+    backup.game_root = folder + "/" + names.front();
+    Enumerate(backup, SaveRoot::kGame, "", true, 0, &files);
     for (const auto& file : files) std::remove((folder + "/" + names.front() + "/" + file).c_str());
     std::vector<std::string> stack = {folder + "/" + names.front()};
     // Remove now-empty folders deepest first.
@@ -343,7 +373,7 @@ struct SaveIndex {
   std::string account_key;
   std::uint64_t change_number = 0;
   // The folders the files were found in: a reinstall (game folder back, new bottle) changes them.
-  std::string game_root, prefix_root;
+  std::string game_root, prefix_root, steam_user_root;
   std::vector<SaveRule> rules;
   LocalFiles files;
 };
@@ -366,7 +396,7 @@ LocalFiles ScanLocal(const GameSaveLocation& location, const SavePaths& paths, c
     const auto root = RootFolder(location, rule.root);
     if (root.empty()) continue;
     std::vector<std::string> found;
-    Enumerate(root, rule.directory, rule.recursive, 0, &found);
+    Enumerate(location, rule.root, rule.directory, rule.recursive, 0, &found);
     for (const auto& path : found) candidates.push_back({rule.root, path});
   }
   candidates.insert(candidates.end(), known.begin(), known.end());
@@ -398,7 +428,8 @@ bool WriteIndex(const GameSaveLocation& location, const std::string& account_key
                 const std::vector<SaveRule>& rules, const LocalFiles& files) {
   const auto root = [](SaveRoot value) { return value == SaveRoot::kGame ? "g" : "p"; };
   std::string text = "version=1\naccount=" + account_key + "\nchange=" + std::to_string(change_number) + "\ngame_root=" +
-                     location.game_root + "\nprefix_root=" + location.prefix_root + "\n";
+                     location.game_root + "\nprefix_root=" + location.prefix_root + "\n" +
+                     (location.steam_user_root.empty() ? "" : "steam_user_root=" + location.steam_user_root + "\n");
   for (const auto& rule : rules)
     text += std::string("rule\t") + root(rule.root) + "\t" + (rule.recursive ? "1" : "0") + "\t" + rule.directory + "\t" +
             rule.pattern + "\t" + rule.cloud_prefix + "\n";
@@ -431,6 +462,8 @@ SaveIndex LoadIndex(const std::string& state_root) {
       index.game_root = line.substr(10);
     } else if (line.rfind("prefix_root=", 0) == 0) {
       index.prefix_root = line.substr(12);
+    } else if (line.rfind("steam_user_root=", 0) == 0) {
+      index.steam_user_root = line.substr(16);
     } else if (line.rfind("rule\t", 0) == 0) {
       const auto fields = SplitTabs(line.substr(5), 5);
       if (fields.size() != 5 || (fields[0] != "g" && fields[0] != "p")) return index;
@@ -585,6 +618,17 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
   const bool trusted = baseline.loaded && baseline.account_key == plan.account_key;
   if (!trusted) baseline.files.clear();
   plan.requires_account_confirmation = !trusted;
+  // The account's Steam storage moved since the files were in step (the game was switched to or from Steam features =
+  // Online): what the last sync knew is about the other folder, so its files sync as on a first sync here. Without this
+  // the Cloud copies would look deleted here, and Playden would offer to delete them (#1435).
+  const auto steam_user = SteamUserFolder(location);
+  if (baseline.steam_user != steam_user)
+    for (auto it = baseline.files.begin(); it != baseline.files.end();) {
+      const auto local = paths.LocalFor(it->first);
+      const bool moved = local && local->root == SaveRoot::kPrefix &&
+                         InSteamUserFolder({SaveRoot::kPrefix, local->path, "*", true, ""});
+      it = moved ? baseline.files.erase(it) : std::next(it);
+    }
 
   // Every slot either side knows about, keyed by local identity.
   std::map<std::string, Decision> slots;
@@ -618,7 +662,7 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
     std::vector<std::string> found;
     const auto root = RootFolder(location, rule.root);
     if (root.empty()) continue;
-    Enumerate(root, rule.directory, rule.recursive, 0, &found);
+    Enumerate(location, rule.root, rule.directory, rule.recursive, 0, &found);
     for (const auto& path : found) candidates.push_back({rule.root, path});
   }
   for (const auto& [key, slot] : slots) candidates.push_back(slot.local);
@@ -759,7 +803,7 @@ CloudPlan CloudSync::Check(const StoredSession& session, const GameSaveLocation&
   // Already in step: that is a baseline too, so the first later change on one side syncs without
   // asking. An empty agreement only refreshes a baseline this account already has.
   if (plan.status == PlanStatus::kUpToDate && (trusted || !agreed.empty()))
-    SaveBaseline(location.state_root, plan.account_key, plan.change_number, agreed, trusted && baseline.uploaded);
+    SaveBaseline(location.state_root, plan.account_key, plan.change_number, agreed, trusted && baseline.uploaded, steam_user);
   return plan;
 }
 
@@ -1144,7 +1188,7 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
   const auto before = LoadBaseline(location.state_root);
   const bool uploaded_before = before.loaded && before.account_key == plan.account_key && before.uploaded;
   SaveBaseline(location.state_root, plan.account_key, final_list->change_number, agreed,
-               uploaded_before || outcome.uploaded > 0 || outcome.removed_remote > 0);
+               uploaded_before || outcome.uploaded > 0 || outcome.removed_remote > 0, SteamUserFolder(location));
   // What each side holds now, for the game's Saves page.
   for (const auto& file : final_list->files) {
     if (file.state != RemoteState::kPresent || !by_name.count(Lower(file.name))) continue;
@@ -1191,7 +1235,8 @@ std::vector<Drift> CloudSync::QuickCheck(const StoredSession& session, const std
     indexes[index] = LoadIndex(locations[index].state_root);
     // Folders that moved (a reinstall, a new bottle) leave nothing to compare with.
     if (indexes[index].loaded && (indexes[index].game_root != locations[index].game_root ||
-                                  indexes[index].prefix_root != locations[index].prefix_root))
+                                  indexes[index].prefix_root != locations[index].prefix_root ||
+                                  indexes[index].steam_user_root != locations[index].steam_user_root))
       indexes[index].loaded = false;
     if (!indexes[index].loaded) continue;
     any = true;

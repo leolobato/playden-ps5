@@ -334,16 +334,47 @@ SteamClientInstallResult InstallSteamClient(const std::string& folder, const std
     RemoveTree(staging);
     return fail("cannot add Playden's Steam host");
   }
-  // An older or broken copy in the way goes; the client's state in it goes with it.
-  if (!RemoveTree(root)) {
+  // An older or broken copy in the way goes, and the client's state in it goes with it, except userdata: each account's
+  // Steam storage, where an Online game keeps its saves and Cloud saves sync (#1435). It moves into the new client. The
+  // earlier copy is set aside first, so a failure puts it back as it was; one set aside by a run that stopped halfway
+  // gives its userdata to this one.
+  const auto old = parent / (root.filename().string() + ".old");
+  const auto kept = staging / "userdata";
+  RemoveTree(kept);
+  if (IsFolder(old / "userdata") && !IsFolder(root / "userdata") && ::rename((old / "userdata").c_str(), kept.c_str()) != 0) {
+    const auto reason = std::string(std::strerror(errno));
+    RemoveTree(staging);
+    return fail("cannot keep the saves of the earlier client folder: " + reason);
+  }
+  if (!RemoveTree(old)) {
     RemoveTree(staging);
     return fail("cannot replace the earlier client folder");
   }
-  if (::rename(staging.c_str(), root.c_str()) != 0) {
+  struct stat existing {};
+  const bool had_root = ::lstat(root.c_str(), &existing) == 0;
+  if (had_root && ::rename(root.c_str(), old.c_str()) != 0) {
     const auto reason = std::string(std::strerror(errno));
     RemoveTree(staging);
+    return fail("cannot replace the earlier client folder: " + reason);
+  }
+  const auto put_back = [&] {
+    // Saves from a run that stopped halfway wait set aside for the next one.
+    if (IsFolder(kept) && (IsFolder(old) || ::mkdir(old.c_str(), 0777) == 0) && !IsFolder(old / "userdata"))
+      ::rename(kept.c_str(), (old / "userdata").c_str());
+    if (had_root) ::rename(old.c_str(), root.c_str());
+    RemoveTree(staging);
+  };
+  if (had_root && IsFolder(old / "userdata") && ::rename((old / "userdata").c_str(), kept.c_str()) != 0) {
+    const auto reason = std::string(std::strerror(errno));
+    put_back();
+    return fail("cannot keep the saves of the earlier client folder: " + reason);
+  }
+  if (::rename(staging.c_str(), root.c_str()) != 0) {
+    const auto reason = std::string(std::strerror(errno));
+    put_back();
     return fail("cannot put the client in place: " + reason);
   }
+  RemoveTree(old);
   for (const auto& zip : unpacked) ::unlink(zip.c_str());
   // Earlier clients beside it (named by their version) and their unpack folders go.
   if (DIR* listing = ::opendir(parent.c_str())) {

@@ -636,6 +636,15 @@ bool Controller::SessionActive(GameId id) const {
   const auto state = snapshot.launch->state;
   return state == LaunchState::kReadyToHandoff || state == LaunchState::kLaunching || state == LaunchState::kRunning;
 }
+// An Online game reads its Steam storage (ISteamRemoteStorage files, Cloud names without a root) where Valve's client
+// keeps it: userdata/<Steam3 account ID> in the client's folder, not the emulator's folder in the bottle (#1435). The
+// Cloud service adds the account it syncs as. Empty for any other game.
+std::string Controller::OnlineSteamClientUserdata(GameId id) const {
+  if (id.store != Store::kSteam || !runtime_ || !model_.SteamFeaturesOnline(id)) return {};
+  const auto folder = runtime_->Shared()->steam_client_folder;
+  return folder.empty() ? std::string() : folder + "/userdata";
+}
+
 std::optional<steam::CloudLocation> Controller::CloudLocationFor(GameId id, bool for_job) const {
   // A store without Cloud saves has nothing to sync: every request for its games is answered as such.
   if (saves_root_.empty() || !Traits(id.store).cloud_saves) return std::nullopt;
@@ -655,6 +664,7 @@ std::optional<steam::CloudLocation> Controller::CloudLocationFor(GameId id, bool
     // Not set up yet (or still being prepared): there is no bottle the game reads, so Cloud only
     // checks. Saves written anywhere else were never seen by the game (Mullet Mad Jack, #72).
     if (location.prefix_root.empty()) location.check_only = true;
+    else location.steam_client_userdata = OnlineSteamClientUserdata(id);
     return location;
   }
   // An uninstalled game's kept bottle: no game folder; a job only checks it.
@@ -663,6 +673,7 @@ std::optional<steam::CloudLocation> Controller::CloudLocationFor(GameId id, bool
     for (const auto& kept : kept_bottles_shared->kept_bottles)
       if (kept.game == id && !kept.data_root.empty()) {
         location.prefix_root = kept.data_root + "/library/prefixes/game";
+        location.steam_client_userdata = OnlineSteamClientUserdata(id);
         location.check_only = for_job;
         return location;
       }

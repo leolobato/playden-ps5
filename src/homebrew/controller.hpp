@@ -529,6 +529,7 @@ class Controller {
   std::vector<HeldCloudRequest> cloud_held_;
   // The Saves tab: its last result restored once; the quick check once per run and when the tab
   // opens (at most every two minutes); jobs wait for the console to say which titles run.
+  std::string OnlineSteamClientUserdata(GameId id) const;
   std::optional<steam::CloudLocation> CloudLocationFor(GameId id, bool for_job) const;
   void QueueSavesJob(steam::CloudJobKind kind);
   struct PendingJob {

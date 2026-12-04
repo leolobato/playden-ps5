@@ -1760,6 +1760,8 @@ public:
     void SetRecipeExportTarget(std::filesystem::path directory, std::string firmware);
     [[nodiscard]] const playden::runtime::GameRecipe& RecipeFor(GameId id) const;
     [[nodiscard]] bool EffectiveSettingsFor(GameId id, playden::runtime::EffectiveSettings* settings) const;
+    // The game's Steam features is Online: it plays with Valve's Steam client (runtime/steam_host.h).
+    [[nodiscard]] bool SteamFeaturesOnline(GameId id) const { return game_online(id); }
     // Whether Game settings lists "Known problems" (Try anyway) for a game.
     [[nodiscard]] bool known_problem(GameId id) const;
     void follow_refresh_rate(GameId game);

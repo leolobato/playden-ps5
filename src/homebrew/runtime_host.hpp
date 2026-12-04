@@ -501,6 +501,9 @@ struct RuntimeSnapshot {
   std::string kit_reason;  // why preparation is unavailable
   // The Steam client version Playden installed for Online games (Valve's manifest version); empty when none is.
   std::string steam_client_version;
+  // Where Valve's client goes, installed or not: it keeps an Online game's Steam storage in userdata/<Steam3 account ID>,
+  // which Cloud saves use before the client's first install too (Play installs it after the check).
+  std::string steam_client_folder;
   // Games published again in the background after their USB drive changed places: how many of how many.
   std::size_t drive_updates_done = 0;
   std::size_t drive_updates_total = 0;

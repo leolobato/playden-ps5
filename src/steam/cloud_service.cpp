@@ -18,6 +18,13 @@ namespace {
 
 constexpr const char* kStatusFile = "cloud-status.txt";
 
+// The Steam storage Valve's client keeps for this account (userdata/<Steam3 account ID>), for a game it plays (Steam
+// features = Online); empty for every other game.
+std::string SteamUserRoot(const CloudLocation& location, std::uint64_t steam_id) {
+  if (location.steam_client_userdata.empty() || steam_id == 0) return {};
+  return location.steam_client_userdata + "/" + std::to_string(steam_id & 0xffffffffULL);
+}
+
 // Each game's last finished result, kept next to its baseline so the Saves tab shows it at once
 // after a restart: key=value lines.
 const char* StateName(CloudState state) {
@@ -481,6 +488,15 @@ void CloudService::Run() {
     }
     const auto session = sessions_.Load();
     const bool signed_in = session.ok() && session.value();
+    // An Online game's Steam storage is the folder of the account this sync signs in as, whoever was signed in when the
+    // request was made (#1435).
+    if (signed_in) {
+      const auto bind = [&](CloudLocation& location) {
+        location.steam_user_root = SteamUserRoot(location, session.value()->steam_id);
+      };
+      bind(request.location);
+      for (auto& location : request.locations) bind(location);
+    }
     if (request.kind == Kind::kJob) {
       if (signed_in) {
         RunJob(*session.value(), request);

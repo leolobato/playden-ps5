@@ -49,6 +49,7 @@ class Runner final : public CloudRunner {
   bool last_confirm = false;
   std::string last_root;
   std::string last_prefix;
+  std::string last_steam_user;
   std::map<GameId, CloudState> states;  // per game; next_check otherwise
   std::vector<CloudDrift> drift;
   std::vector<GameId> checked;
@@ -88,6 +89,7 @@ class Runner final : public CloudRunner {
     }
     last_root = location.game_root;
     last_prefix = location.prefix_root;
+    last_steam_user = location.steam_user_root;
     CloudReport report;
     report.state = next_check;
     report.message = "checked";
@@ -473,6 +475,22 @@ int main() {
     CHECK(runner.checks == 1 && runner.applies == 1 && runner.last_resolution == CloudResolution::kAutomatic);
     CHECK(runner.last_root == "/games/42");
     CHECK(runner.last_prefix == game.prefix_root);
+    CHECK(runner.last_steam_user.empty());
+  }
+
+  // An Online game: its Steam storage is the folder of the account the service signs in as (Steam3 ID of 123), whatever
+  // the caller put there (#1435).
+  {
+    auto online = game;
+    online.steam_client_userdata = "/data/playden/steam-client/client/userdata";
+    online.steam_user_root = "/somebody/else";
+    service.Sync(online);
+    AwaitAt(__LINE__, service, [&](const CloudSnapshot&) { std::lock_guard<std::mutex> lock(runner.mutex); return runner.checks == 2; });
+    AwaitAt(__LINE__, service, [](const CloudSnapshot& s) { auto* r = Of(s, SteamId(42)); return r && r->state == CloudState::kSynced; });
+    std::lock_guard<std::mutex> lock(runner.mutex);
+    CHECK(runner.last_steam_user == "/data/playden/steam-client/client/userdata/123");
+    runner.checks = 1;
+    runner.applies = 1;
   }
 
   // A conflict waits for the player, then applies their choice.

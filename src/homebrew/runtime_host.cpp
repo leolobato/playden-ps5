@@ -2633,7 +2633,10 @@ bool RuntimeHost::SaveSteamClientRecord(const InstalledSteamClient& client) {
 
 void RuntimeHost::PublishSteamClient() {
   const auto client = SteamClientRecord();
-  Publish([&](RuntimeSnapshot& s) { s.steam_client_version = client ? client->version : std::string(); });
+  Publish([&](RuntimeSnapshot& s) {
+    s.steam_client_version = client ? client->version : std::string();
+    s.steam_client_folder = SteamClientFolder().string();
+  });
 }
 
 void RuntimeHost::SteamClientStep(const GameFiles& files) {

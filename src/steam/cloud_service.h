@@ -40,6 +40,13 @@ struct CloudLocation {
   // Managed games use their actual bottle; empty retains the legacy
   // state_root/prefix mapping for unprepared installs.
   std::string prefix_root;
+  // For a game on Steam features = Online: Valve's client's userdata folder, which holds a folder per Steam account. The
+  // service picks the signed-in account's folder from the session it syncs with (steam_user_root). Empty for any other
+  // game: its Steam storage is the emulator's folder in the bottle.
+  std::string steam_client_userdata;
+  // Set by the service, never by the caller: the account's Steam storage (the folder holding <app id>/remote) when it is
+  // not the emulator's folder in the bottle (GameSaveLocation).
+  std::string steam_user_root;
   // Checked but never changed by a job (an uninstalled game's kept bottle): transfers wait as kWaiting
   // until the player asks with Sync.
   bool check_only = false;

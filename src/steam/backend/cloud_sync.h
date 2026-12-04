@@ -38,6 +38,11 @@ struct GameSaveLocation {
   std::string game_root;    // the installed game
   std::string prefix_root;  // folder holding drive_c for the game's Windows user folders
   std::string state_root;   // the sync baseline and backups; outlives the install
+  // Where the account's Steam storage is (the folder holding <app id>/remote), when it is not the emulator's folder in the
+  // bottle (prefix_root/kEmulatorUserData): for a game on Steam features = Online, Valve's client keeps the game's
+  // ISteamRemoteStorage files in its own folder, userdata/<Steam3 account ID>. Paths keep naming the emulator's folder;
+  // only where they are read and written moves.
+  std::string steam_user_root;
 };
 
 struct FileFact {

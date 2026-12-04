@@ -78,7 +78,7 @@ SteamCloudRunner::SteamCloudRunner(cloud::CloudHooks hooks) : sync_(std::move(ho
 cloud::GameSaveLocation SteamCloudRunner::SaveLocation(const CloudLocation& location) {
   return {App(location), location.game_root,
           location.prefix_root.empty() ? location.state_root + "/prefix" : location.prefix_root,
-          location.state_root};
+          location.state_root, location.prefix_root.empty() ? std::string() : location.steam_user_root};
 }
 
 CloudReport SteamCloudRunner::Check(const StoredSession& session, const CloudLocation& location,
@@ -121,7 +121,8 @@ CloudReport SteamCloudRunner::Apply(const StoredSession& session, const CloudLoc
   const auto requested = SaveLocation(location);
   const auto& checked = found->second.location;
   if (requested.app_id != checked.app_id || requested.game_root != checked.game_root ||
-      requested.prefix_root != checked.prefix_root || requested.state_root != checked.state_root) {
+      requested.prefix_root != checked.prefix_root || requested.state_root != checked.state_root ||
+      requested.steam_user_root != checked.steam_user_root) {
     plans_.erase(found);
     CloudReport report;
     report.message = "This game's save location changed. Check its saves again.";

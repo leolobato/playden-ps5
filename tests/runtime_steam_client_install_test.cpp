@@ -179,6 +179,8 @@ int main() {
   const auto zip2 = Zip({{"steamclient64.dll", client2}, {"steam.exe", "MZ valve's own"}});
   const SteamClientManifest newer{"1792618285", {"bins_win64.zip.newer", *HashArtifactBytes(zip2), zip2.size()}};
   Write(folder / "appcache/state", "old");
+  Write(folder / "userdata/58806006/234140/remote/GameSave01.sav", "mad max");
+  Write(folder / "userdata/58806006/239140/remote/save.sav", "dying light");
   Write(root / "steam-client/1788652215/steam.exe", "an earlier Playden's folder");
   fail_after = 0;
   calls = 0;
@@ -192,6 +194,16 @@ int main() {
   assert(SteamClientInstalled(folder.string(), host_sha) == std::optional<std::string>("1792618285"));
   assert(Read(folder / "steamclient64.dll") == client2 && !fs::exists(folder / "appcache"));
   assert(!fs::exists(root / "steam-client/1788652215"));
+  // Each account's Steam storage (Online games' saves) moves into the new client, every game's (#1435).
+  assert(Read(folder / "userdata/58806006/234140/remote/GameSave01.sav") == "mad max");
+  assert(Read(folder / "userdata/58806006/239140/remote/save.sav") == "dying light");
+  assert(!fs::exists(folder.string() + ".old"));
+
+  // An update that stopped after setting the earlier client aside: the next one still brings its saves along.
+  fs::rename(folder, folder.string() + ".old");
+  result = InstallSteamClient(folder.string(), host.string(), fetch, newer, false, host_sha);
+  assert(result.result == "installed" && Read(folder / "userdata/58806006/239140/remote/save.sav") == "dying light");
+  assert(!fs::exists(folder.string() + ".old"));
   served = zip;
 
   // Another steam.exe (a Playden update): the folder is made again.

@@ -1280,6 +1280,65 @@ void SessionFailuresSayWhy() {
   std::filesystem::remove_all(base);
 }
 
+// A game on Steam features = Online plays with Valve's Steam client, which keeps the game's ISteamRemoteStorage files in
+// its own folder (userdata/<Steam3 account ID>/<app>/remote), not in the emulator's folder in the bottle (#1435).
+void OnlineGameUsesClientSteamStorage() {
+  const auto base = std::filesystem::temp_directory_path() / ("playden-cloud-online-" + std::to_string(::getpid()));
+  std::filesystem::remove_all(base);
+  GameSaveLocation location{kApp, (base / "game").string(), (base / "prefix").string(), (base / "state").string()};
+  std::filesystem::create_directories(location.game_root);
+  const auto docs = base / "prefix/drive_c/users/prospero/Documents/My Games/Cloud Game";
+  const auto emulator = base / "prefix/drive_c/Program Files (x86)/Steam/userdata/0/4242/remote";
+  const auto client_user = base / "client/userdata" / std::to_string(kSteamId & 0xffffffffULL);
+  const auto client = client_user / "4242/remote";
+  const StoredSession session{kSteamId, "account", "refresh", "access", {}};
+  const std::atomic<bool> cancel{false};
+  FakeCloud cloud;
+  cloud.files["%WinMyDocuments%My Games/Cloud Game/slot1.sav"] = {Bytes("cloud slot one"), 1'000, false};
+  cloud.files["out/save/save.sav"] = {Bytes("api storage"), 1'200, false};
+  CloudSync sync(cloud.Hooks());
+
+  // Offline emulation first: both come down into the bottle.
+  auto plan = sync.Check(session, location, cancel);
+  CHECK(plan.status == PlanStatus::kReady && plan.downloads == 2);
+  CHECK(sync.Apply(session, location, plan, Resolution::kAutomatic, false, cancel).ok);
+  CHECK(ReadText(emulator / "out/save/save.sav") == "api storage");
+  CHECK(sync.Check(session, location, cancel).status == PlanStatus::kUpToDate);
+
+  // Switched to Online: the Steam storage is the client's now. The save the last sync knew is not there, but it was
+  // never deleted here: it downloads, with no choice to delete the Cloud copy. The Windows-folder save is where it was.
+  location.steam_user_root = client_user.string();
+  CHECK(sync.QuickCheck(session, {location}, cancel) == std::vector<Drift>{Drift::kUnknown});
+  plan = sync.Check(session, location, cancel);
+  if (plan.status != PlanStatus::kReady)
+    std::fprintf(stderr, "online: status=%d message=%s conflicts=%zu\n", static_cast<int>(plan.status), plan.message.c_str(),
+                 plan.conflicts);
+  CHECK(plan.status == PlanStatus::kReady && plan.downloads == 1 && plan.conflicts == 0 && plan.deleted_here == 0);
+  auto outcome = sync.Apply(session, location, plan, Resolution::kAutomatic, false, cancel);
+  CHECK(outcome.ok && outcome.downloaded == 1);
+  CHECK(ReadText(client / "out/save/save.sav") == "api storage");
+  CHECK(ReadText(docs / "slot1.sav") == "cloud slot one");
+  CHECK(sync.Check(session, location, cancel).status == PlanStatus::kUpToDate);
+  CHECK(sync.QuickCheck(session, {location}, cancel) == std::vector<Drift>{Drift::kUnchanged});
+
+  // What the game writes there is what goes up; the copy left in the bottle is not looked at.
+  WriteText(client / "out/save/save.sav", "online progress");
+  WriteText(emulator / "out/save/save.sav", "stale bottle copy");
+  CHECK(sync.QuickCheck(session, {location}, cancel) == std::vector<Drift>{Drift::kLocal});
+  plan = sync.Check(session, location, cancel);
+  CHECK(plan.status == PlanStatus::kConflict && plan.first_overwrite && plan.conflicts == 1);
+  outcome = sync.Apply(session, location, plan, Resolution::kUseLocal, false, cancel);
+  CHECK(outcome.ok && outcome.uploaded == 1);
+  CHECK(cloud.files.at("out/save/save.sav").data == Bytes("online progress"));
+
+  // Back to Offline emulation: the bottle's copy is the one the game will read, and it is not in step with the Cloud.
+  // With no last sync for that folder, it is a first-sync choice, never a delete.
+  location.steam_user_root.clear();
+  plan = sync.Check(session, location, cancel);
+  CHECK(plan.status == PlanStatus::kConflict && plan.deleted_here == 0 && plan.deleted_in_cloud == 0 && plan.conflicts == 1);
+  std::filesystem::remove_all(base);
+}
+
 }  // namespace
 
 int main() {
@@ -1296,6 +1355,7 @@ int main() {
   DamagedCloudCopyDoesNotBlockUploads();
   ConflictReasonsMatchWhatApplyDoes();
   QuickCheckAndIndex();
+  OnlineGameUsesClientSteamStorage();
   MissingGameFolder();
   std::puts("steam cloud tests passed");
 }

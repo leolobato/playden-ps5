@@ -2399,6 +2399,8 @@ void PreparesGameWithoutShippedRecipe() {
     CHECK(::stat((config.state_root / "steam-client").c_str(), &status) == 0 && (status.st_mode & 0777) == 0666);
     CHECK(kept_text.find("\nclient_sha256=" + client_sha + "\n") != std::string::npos);
     CHECK(host.Snapshot().steam_client_version == "1792618285");
+    // Where the client keeps an Online game's Steam storage, for Cloud saves (#1435).
+    CHECK(host.Snapshot().steam_client_folder == client_folder.string());
     // Logging isn't Verbose: no notify file for the title.
     CHECK(!fs::exists(handoff.parent_path() / "steam-host.ready.notify"));
   }
