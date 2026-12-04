@@ -92,6 +92,7 @@ int main() {
     CHECK((epic_unknown == std::vector<std::string>{"epic", "EPIC-STORE"}));
     CHECK(!ParseExperimentalFeatures("epic-store-x\n# epic-store").epic_store);
     CHECK(ParseExperimentalFeatures("", DefaultExperimentalFeatures(true)).epic_store);
+    CHECK(ParseExperimentalFeatures("epic-store\n", DefaultExperimentalFeatures(false)).epic_store);
   }
 
   // A line only turns a feature on: a default that is on stays on with any file.
@@ -130,6 +131,15 @@ int main() {
   CHECK(!ReadExperimentalFeatures(file).online_steam);
   Write(file, std::string(kExperimentalFeaturesMaxBytes - 20, '\n') + "online-steam\n");
   CHECK(ReadExperimentalFeatures(file).online_steam);
+  // A line the limit cuts through is dropped: "epic-store-extra" cut after "epic-store" turns nothing on.
+  Write(file, std::string(kExperimentalFeaturesMaxBytes - 10, '\n') + "epic-store-extra\n");
+  CHECK(!ReadExperimentalFeatures(file).epic_store);
+  // A line that ends right at the limit is whole.
+  Write(file, std::string(kExperimentalFeaturesMaxBytes - 10, '\n') + "epic-store\nonline-steam\n");
+  CHECK(ReadExperimentalFeatures(file).epic_store && !ReadExperimentalFeatures(file).online_steam);
+  // A last line that fits whole still counts, with or without a line ending.
+  Write(file, std::string(kExperimentalFeaturesMaxBytes - 10, '\n') + "epic-store");
+  CHECK(ReadExperimentalFeatures(file).epic_store);
 
   std::filesystem::remove_all(dir);
   std::puts("experimental_features: ok");

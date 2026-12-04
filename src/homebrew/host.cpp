@@ -411,7 +411,7 @@ int main(int argc, char** argv) {
     if (!options) return 2;
     // Experimental features: one name per line in features.txt in the data folder, read once, before any game
     // settings are evaluated. Simulation keeps every feature it shows on; nightlies and local dev builds
-    // (PLAYDEN_DEV_BUILD, on in the homebrew-host preset) have every feature on, as on the PS5.
+    // (PLAYDEN_DEV_BUILD, on in the homebrew-host preset) have nightly updates and the Epic store on, as on the PS5.
     playden::app::ExperimentalFeatures features = playden::app::DefaultExperimentalFeatures(true);
     if (!options->simulation) {
         // The host CLI explicitly selects this trusted destination. Resolve its
@@ -423,10 +423,12 @@ int main(int argc, char** argv) {
         std::vector<std::string> unknown;
         features = playden::app::ReadExperimentalFeatures(
             (options->data_directory / playden::app::kExperimentalFeaturesFileName).string(),
-            playden::app::DefaultExperimentalFeatures(playden::update::CurrentVersion().nightly() || PLAYDEN_DEV_BUILD), &unknown);
+            playden::app::DefaultExperimentalFeatures(playden::update::CurrentVersion().nightly() || PLAYDEN_DEV_BUILD),
+            &unknown);
         for (const auto& name : unknown) std::fprintf(stderr, "unknown experimental feature: %s\n", name.substr(0, 64).c_str());
         if (features.online_steam) std::fprintf(stderr, "experimental feature online-steam on\n");
         if (features.gog_store) std::fprintf(stderr, "experimental feature gog-store on\n");
+        if (features.epic_store) std::fprintf(stderr, "experimental feature epic-store on\n");
         playden::runtime::SetOnlineSteamEnabled(features.online_steam);
     } else if (options->scenario == "friends") {
         // The friends scenario shows what online-steam adds (the Friends tab, Join, Invite friends); others keep it off.
@@ -971,12 +973,13 @@ int main(int argc, char** argv) {
         });
         // One setting for all stores.
         services->SetStaySignedIn([repository = sessions.get(), log_directory, gog_services = gog.get(),
-                                   epic_services = epic.get()](bool stay) {
+                                   epic_services = epic.get(),
+                                   user_root = options->data_directory.string()](bool stay) {
             const auto moved = repository->SetPersist(stay);
             playden::app::AppendLogLine(log_directory, "auth.log", std::string("stay signed in ") + (stay ? "on" : "off") +
                                                                        " moved=" + (moved.ok() ? "1" : "0"));
             if (gog_services) gog_services->SetStaySignedIn(stay);
-            if (epic_services) epic_services->SetStaySignedIn(stay);
+            playden::homebrew::ApplyEpicStaySignedIn(epic_services, stay, user_root, log_directory);
         });
         store_details = std::make_unique<playden::steam::StoreDetailsService>(playden::homebrew::StoreFetch(PLAYDEN_HOMEBREW_CA_BUNDLE));
         if (epic) store_details->SetResolver(playden::Store::kEpic, epic->StoreDetailsResolver());

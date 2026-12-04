@@ -2191,6 +2191,9 @@ std::vector<GameId> Simulation::manage_list(ManageTab tab) const {
     for (const auto& installation : state_.installations) {
         const auto id = installation.game_id;
         std::uint64_t bytes = installation.installed_bytes;
+        // Epic without its features.txt line has no runner to update, move or delete its games' files: they stay off
+        // every list, so an uninstall can't remove the title and leave the files.
+        if (id.store == Store::kEpic && !epic_store_enabled_) continue;
         // Move: imported games have their own Copy/Move into Playden; Move from lists one drive's games.
         if (tab == ManageTab::Move && !Traits(id.store).downloads) continue;
         if (tab == ManageTab::Move && !manage_move_from_id_.empty() && installation.volume_id != manage_move_from_id_) continue;
@@ -6123,10 +6126,19 @@ bool Simulation::ApplyOrganization(std::uint64_t account, PersistenceLoadToken t
         return false;
     }
     apply_organization_snapshot(merged);
+    // Epic without its features.txt line: a saved Epic scope or store filter would leave the Library empty, or waiting
+    // for Epic collections that never come, so the Library opens on All with any store instead.
+    if (!epic_store_enabled_) {
+        const bool epic_scope = state_.library.scope == "epic" || state_.library.scope.rfind("epic-collection:", 0) == 0;
+        if (epic_scope) state_.library.scope = "all";
+        if (state_.library.filters.erase("store-epic") > 0 || epic_scope)
+            reconcile_applied_organization_selection(state_.navigation.selected_game_id);
+    }
     // A saved store collection its store's known list doesn't have (the lists can arrive first) falls back now.
     if (reconcile_store_collection_scope(state_)) reconcile_applied_organization_selection(state_.navigation.selected_game_id);
     land_home_on_last_played();
     merged.scope = state_.library.scope;
+    merged.filters = state_.library.filters;
     merged.selected_game_id = state_.navigation.selected_game_id;
     captured_organization_ = merged;
     persisted_organization_ = std::move(loaded_base);

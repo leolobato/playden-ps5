@@ -27,8 +27,8 @@ struct ExperimentalFeatures {
   // records (Phase 1 of the GOG plan) breaks Play for every game until the GOG titles are removed: that build refuses
   // the whole runtime install records file when one record names GOG.
   bool gog_store = false;
-  // Line epic-store: Epic Games Store as a store (sign-in, library, installs). On by default in nightlies and local
-  // dev builds until the console gate passes; releases need the line.
+  // Line epic-store: Epic Games Store as a store (sign-in, library, installs). On by default in nightlies and local dev
+  // builds; releases need the line. Without it Playden offers no Epic sign-in and lists no Epic games.
   bool epic_store = false;
   // Line publisher-pack-download: Playden downloads and installs the Rockstar Games pack (runtime/publisher_pack_install)
   // from builds.playden.club when the pinned one is not in place. On by default in every build since 0.12.0-beta.4;
@@ -42,7 +42,7 @@ struct ExperimentalFeatures {
 };
 
 // What a build has on before features.txt. Online, GOG and the publisher pack download are on in every build; all_on
-// (nightlies and local dev builds) turns on nightly updates too.
+// (nightlies and local dev builds) turns on nightly updates and the Epic store too.
 ExperimentalFeatures DefaultExperimentalFeatures(bool all_on);
 // defaults with the features text names turned on. unknown: each line that names no feature, as written.
 ExperimentalFeatures ParseExperimentalFeatures(std::string_view text, ExperimentalFeatures defaults = {},

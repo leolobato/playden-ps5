@@ -2232,6 +2232,35 @@ void live_store_filter() {
     }
 }
 
+// Without the epic-store line (Epic's services never enable the store), a saved Epic scope or store filter opens the
+// Library on All with any store, so the grid isn't left empty. With the line the saved choice stays.
+void live_saved_epic_choice_without_the_store() {
+    for (const bool enabled : {false, true}) {
+        for (const std::string scope : {"epic", "epic-collection:favorites"}) {
+            Simulation model=make_live();
+            if (enabled) model.SetEpicStoreEnabled(true);
+            model.UpdateAccount({AuthState::SignedIn,"123","Synthetic",{},{},true});
+            check(model.UpdateLibrary({{game(SteamId(42),"Steam one")},false,{},false,false,{}}),"Steam's games load");
+            playden::OrganizationSnapshot file;
+            file.scope=scope;
+            file.filters={"hide-demos","store-epic"};
+            check(model.ApplyOrganization(1,model.BeginOrganizationLoad(1),file),"the file applies");
+            const auto& library=model.state().library;
+            if (enabled) {
+                check(library.filters==std::set<std::string>{"hide-demos","store-epic"} &&
+                          (library.scope==scope || library.scope=="all"),
+                      "with Epic on, the saved store filter stays");
+            } else {
+                check(library.scope=="all" && library.filters==std::set<std::string>{"hide-demos"} &&
+                          model.ExportOrganization().filters==std::set<std::string>{"hide-demos"} &&
+                          playden::OrganizationSnapshotIsValid(model.ExportOrganization()),
+                      "without Epic, the Library opens on All with any store");
+                check(model.visible_games().size()==1,"and lists the Steam game");
+            }
+        }
+    }
+}
+
 // Sort and filters offers Refresh library: it asks the controller for Steam's current list and the
 // Library stays on screen. While a refresh runs, the row waits.
 void live_sort_sheet_refreshes_the_library() {
@@ -6265,6 +6294,7 @@ int main() {
     live_family_shared_projected();
     live_family_filter_defaults_on();
     live_store_filter();
+    live_saved_epic_choice_without_the_store();
     live_sort_sheet_refreshes_the_library();
     continue_playing_more_keeps_the_chosen_sort();
     live_empty_filter_keeps_the_signed_in_account();

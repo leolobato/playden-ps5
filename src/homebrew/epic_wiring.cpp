@@ -127,6 +127,15 @@ void EpicServices::SetStaySignedIn(bool stay) {
   });
 }
 
+void ApplyEpicStaySignedIn(EpicServices* services, bool stay, const std::string& user_root,
+                           const std::string& log_directory) {
+  if (services) {
+    services->SetStaySignedIn(stay);
+  } else if (!stay && !epic::SessionStore::ForgetIfNotPersisted(user_root)) {
+    app::AppendLogLine(log_directory, "auth.log", "stay signed in epic forget result=failed");
+  }
+}
+
 std::unique_ptr<EpicServices> MakeEpicServices(EpicWiringConfig config) {
   if (!config.stay_signed_in && !epic::SessionStore::ForgetIfNotPersisted(config.user_root)) {
     app::AppendLogLine(config.log_directory, "auth.log", "stay signed in epic forget result=failed");

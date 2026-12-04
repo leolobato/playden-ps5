@@ -98,6 +98,10 @@ A nightly counts as newer than the release it was built on and older than any la
 against the list's sizes and SHA-256s; the nightly carries its own kit pin, as a release does. A running nightly also
 downloads its own kit from there when the console lacks it. For a console test, `updates.json` and its zips can go in
 `dev/update-local/` like a release.
+The `epic-store` line turns on the Epic Games Store: the Epic sign-in (at start and in Settings › Accounts), the Epic
+games in the Library with their filter and collections, and their installs and updates. It is on by default in nightlies and
+local dev builds; releases need the line. Without it Playden starts no Epic service and loads no saved Epic
+library (`MakeEpicServices` returns none).
 
 `FAKE77031` is allocated to Playden. Do not use it for another application.
 

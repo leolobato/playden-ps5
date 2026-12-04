@@ -4848,6 +4848,32 @@ void live_settings_manage_rows(const std::filesystem::path& base) {
 }
 
 
+// An installed Epic game with Epic off (no epic-store line: nothing calls SetEpicStoreEnabled) is on no Manage list:
+// without Epic's runner its files can't be deleted, so Uninstall would remove only its title. With Epic on it's listed.
+void live_manage_hides_epic_without_the_store(const std::filesystem::path& base) {
+    constexpr std::int64_t kNow = 1'800'000'000;
+    constexpr std::uint64_t gb = 1'000'000'000;
+    const auto epic = playden::GameId::Epic("7f3c2a1b9d8e4f60a1b2c3d4e5f60718");
+    check(epic.valid(), "epic manage: the Epic id is valid");
+    for (const bool enabled : {false, true}) {
+        auto model = make_live(base / (enabled ? "on" : "off"));
+        if (enabled) model.SetEpicStoreEnabled(true);
+        model.SetWallClock(kNow);
+        model.UpdateAccount({AuthState::SignedIn, "76561198000000002", "Owner", {}, {}, false});
+        check(model.UpdateLibrary({{{SteamId(10), "Portal", "", "", ""}}, false, {}, false, true, kNow}),
+              "epic manage: library delivered");
+        model.UpdateVolumes({{"internal", "Console storage", true, 800 * gb, 80 * gb}}, "internal");
+        model.UpdateInstalls({}, {{SteamId(10), 10 * gb, "internal"}, {epic, 5 * gb, "internal"}});
+        for (int i = 0; i < 6 && model.state().navigation.route != Route::Settings; ++i) model.action("r1");
+        activate(model, "settings-installed");
+        check(model.state().navigation.route == Route::ManageGames && find_row(model, "manage-toggle-10"),
+              "epic manage: Uninstall lists the Steam game");
+        check((find_row(model, "manage-toggle-" + playden::ToKey(epic)) != nullptr) == enabled,
+              enabled ? "epic manage: with Epic on, Uninstall lists the Epic game"
+                      : "epic manage: without Epic, Uninstall leaves the Epic game out");
+    }
+}
+
 // Uninstall's Drive narrows the list to one drive's games (imported ones too), to free room on that drive: All
 // drives, then each connected drive with games, then All drives again. Games off the list leave the selection.
 void live_manage_uninstall_drive(const std::filesystem::path& base) {
@@ -5194,6 +5220,7 @@ int main() {
     live_runtime_prompt_survives_library(base / "runtime-prompt");
     live_manage_move(base / "manage-move");
     live_manage_uninstall_drive(base / "manage-uninstall-drive");
+    live_manage_hides_epic_without_the_store(base / "manage-epic-off");
     live_manage_queue_full(base / "queue-full");
     live_settings_manage_rows(base / "settings-manage-rows");
     live_publisher_accounts(base);

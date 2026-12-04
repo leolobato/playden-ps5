@@ -140,6 +140,24 @@ int main(int argc, char** argv) {
     CHECK(!std::filesystem::exists(user_root / "epic" / "session"));
   }
 
+  // 1b. Epic off (no services) but a session kept from when it was on: turning Stay signed in off deletes it at once;
+  // turning it on leaves it.
+  {
+    epic::SessionStore seed({user_root.string(), true, {}});
+    epic::StoredSession s;
+    s.account_id = kAccountA;
+    s.display_name = "Kept";
+    s.refresh_token = "kept_ref";
+    s.refresh_expires_at = 1'900'000'000;
+    s.generation = 1;
+    s.kept = true;
+    CHECK(seed.Save(s).ok);
+    ApplyEpicStaySignedIn(nullptr, true, user_root.string(), logs_root.string());
+    CHECK(std::filesystem::exists(user_root / "epic" / "session"));
+    ApplyEpicStaySignedIn(nullptr, false, user_root.string(), logs_root.string());
+    CHECK(!std::filesystem::exists(user_root / "epic" / "session"));
+  }
+
   // 2. Epic-only first run (Web access OFF!) -> device-code sign-in -> Library -> offline restart -> A->B switch + 3 stores!
   std::mutex mu;
   bool approve_device = false;

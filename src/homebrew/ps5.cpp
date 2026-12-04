@@ -317,7 +317,7 @@ int main() {
     const std::string user_root = playden::ps5::EffectiveUserRoot(paths);
     // Experimental features: one name per line in /data/playden/features.txt (open to FTP and the file manager;
     // user/ is not), read once before any game settings are evaluated. Nightlies and local dev builds
-    // (PLAYDEN_DEV_BUILD) have every feature on.
+    // (PLAYDEN_DEV_BUILD) have nightly updates and the Epic store on.
     playden::app::ExperimentalFeatures features =
         playden::app::DefaultExperimentalFeatures(playden::update::CurrentVersion().nightly() || PLAYDEN_DEV_BUILD);
 #if !PLAYDEN_UI_SIMULATION
@@ -331,6 +331,7 @@ int main() {
         if (features.publisher_pack_download)
             playden::app::AppendLogLine(log_root, "launch.log", "experimental feature publisher-pack-download on");
         if (features.nightly_updates) playden::app::AppendLogLine(log_root, "launch.log", "experimental feature nightly-updates on");
+        if (features.epic_store) playden::app::AppendLogLine(log_root, "launch.log", "experimental feature epic-store on");
         for (const auto& name : unknown)
             playden::app::AppendLogLine(log_root, "launch.log", "experimental feature unknown: " + name.substr(0, 64));
     }
@@ -1577,12 +1578,12 @@ int main() {
                                                                        : playden::steam::cm::kPersonaStateOnline);
         });
         // One setting for all stores.
-        services.SetStaySignedIn([&sessions, gog_services = gog.get(), epic_services = epic.get()](bool stay) {
+        services.SetStaySignedIn([&sessions, user_root, gog_services = gog.get(), epic_services = epic.get()](bool stay) {
             const auto moved = sessions.SetPersist(stay);
             playden::app::AppendLogLine(log_root, "auth.log", std::string("stay signed in ") + (stay ? "on" : "off") +
                                                                   " moved=" + (moved.ok() ? "1" : "0"));
             if (gog_services) gog_services->SetStaySignedIn(stay);
-            if (epic_services) epic_services->SetStaySignedIn(stay);
+            playden::homebrew::ApplyEpicStaySignedIn(epic_services, stay, user_root, log_root);
         });
 #endif
 #if PLAYDEN_UI_SIMULATION

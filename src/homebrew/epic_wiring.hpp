@@ -101,4 +101,10 @@ class EpicServices {
 // `enabled` is false, so credentials never outlive the setting.
 std::unique_ptr<EpicServices> MakeEpicServices(EpicWiringConfig config);
 
+// Settings › Stay signed in changed. With Epic's services running (services non-null) the account moves its session.
+// Without them (no epic-store line) a session saved while Epic was on is deleted at once when stay is false, so it
+// can't outlive the setting until the next start.
+void ApplyEpicStaySignedIn(EpicServices* services, bool stay, const std::string& user_root,
+                           const std::string& log_directory);
+
 }  // namespace playden::homebrew

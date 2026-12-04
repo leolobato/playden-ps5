@@ -12,7 +12,7 @@ ExperimentalFeatures DefaultExperimentalFeatures(bool all_on) {
   // Online and GOG are on in every build since 0.12.0-beta.1. 0.11.0, the oldest release a beta updates from and
   // the release a nightly falls back to, reads GOG records and resets games set to Online, so going back stays safe.
   // The publisher pack download is on in every build since 0.12.0-beta.4. Nightly updates are on in nightlies and
-  // dev builds, so a nightly console can choose the Nightly track; a release needs the line.
+  // dev builds, so a nightly console can choose the Nightly track; a release needs the line. The Epic store is the same.
   ExperimentalFeatures features;
   features.nightly_updates = all_on;
   features.epic_store = all_on;
@@ -50,10 +50,19 @@ ExperimentalFeatures ReadExperimentalFeatures(const std::string& path, Experimen
   if (!file) return defaults;
   std::string text;
   char chunk[1024];
-  for (std::size_t count; text.size() < kExperimentalFeaturesMaxBytes && (count = std::fread(chunk, 1, sizeof(chunk), file)) > 0;)
+  for (std::size_t count; text.size() <= kExperimentalFeaturesMaxBytes && (count = std::fread(chunk, 1, sizeof(chunk), file)) > 0;)
     text.append(chunk, count);
   std::fclose(file);
-  if (text.size() > kExperimentalFeaturesMaxBytes) text.resize(kExperimentalFeaturesMaxBytes);
+  // A file past the limit is cut at the last line ending before it: a line cut short could name another feature
+  // ("epic-store-extra" read as "epic-store").
+  if (text.size() > kExperimentalFeaturesMaxBytes) {
+    const bool whole = text[kExperimentalFeaturesMaxBytes] == '\n' || text[kExperimentalFeaturesMaxBytes] == '\r';
+    text.resize(kExperimentalFeaturesMaxBytes);
+    if (!whole) {
+      const auto end = text.rfind('\n');
+      text.resize(end == std::string::npos ? 0 : end);
+    }
+  }
   return ParseExperimentalFeatures(text, defaults, unknown);
 }
 
