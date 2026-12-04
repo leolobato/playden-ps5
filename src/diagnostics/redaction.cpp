@@ -48,6 +48,7 @@ std::string AccountRecord(const stores::AccountEvent& event) {
     case stores::AccountEventKind::kSignedOut: kind="signed-out"; break;
     case stores::AccountEventKind::kExpired: kind="expired"; break;
     case stores::AccountEventKind::kFailure: kind="failure"; break;
+    case stores::AccountEventKind::kRestoring: kind="restoring"; break;
   }
   return std::string("{\"store\":\"") + std::string(Traits(event.store).key) + "\",\"kind\":\"" + kind +
       "\",\"request\":" + std::to_string(event.request_id) + ",\"generation\":" + std::to_string(event.generation) +

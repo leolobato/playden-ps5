@@ -3743,6 +3743,12 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
     return;
   }
   if (auth_log_) auth_log_(record);
+  if (event.kind == Kind::kRestoring) {
+    // The saved sign-in was read and the store is being asked, which can take most of a minute: its saved library
+    // shows meanwhile, so the Queue and Library name its games (#1440). The restore's answer still follows.
+    if (library_ && event.account_key) library_->Preload(store, event.account_key);
+    return;
+  }
   if (event.kind == Kind::kChallenge) {
     const auto& shown = model_.state().account(store);
     AccountUpdate update;
@@ -3767,7 +3773,8 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
   const bool was_signing_out = other.signing_out;
   other.signing_out = false;
   switch (event.kind) {
-    case Kind::kChallenge: break;
+    case Kind::kChallenge:
+    case Kind::kRestoring: break;
     case Kind::kSignedIn:
     case Kind::kOffline: {
       const bool offline = event.kind == Kind::kOffline;
@@ -3813,6 +3820,9 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
       break;
     }
     case Kind::kFailure: {
+      // A restore that failed after its saved library was shown: the games stay, as after an expiry, but no load runs
+      // for the account.
+      if (library_ && event.restoring) library_->Reset(store);
       const auto& shown = model_.state().account(store);
       AccountUpdate update;
       // A failed sign-out leaves the account signed in, with the reason.

@@ -125,7 +125,10 @@ class Session {
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
-  RestoreOutcome Restore(const std::atomic<bool>& cancel);
+  // `on_saved_account` hears the saved account's key once the saved session is read, before Epic is asked (its saved
+  // library can show meanwhile).
+  RestoreOutcome Restore(const std::atomic<bool>& cancel,
+                         const std::function<void(std::uint64_t)>& on_saved_account = {});
   // Waits until the saved session has been looked at: the first Restore ended (whatever it found), or a sign-in or
   // sign-out settled the session first. True when settled; false on `cancel` or after `timeout`. Work that starts with
   // Playden (a queued download) waits here so a session still being restored isn't taken for a sign-out.
@@ -151,7 +154,8 @@ class Session {
   void SetRevokedListener(std::function<void(std::uint64_t)> listener);
 
  private:
-  RestoreOutcome RestoreSession(const std::atomic<bool>& cancel);
+  RestoreOutcome RestoreSession(const std::atomic<bool>& cancel,
+                                const std::function<void(std::uint64_t)>& on_saved_account);
   void Settle();
   class Lines;
   void WipeLocked();

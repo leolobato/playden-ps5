@@ -8,7 +8,9 @@
 
 namespace playden::stores {
 
-enum class AccountEventKind { kChallenge, kSignedIn, kOffline, kSignedOut, kExpired, kFailure };
+// kRestoring: the restore has read the saved sign-in and now asks the store. It names the saved account (account_key),
+// whose saved library can be shown while the store answers; the restore's own answer follows with the same request.
+enum class AccountEventKind { kChallenge, kSignedIn, kOffline, kSignedOut, kExpired, kFailure, kRestoring };
 
 // What a store's account worker reports to the controller (Steam's are steam::SteamEvent instead).
 struct AccountEvent {
@@ -20,7 +22,7 @@ struct AccountEvent {
   // The account worker's own session generation, for the log.
   std::uint64_t generation = 0;
   // Names the account's files (a hash), never the store's user ID; 0 when signed out. kExpired: the account whose
-  // saved library may still be shown, or 0.
+  // saved library may still be shown, or 0. kRestoring: the saved sign-in's account.
   std::uint64_t account_key = 0;
   std::string display_name;        // shown in Settings, never logged
   std::string user_id;             // only for log redaction; never reaches the model or a log

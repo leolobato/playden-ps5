@@ -1,4 +1,5 @@
 #include "homebrew/controller.hpp"
+#include "homebrew/queue_layout.hpp"
 #include "steam/local_session_repository.h"
 #include <algorithm>
 #include <atomic>
@@ -1517,4 +1518,69 @@ void SteamPersonaFollowsThePreference() {
   }
   std::filesystem::remove_all(root);
 }
-int main() { GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }
+// A store's saved sign-in can take most of a minute to restore (Epic's asks Epic first). Its saved library shows as soon
+// as the restore has read the saved account, so the Queue names that store's finished downloads meanwhile instead of
+// "GOG game" or "Epic game" (#1440). The store's answer then refreshes the library as usual. Without a saved copy the
+// restore shows no error: its answer loads the library.
+void OtherStoreRestoreShowsTheSavedLibrary() {
+  const auto gog_game = GameId::Gog(1000000001);
+  const auto queue_title = [&](const Simulation& model) {
+    const auto layout = homebrew::BuildQueueLayout(model.state());
+    for (const auto& row : layout.downloads.rows)
+      if (row.game_id == gog_game) return row.title;
+    return std::string();
+  };
+  {
+    TwoStores stores;
+    auto& model = stores.model;
+    Wait(*stores.controller, [&] { return model.state().account().authentication == AuthState::SignedIn; });
+    model.UpdateInstalls({}, {{gog_game, 1'000'000'000, "internal", true, 1'700'000'000}},
+                         {{gog_game, 1'000'000'000, "internal", 1'700'000'000}});
+    // Before the restore has read the saved sign-in, the finished download has no name.
+    assert(model.state().account(Store::kGog).authentication == AuthState::Restoring);
+    assert(!stores.Has(gog_game) && queue_title(model) == "GOG game");
+    auto restoring = GogEvent(stores::AccountEventKind::kRestoring, stores.gog->last_request);
+    restoring.account_key = kGogKey;
+    stores.gog->Push(restoring);
+    Wait(*stores.controller, [&] { return stores.Has(gog_game) && !model.state().library_loading; });
+    assert(model.state().account(Store::kGog).authentication == AuthState::Restoring);
+    assert(stores.gog_library->cached_loads == 1 && stores.gog_library->refreshes == 0);
+    assert(stores.gog_library->last_account == kGogKey);
+    assert(queue_title(model) == "Synthetic GOG game");
+    // GOG answers: signed in, and the library is asked of GOG.
+    stores.gog->Push(GogEvent(stores::AccountEventKind::kSignedIn, stores.gog->last_request));
+    Wait(*stores.controller, [&] {
+      return model.state().account(Store::kGog).authentication == AuthState::SignedIn && stores.gog_library->refreshes == 1 &&
+             !model.state().library_loading;
+    });
+    assert(stores.Has(gog_game) && queue_title(model) == "Synthetic GOG game");
+    stores.CheckLog();
+  }
+  {
+    // No saved copy: no error shows while restoring, and GOG's answer loads the library.
+    TwoStores stores;
+    auto& model = stores.model;
+    stores.gog_library->fail = true;
+    auto restoring = GogEvent(stores::AccountEventKind::kRestoring, stores.gog->last_request);
+    restoring.account_key = kGogKey;
+    stores.gog->Push(restoring);
+    Wait(*stores.controller, [&] { return stores.gog_library->cached_loads == 1; });
+    TickFor(*stores.controller, 10ms);
+    assert(!stores.Has(gog_game) && model.state().account(Store::kGog).error.empty());
+    assert(model.state().account(Store::kGog).authentication == AuthState::Restoring);
+    stores.gog_library->fail = false;
+    stores.gog->Push(GogEvent(stores::AccountEventKind::kSignedIn, stores.gog->last_request));
+    Wait(*stores.controller, [&] { return stores.Has(gog_game) && !model.state().library_loading; });
+    assert(stores.gog_library->refreshes == 1);
+  }
+  {
+    // A late kRestoring from an earlier request (a restore canceled) loads nothing.
+    TwoStores stores;
+    auto restoring = GogEvent(stores::AccountEventKind::kRestoring, stores.gog->last_request + 7);
+    restoring.account_key = kGogKey;
+    stores.gog->Push(restoring);
+    TickFor(*stores.controller, 20ms);
+    assert(stores.gog_library->cached_loads == 0 && !stores.Has(gog_game));
+  }
+}
+int main() { OtherStoreRestoreShowsTheSavedLibrary(); GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }

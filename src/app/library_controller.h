@@ -23,6 +23,9 @@ class LibraryController {
   // One store's signed-in account (0: none): its library is loaded, from the saved copy only when offline.
   // Steam forwards to Activate above; a store without accounts ignores it.
   void Activate(Store store,std::uint64_t account_id,bool offline);
+  // While a store's saved sign-in restores: that account's saved library, so its games have their names and art
+  // before the store answers (#1440). The store stays inactive until Activate; a missing saved copy says nothing.
+  void Preload(Store store,std::uint64_t account_id);
   // Steam's library, and every other store's that has no account or a signed-in one.
   void Refresh();
   // One store's library only (not Steam's): its games changed (an imported game was added or removed).
@@ -55,6 +58,7 @@ class LibraryController {
     std::uint64_t generation = 1,request = 0;
     std::uint64_t account = 0;  // 0: none (always for a store without accounts)
     bool offline = false,clearing = false;
+    bool preload = false;  // the saved copy shown while the sign-in restores (Preload)
     std::optional<LibraryError> clear_result;
   };
   void Loading();

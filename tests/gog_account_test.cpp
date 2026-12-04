@@ -124,6 +124,15 @@ void CheckSignedInEvent(const AccountEvent& event, AccountEventKind kind, std::u
   CHECK(event.error.empty());
 }
 
+// A restore with a saved session first names its account, before GOG is asked: its saved library can show meanwhile
+// (#1440). Never the user ID or the name.
+void CheckRestoringEvent(const AccountEvent& event, std::uint64_t request) {
+  CHECK(event.kind == AccountEventKind::kRestoring);
+  CHECK(event.request_id == request);
+  CHECK(event.account_key == gog::AccountKey(kUserId));
+  CHECK(event.user_id.empty() && event.display_name.empty() && event.error.empty());
+}
+
 void TestRestore() {
   {  // Nothing saved: signed out, answering the request.
     Fixture f;
@@ -138,16 +147,18 @@ void TestRestore() {
     SaveSession(f.root, RefreshText(1));
     f.stub.Script(Endpoint::kToken, Tokens(2));
     const auto request = f.account.RestoreSession();
-    const auto events = f.Events(1);
-    CheckSignedInEvent(events[0], AccountEventKind::kSignedIn, request, f.session);
+    const auto events = f.Events(2);
+    CheckRestoringEvent(events[0], request);
+    CheckSignedInEvent(events[1], AccountEventKind::kSignedIn, request, f.session);
   }
   {  // No answer from GOG: offline, with the account.
     Fixture f;
     SaveSession(f.root, RefreshText(1));
     f.stub.Script(Endpoint::kToken, Failure(HttpError::kTimeout));
     const auto request = f.account.RestoreSession();
-    const auto events = f.Events(1);
-    CheckSignedInEvent(events[0], AccountEventKind::kOffline, request, f.session);
+    const auto events = f.Events(2);
+    CheckRestoringEvent(events[0], request);
+    CheckSignedInEvent(events[1], AccountEventKind::kOffline, request, f.session);
     // Reconnect: still no answer keeps it offline; an answer signs in.
     f.stub.Script(Endpoint::kToken, Failure(HttpError::kTimeout));
     auto again = f.account.Reconnect();
@@ -163,7 +174,7 @@ void TestRestore() {
     SaveSession(f.root, RefreshText(1));
     f.stub.Script(Endpoint::kToken, Failure(HttpError::kTimeout));
     f.account.RestoreSession();
-    f.Events(1);
+    f.Events(2);
     f.stub.Script(Endpoint::kToken, InvalidGrant());
     const auto request = f.account.Reconnect();
     const auto events = f.Events(2);
@@ -177,7 +188,7 @@ void TestRestore() {
     SaveSession(f.root, RefreshText(1));
     f.stub.Script(Endpoint::kToken, Failure(HttpError::kTimeout));
     f.account.RestoreSession();
-    f.Events(1);
+    f.Events(2);
     auto gate = std::make_shared<Gate>();
     f.stub.Script(Endpoint::kToken, Tokens(2), gate);
     const auto request = f.account.Reconnect();
@@ -191,7 +202,9 @@ void TestRestore() {
     SaveSession(f.root, RefreshText(1));
     f.stub.Script(Endpoint::kToken, InvalidGrant());
     const auto request = f.account.RestoreSession();
-    const auto events = f.Events(1);
+    auto events = f.Events(2);
+    CheckRestoringEvent(events[0], request);
+    events.erase(events.begin());
     CHECK(events[0].kind == AccountEventKind::kExpired && events[0].request_id == request);
     CHECK(events[0].error == "GOG sign-in expired. Sign in again.");
     // The account's key, for its saved library; never its user ID or name.
@@ -214,7 +227,7 @@ void TestRestore() {
     CHECK(events[0].restoring && !events[0].storage_full);
     CHECK(events[0].error == "Playden couldn't read the saved GOG sign-in.");
   }
-  {  // A canceled restore answers nothing and installs nothing.
+  {  // A canceled restore answers nothing and installs nothing: only its saved account, named before GOG was asked.
     Fixture f;
     SaveSession(f.root, RefreshText(1));
     auto gate = std::make_shared<Gate>();
@@ -222,7 +235,7 @@ void TestRestore() {
     const auto request = f.account.RestoreSession();
     gate->WaitEntered(1);
     f.account.Cancel(request);
-    f.Events(0);
+    CheckRestoringEvent(f.Events(1)[0], request);
     CHECK(!f.session.signed_in());
   }
   {  // A sign-out while the restore runs: only the sign-out answers.
@@ -230,12 +243,13 @@ void TestRestore() {
     SaveSession(f.root, RefreshText(1));
     auto gate = std::make_shared<Gate>();
     f.stub.Script(Endpoint::kToken, Tokens(2), gate);
-    f.account.RestoreSession();
+    const auto request = f.account.RestoreSession();
     gate->WaitEntered(1);
     f.account.SignOut();
     gate->Open();
-    const auto events = f.Events(1);
-    CHECK(events[0].kind == AccountEventKind::kSignedOut && events[0].request_id == 0);
+    const auto events = f.Events(2);
+    CheckRestoringEvent(events[0], request);
+    CHECK(events[1].kind == AccountEventKind::kSignedOut && events[1].request_id == 0);
     CHECK(!f.session.signed_in() && !Exists(SessionFile(f.root)));
   }
 }

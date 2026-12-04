@@ -100,8 +100,10 @@ class Session {
   Session(const Session&) = delete;
   Session& operator=(const Session&) = delete;
 
-  // Loads the saved session and refreshes it (startup).
-  RestoreOutcome Restore(const std::atomic<bool>& cancel);
+  // Loads the saved session and refreshes it (startup). `on_saved_account` hears the saved account's key once the
+  // saved session is read, before GOG is asked (its saved library can show meanwhile).
+  RestoreOutcome Restore(const std::atomic<bool>& cancel,
+                         const std::function<void(std::uint64_t)>& on_saved_account = {});
 
   // A new sign-in for the open TV screen, replacing any other: the epoch its code must carry.
   std::uint64_t BeginSignIn();

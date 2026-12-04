@@ -48,7 +48,7 @@ const LibraryController::Other* LibraryController::Find(Store store) const {
   return nullptr;
 }
 bool LibraryController::Active(const Other& other) {
-  return !Traits(other.source->store()).needs_account || other.account!=0;
+  return !Traits(other.source->store()).needs_account || (other.account!=0 && !other.preload);
 }
 void LibraryController::LoadingOther(const Other& other) {
   const auto store=other.source->store();
@@ -95,6 +95,15 @@ void LibraryController::Activate(Store store,std::uint64_t account,bool offline)
                          : other->source->Refresh(account,other->generation);
   if(!other->request) BusyOther(*other);
 }
+void LibraryController::Preload(Store store,std::uint64_t account) {
+  if(store==Store::kSteam || !account) return;
+  auto* other=Find(store);
+  if(!other || !Traits(store).needs_account || other->account) return;
+  Reset(store);other->account=account;other->offline=true;other->preload=true;
+  LoadingOther(*other);
+  other->request=other->source->LoadCached(account,other->generation);
+  if(!other->request) { model_.EndLibraryLoading(store);other->account=0;other->offline=false;other->preload=false; }
+}
 void LibraryController::Refresh() {
   for(auto& other:others_) RefreshOther(other);
   if(!account_ || clearing_) return;
@@ -114,7 +123,7 @@ void LibraryController::Reset(Store store) {
   // The store's games stay: what a sign-out removes is up to the caller. A load it drops stops loading.
   other->source->Invalidate(++other->generation);
   if(other->request) model_.EndLibraryLoading(store);
-  other->request=0;other->account=0;other->offline=false;other->clearing=false;other->clear_result.reset();
+  other->request=0;other->account=0;other->offline=false;other->clearing=false;other->preload=false;other->clear_result.reset();
 }
 void LibraryController::Clear(Store store) {
   if(store==Store::kSteam) { Clear();return; }
@@ -175,6 +184,11 @@ void LibraryController::TickOther(Other& other,LibraryEvent& event) {
     return;
   }
   if(event.kind==LibraryEventKind::kLoading) { LoadingOther(other);return; }
+  if(event.kind==LibraryEventKind::kFailure && other.preload) {
+    // No saved copy to show while the sign-in restores: the restore's answer loads the library as usual.
+    model_.EndLibraryLoading(store);
+    other.request=0;return;
+  }
   if(event.kind==LibraryEventKind::kFailure) {
     // The store's games stay; only its status changes.
     model_.UpdateLibrary({{},false,accounts ? Message(event,store)

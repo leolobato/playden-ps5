@@ -144,6 +144,20 @@ int main(int argc, char** argv) {
     CHECK((poll_waits == std::vector<std::uint32_t>{5, 5, 10, 20}));
   }
 
+  // 1b. A restore of the saved session names its account first, before Epic is asked, so its saved library can show
+  // while Epic answers (#1440); never the account ID or name. Epic's answer follows with the same request.
+  {
+    const auto restore = account.RestoreSession();
+    CHECK(restore != 0);
+    const auto evs = WaitEvents(account, 2);
+    CHECK(evs[0].kind == AccountEventKind::kRestoring && evs[0].request_id == restore);
+    CHECK(evs[0].account_key == epic::AccountKey(kAccountA));
+    CHECK(evs[0].user_id.empty() && evs[0].display_name.empty());
+    // This transport answers the refresh with a 500: offline, with the same request.
+    CHECK(evs[1].kind == AccountEventKind::kOffline && evs[1].request_id == restore);
+    CHECK(evs[1].account_key == epic::AccountKey(kAccountA));
+  }
+
   // 2. Corrective-action prompt (updated terms).
   {
     std::lock_guard<std::mutex> lk(mu);

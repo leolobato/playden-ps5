@@ -261,7 +261,17 @@ void GogAccount::Emit(AccountEvent event) {
 }
 
 void GogAccount::Restore(const Job& job) {
-  const auto outcome = session_.Restore(*job.cancel);
+  // The saved account first: its saved library shows while the store is asked (#1440).
+  const auto outcome = session_.Restore(*job.cancel, [&](std::uint64_t key) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (job.cancel->load() || job.request != restore_request_) return;
+    AccountEvent event;
+    event.store = Store::kGog;
+    event.kind = AccountEventKind::kRestoring;
+    event.request_id = job.request;
+    event.account_key = key;
+    Emit(std::move(event));
+  });
   std::string line;
   {
     std::lock_guard<std::mutex> lock(mutex_);

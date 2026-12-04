@@ -108,7 +108,8 @@ void Session::WipeLocked() {
   identity_.Wipe();
 }
 
-RestoreOutcome Session::Restore(const std::atomic<bool>& cancel) {
+RestoreOutcome Session::Restore(const std::atomic<bool>& cancel,
+                                const std::function<void(std::uint64_t)>& on_saved_account) {
   Lines lines(log_);
   RestoreOutcome outcome;
   std::uint64_t generation = 0;
@@ -140,6 +141,7 @@ RestoreOutcome Session::Restore(const std::atomic<bool>& cancel) {
     outcome.generation = generation;
     return outcome;
   }
+  if (on_saved_account) on_saved_account(key);
 
   TokenResult refreshed;
   {
