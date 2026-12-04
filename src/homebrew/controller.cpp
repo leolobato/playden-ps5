@@ -3319,8 +3319,11 @@ void Controller::TickOtherDetails() {
       if (usable) source->Refresh(id, generation);
     }
     // As Steam's: the page of one of this store's games asks when it opens, and away from it the next visit asks again.
-    if (state.navigation.route != Route::Details && state.navigation.route != Route::Session) asked.requested.reset();
-    if (usable && state.navigation.detail_id && state.navigation.detail_id->store == store) {
+    // Only the page on screen (or its session) asks: Back keeps the page's game, and asking for it on every tick away
+    // from the page counted each tick as a new visit (an installed game's: a fetch per tick).
+    const bool page_open = state.navigation.route == Route::Details || state.navigation.route == Route::Session;
+    if (!page_open) asked.requested.reset();
+    if (usable && page_open && state.navigation.detail_id && state.navigation.detail_id->store == store) {
       const auto id = *state.navigation.detail_id;
       // Its library's arrival replaced the game, and what the store said about it: the page asks again (#1439), as
       // Steam's does when its licenses are read.
