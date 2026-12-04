@@ -3322,7 +3322,9 @@ void Controller::TickOtherDetails() {
     if (state.navigation.route != Route::Details && state.navigation.route != Route::Session) asked.requested.reset();
     if (usable && state.navigation.detail_id && state.navigation.detail_id->store == store) {
       const auto id = *state.navigation.detail_id;
-      const DetailsAsked now{0, game_roots_.count(id) > 0};
+      // Its library's arrival replaced the game, and what the store said about it: the page asks again (#1439), as
+      // Steam's does when its licenses are read.
+      const DetailsAsked now{model_.LibraryRevision(store), game_roots_.count(id) > 0};
       const auto last = asked.pages.find(id);
       const auto ask = NextDetailsAsk(last == asked.pages.end() ? std::nullopt : std::optional<DetailsAsked>(last->second), now,
                                       state.navigation.detail_id != asked.requested);

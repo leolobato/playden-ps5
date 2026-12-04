@@ -1449,6 +1449,12 @@ public:
     // Another store has a signed-in account or games: Steam's sign-in screen need not take over.
     [[nodiscard]] bool HasGamesBeyondSteam() const { return beyond_steam(); }
     bool UpdateLibrary(LibraryUpdate update);
+    // How many times a store's library has arrived: each arrival replaces its games, and what their pages were told
+    // (sizes, whether they install) with them, so an open page asks again (#1439).
+    [[nodiscard]] std::uint64_t LibraryRevision(Store store) const {
+        const auto found = library_revisions_.find(store);
+        return found == library_revisions_.end() ? 0 : found->second;
+    }
     // A store's collections as the store last gave them (#536), replacing that store's; its list is then known. A
     // chosen collection the store no longer has falls back to the store's games. Live only.
     void UpdateStoreCollections(Store store, std::vector<playden::LibraryCollection> collections);
@@ -2312,6 +2318,7 @@ private:
     bool pending_runtime_cleanup_ = false;
     bool library_catalog_received_ = false;
     std::set<Store> catalog_sources_;  // stores whose library arrived at least once
+    std::map<Store, std::uint64_t> library_revisions_;  // LibraryRevision
     playden::PlayHistory play_history_;  // live: SetPlayHistory's, applied to each library load
     // The sign-in screen shows because Steam's saved sign-in failed to restore, not for a sign-in the player started.
     bool restore_failed_sign_in_ = false;

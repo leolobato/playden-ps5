@@ -966,6 +966,39 @@ void OtherStoreDetailsReachTheModel() {
   assert(model.state().navigation.detail_id == gog_game && stores.gog_details->Asked().size() == asked);
   stores.CheckLog();
 }
+// #1439: a page answered before its store's library lands (opened on the saved library, right after start) is asked
+// again when the library comes: the new library's game doesn't carry the answer, and the page would otherwise stay
+// on "Checking GOG…" (or Epic…) for good, the source having answered it once already.
+void OtherStorePageAskedAgainAfterItsLibrary() {
+  TwoStores stores(true);
+  auto& model = stores.model;
+  auto& controller = *stores.controller;
+  const auto gog_game = GameId::Gog(1000000001);
+  stores.SignInBoth();
+  controller.Tick();
+  const auto generation = controller.StoreGeneration(Store::kGog);
+  assert(model.action("details:" + ToKey(gog_game)));
+  TickFor(controller, 10ms);
+  assert(stores.gog_details->Asked().size() == 1);
+  stores.gog_details->Answer(gog_game, generation, 300'000'000, 600'000'000);
+  TickFor(controller, 10ms);
+  assert(stores.Find(gog_game)->windows_installable == true);
+  // Nothing new: the open page asks nothing more.
+  TickFor(controller, 10ms);
+  assert(stores.gog_details->Asked().size() == 1);
+  // GOG's library lands with the page open: its game has no answer yet, and the page asks again, ahead of the rest.
+  model.RequestServiceAction({ServiceAction::RefreshLibrary, Store::kGog});
+  Wait(controller, [&] { return !stores.Find(gog_game)->windows_installable.has_value(); });
+  TickFor(controller, 10ms);
+  const auto asked = stores.gog_details->Asked();
+  assert(asked.size() == 2 && asked.back().id == gog_game && asked.back().first && asked.back().generation == generation);
+  stores.gog_details->Answer(gog_game, generation, 300'000'000, 600'000'000);
+  TickFor(controller, 10ms);
+  assert(stores.Find(gog_game)->windows_installable == true && stores.Find(gog_game)->download_bytes == 300'000'000u);
+  TickFor(controller, 10ms);
+  assert(stores.gog_details->Asked().size() == 2);
+  stores.CheckLog();
+}
 // A Steam sign-out drops what Steam said about how its games start; what GOG said about its own stays, so a GOG
 // game prepared next still has its launch options.
 void SteamSignOutKeepsOtherStoresLaunches() {
@@ -1447,4 +1480,4 @@ void SteamPersonaFollowsThePreference() {
   }
   std::filesystem::remove_all(root);
 }
-int main() { GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }
+int main() { GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }

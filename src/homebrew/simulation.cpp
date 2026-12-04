@@ -5538,6 +5538,7 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
     if (!update.loading && update.error.empty()) {
         library_catalog_received_ = true;
         catalog_sources_.insert(update.source);
+        ++library_revisions_[update.source];
         const auto prior_visible = visible_games();
         const GameId prior_id = state_.navigation.selected_game_id;
         const auto prior_detail_id = state_.navigation.detail_id;
