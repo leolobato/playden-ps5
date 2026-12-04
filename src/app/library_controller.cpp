@@ -96,7 +96,15 @@ void LibraryController::Activate(Store store,std::uint64_t account,bool offline)
   if(!other->request) BusyOther(*other);
 }
 void LibraryController::Preload(Store store,std::uint64_t account) {
-  if(store==Store::kSteam || !account) return;
+  if(!account) return;
+  if(store==Store::kSteam) {
+    if(account_) return;
+    Reset();account_=account;offline_=true;preload_=true;
+    Loading();
+    request_=steam_.LoadCached(account_,generation_);
+    if(!request_) { model_.EndLibraryLoading(Store::kSteam);account_=0;offline_=false;preload_=false; }
+    return;
+  }
   auto* other=Find(store);
   if(!other || !Traits(store).needs_account || other->account) return;
   Reset(store);other->account=account;other->offline=true;other->preload=true;
@@ -104,9 +112,15 @@ void LibraryController::Preload(Store store,std::uint64_t account) {
   other->request=other->source->LoadCached(account,other->generation);
   if(!other->request) { model_.EndLibraryLoading(store);other->account=0;other->offline=false;other->preload=false; }
 }
+bool LibraryController::Preloaded(Store store,std::uint64_t account) const {
+  if(!account) return false;
+  if(store==Store::kSteam) return preload_ && account_==account;
+  const auto* other=Find(store);
+  return other && other->preload && other->account==account;
+}
 void LibraryController::Refresh() {
   for(auto& other:others_) RefreshOther(other);
-  if(!account_ || clearing_) return;
+  if(!account_ || clearing_ || preload_) return;
   Loading();request_=steam_.Refresh(account_,generation_);offline_=false;
   if(!request_) model_.UpdateLibrary({{},false,"Library is busy. Retry to refresh.",model_.state().library_offline,model_.state().account().cache_available,{}});
 }
@@ -114,7 +128,9 @@ void LibraryController::Refresh(Store store) {
   for(auto& other:others_) if(other.source->store()==store) RefreshOther(other);
 }
 void LibraryController::Reset() {
-  steam_.Invalidate(++generation_);request_=0;completed_request_=0;account_=0;clearing_=false;clear_result_.reset();offline_=false;needs_renewal_=false;
+  // A saved copy still being read for the restoring sign-in stops loading (the games shown stay).
+  if(preload_ && request_) model_.EndLibraryLoading(Store::kSteam);
+  steam_.Invalidate(++generation_);request_=0;completed_request_=0;account_=0;clearing_=false;clear_result_.reset();offline_=false;needs_renewal_=false;preload_=false;
 }
 void LibraryController::Reset(Store store) {
   if(store==Store::kSteam) { Reset();return; }
@@ -148,7 +164,7 @@ bool LibraryController::Busy(Store store) const {
   return other && (other->request!=0 || other->clearing);
 }
 bool LibraryController::Active(Store store) const {
-  if(store==Store::kSteam) return account_!=0;
+  if(store==Store::kSteam) return account_!=0 && !preload_;
   const auto* other=Find(store);
   return other && Active(*other);
 }
@@ -233,6 +249,11 @@ void LibraryController::TickSteam(LibraryEvent& event) {
     return;
   }
   if(event.kind==LibraryEventKind::kLoading) { Loading();return; }
+  if(event.kind==LibraryEventKind::kFailure && preload_) {
+    // No saved copy to show while the sign-in restores: the restore's answer loads the library as usual.
+    model_.EndLibraryLoading(Store::kSteam);
+    request_=0;return;
+  }
   if(event.kind==LibraryEventKind::kFailure) {
     needs_renewal_=event.error==LibraryError::kCredentialsRevoked || event.error==LibraryError::kNoSession;
     model_.UpdateLibrary({{},false,Message(event,Store::kSteam),model_.state().account().cache_available || SteamGamesShown(),

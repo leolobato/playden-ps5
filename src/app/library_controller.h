@@ -26,6 +26,10 @@ class LibraryController {
   // While a store's saved sign-in restores: that account's saved library, so its games have their names and art
   // before the store answers (#1440). The store stays inactive until Activate; a missing saved copy says nothing.
   void Preload(Store store,std::uint64_t account_id);
+  // The saved library Preload asked for is that account's.
+  bool Preloaded(Store store,std::uint64_t account_id) const;
+  // Steam's saved library was asked for by Preload and the sign-in hasn't answered yet.
+  bool SteamPreloaded() const { return preload_; }
   // Steam's library, and every other store's that has no account or a signed-in one.
   void Refresh();
   // One store's library only (not Steam's): its games changed (an imported game was added or removed).
@@ -81,6 +85,7 @@ class LibraryController {
   std::uint64_t licenses_generation_=0,licenses_read_=0;
   bool offline_=false,clearing_=false;
   bool needs_renewal_=false;
+  bool preload_=false;  // Steam's saved copy shown while its sign-in restores (Preload)
   std::optional<LibraryError> clear_result_;
 };
 }

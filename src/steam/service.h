@@ -23,7 +23,10 @@ enum class SteamEventKind {
   kOfflineSession,
   kSignedOut,
   kCanceled,
-  kFailure
+  kFailure,
+  // A restore has read the saved session and now asks Steam. steam_id names the saved account, whose saved library
+  // can show while Steam answers (#1440); the restore's own answer follows with the same request.
+  kRestoring
 };
 struct SteamEvent {
   SteamEventKind kind = SteamEventKind::kFailure;

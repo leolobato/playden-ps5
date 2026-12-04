@@ -46,6 +46,7 @@ const char* EventName(SteamEventKind kind) {
     case SteamEventKind::kSignedOut: return "signed-out";
     case SteamEventKind::kCanceled: return "canceled";
     case SteamEventKind::kFailure: return "failure";
+    case SteamEventKind::kRestoring: return "restoring";
   }
   return "unknown";
 }
@@ -235,6 +236,11 @@ void SteamService::Execute(const Job& job) {
     if (!StructurallyValid(*loaded.value())) { Emit(job, Failure(AuthError::kProtocol)); return; }
     restore_identity = loaded.value()->steam_id;
     restore_account_name = loaded.value()->account_name;
+    // The saved account first: its saved library shows while Steam is asked (#1440).
+    SteamEvent restoring;
+    restoring.kind = SteamEventKind::kRestoring;
+    restoring.steam_id = restore_identity;
+    Emit(job, std::move(restoring));
     result = backend_.Restore(*loaded.value(), *job.cancel);
   } else if (job.operation == Operation::kCredentials) {
     if (!job.credentials) { Emit(job, Failure(AuthError::kProtocol)); return; }

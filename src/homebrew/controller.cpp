@@ -3865,6 +3865,13 @@ void Controller::Apply(const steam::SteamEvent& event) {
   }
   generation_ = event.generation;
   switch (event.kind) {
+    case steam::SteamEventKind::kRestoring:
+      // The saved account's saved library, so Steam's games have their names and art while Steam answers (#1440).
+      // Only with no Steam account shown yet (Playden just started), and not again on each storage retry.
+      if (library_ && phase_ == Phase::Restore && !retry_saved_session_ && event.steam_id &&
+          model_.state().account().id.empty())
+        library_->Preload(Store::kSteam, event.steam_id);
+      break;
     case steam::SteamEventKind::kChallenge:
       if (phase_ == Phase::SignIn) Update(AuthState::Waiting,{},false,event.challenge_url);
       break;
@@ -3893,7 +3900,9 @@ void Controller::Apply(const steam::SteamEvent& event) {
       AccountUpdate update;
       update.authentication = established_auth_;
       update.id = std::to_string(event.steam_id); update.display_name = event.account_name;
-      update.clear_library = model_.state().account().id!=update.id;
+      // The games preloaded for this account stay: they are its own (#1440).
+      update.clear_library = model_.state().account().id!=update.id &&
+                             !(model_.state().account().id.empty() && library_ && library_->Preloaded(Store::kSteam, event.steam_id));
       if(!library_) update.error = "Library sync is unavailable. Try again later.";
       if (signed_in) update.signed_in_with_password = password_sign_in_;
       model_.UpdateAccount(std::move(update));
@@ -3944,6 +3953,8 @@ void Controller::Apply(const steam::SteamEvent& event) {
         // account state, retry the saved session, and never start QR sign-in.
         retry_saved_session_ = true;
         retry_saved_session_at_ = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        // A saved library still being read for this restore would replace the message below (#1440).
+        if (library_ && library_->SteamPreloaded()) library_->Reset();
         // A full console storage refuses the refreshed sign-in until games are uninstalled; the query
         // holds back the space the PS5 keeps, so none left means writes fail.
         std::optional<steam::VolumeSpace> space;
@@ -3960,6 +3971,11 @@ void Controller::Apply(const steam::SteamEvent& event) {
         break;
       }
       retry_saved_session_ = false;
+      if (!clearing && library_ && library_->SteamPreloaded()) {
+        // The saved library shown while restoring goes with the sign-in, its collections and cached state too (#1440).
+        model_.UpdateLibrary({{},false,{},false,false,{}});
+        model_.UpdateStoreCollections(Store::kSteam,{});
+      }
       if(!clearing) { established_auth_=AuthState::SignedOut;if(library_)library_->Reset();if(persistence_)persistence_->Reset(); }
       if (clearing) Update(model_.state().account().id.empty() ? AuthState::Failed : established_auth_,
                            "Sign-out failed. Your saved account remains. Retry sign-out in Settings.");

@@ -186,8 +186,27 @@ int main(){
   }
   {
     Store store;store.value=Session(7);Backend backend;SteamService service(backend,store);
-    service.RestoreSession();auto e=WaitEvent(service,SteamEventKind::kAuthenticated);
-    Check(e.steam_id==7,"restore identity changed");
+    auto id=service.RestoreSession();
+    // The saved account comes first (#1440): its ID only, then the restore's answer with the same request.
+    std::vector<SteamEvent> events;
+    for(auto deadline=std::chrono::steady_clock::now()+3s;events.size()<2&&std::chrono::steady_clock::now()<deadline;) {
+      for(auto& event:service.Pump(64)) events.push_back(std::move(event));
+      std::this_thread::sleep_for(1ms);
+    }
+    Check(events.size()==2&&events[0].kind==SteamEventKind::kRestoring&&events[0].request_id==id&&
+          events[0].steam_id==7&&events[0].account_name.empty(),"restoring event wrong");
+    Check(events[1].kind==SteamEventKind::kAuthenticated&&events[1].request_id==id&&events[1].steam_id==7,
+          "restore identity changed");
+  }
+  {
+    // No saved session: nothing to name, only the failure.
+    Store store;Backend backend;SteamService service(backend,store);
+    service.RestoreSession();
+    std::vector<SteamEvent> events;
+    for(auto deadline=std::chrono::steady_clock::now()+3s;events.empty()&&std::chrono::steady_clock::now()<deadline;)
+      { events=service.Pump(64);std::this_thread::sleep_for(1ms); }
+    Check(events.size()==1&&events[0].kind==SteamEventKind::kFailure&&events[0].error==AuthError::kNoSession,
+          "missing session named an account");
   }
   {
     Store store;store.value=Session(8);Backend backend;backend.result=AuthError::kNetwork;SteamService service(backend,store);

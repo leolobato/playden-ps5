@@ -1583,4 +1583,70 @@ void OtherStoreRestoreShowsTheSavedLibrary() {
     assert(stores.gog_library->cached_loads == 0 && !stores.Has(gog_game));
   }
 }
-int main() { OtherStoreRestoreShowsTheSavedLibrary(); GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }
+// Steam's saved library shows while its saved sign-in restores (#1440): a finished Steam download has its name in
+// the Queue before Steam answers, and the sign-in that follows keeps those games instead of clearing them.
+void SteamRestoreShowsTheSavedLibrary() {
+  const auto game = SteamId(42);
+  const auto queue_title = [&](const Simulation& model) {
+    const auto layout = homebrew::BuildQueueLayout(model.state());
+    for (const auto& row : layout.downloads.rows)
+      if (row.game_id == game) return row.title;
+    return std::string();
+  };
+  const auto has = [&](const Simulation& model) {
+    const auto& games = model.state().games;
+    return std::any_of(games.begin(), games.end(), [&](const Game& g) { return g.id == game; });
+  };
+  LibrarySnapshot saved;
+  saved.retrieved_at_unix_seconds = 1'700'000'000;
+  saved.games = {{game, "Cached synthetic game", {}, {}, {}}};
+  {
+    Repository repo;repo.value=Session();CacheFixture cache;cache.value=saved;
+    Simulation model({}, {},ModelMode::Live);Backend backend;backend.hold_restore=true;LibraryBackendFixture library_backend;
+    LibraryService library_service(library_backend,repo,&cache);
+    Controller controller(model,backend,repo,&library_service);
+    controller.Tick();
+    model.UpdateInstalls({}, {{game, 1'000'000'000, "internal", true, 1'700'000'000}},
+                         {{game, 1'000'000'000, "internal", 1'700'000'000}});
+    Wait(controller,[&]{return has(model) && !model.state().library_loading;});
+    assert(model.state().account().authentication==AuthState::Restoring && model.state().account().id.empty());
+    assert(library_backend.calls==0 && model.state().account().error.empty());
+    assert(queue_title(model)=="Cached synthetic game");
+    const auto generation=model.state().account_generation;
+    // Steam answers: the same account's games stay while the library is asked of Steam.
+    backend.hold_restore=false;
+    Wait(controller,[&]{
+      assert(has(model));
+      return model.state().account().authentication==AuthState::SignedIn && library_backend.calls==1 &&
+             !model.state().library_loading;
+    });
+    assert(model.state().account_generation==generation && queue_title(model)=="Connected synthetic game");
+  }
+  {
+    // No saved copy: no error shows while restoring, and Steam's answer loads the library.
+    Repository repo;repo.value=Session();CacheFixture cache;
+    Simulation model({}, {},ModelMode::Live);Backend backend;backend.hold_restore=true;LibraryBackendFixture library_backend;
+    LibraryService library_service(library_backend,repo,&cache);
+    Controller controller(model,backend,repo,&library_service);
+    TickFor(controller,50ms);
+    assert(!has(model) && model.state().account().error.empty() && !model.state().library_loading);
+    assert(model.state().account().authentication==AuthState::Restoring);
+    backend.hold_restore=false;
+    Wait(controller,[&]{return has(model) && !model.state().library_loading;});
+    assert(model.state().account().authentication==AuthState::SignedIn && library_backend.calls==1);
+  }
+  {
+    // A saved sign-in Steam rejects: the preloaded games go with it.
+    Repository repo;repo.value=Session();CacheFixture cache;cache.value=saved;
+    Simulation model({}, {},ModelMode::Live);Backend backend;backend.hold_restore=true;backend.error=AuthError::kRejected;
+    LibraryBackendFixture library_backend;LibraryService library_service(library_backend,repo,&cache);
+    Controller controller(model,backend,repo,&library_service);
+    Wait(controller,[&]{return has(model) && !model.state().library_loading;});
+    assert(model.state().library_offline);
+    backend.hold_restore=false;
+    Wait(controller,[&]{return model.state().account().authentication!=AuthState::Restoring;});
+    TickFor(controller,20ms);
+    assert(!has(model) && library_backend.calls==0 && !model.state().library_offline);
+  }
+}
+int main() { SteamRestoreShowsTheSavedLibrary(); OtherStoreRestoreShowsTheSavedLibrary(); GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }

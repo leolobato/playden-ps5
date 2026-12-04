@@ -35,6 +35,7 @@ std::string AuthRecord(const steam::SteamEvent& event) {
     case steam::SteamEventKind::kSignedOut: kind="signed-out"; break;
     case steam::SteamEventKind::kCanceled: kind="canceled"; break;
     case steam::SteamEventKind::kFailure: kind="failure"; break;
+    case steam::SteamEventKind::kRestoring: kind="restoring"; break;
   }
   return std::string("{\"kind\":\"") + kind + "\",\"request\":" + std::to_string(event.request_id) +
       ",\"generation\":" + std::to_string(event.generation) + ",\"error\":\"" + AuthMessage(event.error) + "\"}";
