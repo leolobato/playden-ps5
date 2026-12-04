@@ -1446,7 +1446,7 @@ int main() {
           programs[1].path == "white_data/prog/win/bin/ffxiiiimg.exe");
   }
 
-  {  // Selaco: Steam lists only .bat files around a .NET helper; the game's own program would start.
+  {  // Selaco: Steam lists only .bat files around a .NET helper; the game's own program starts (#1442).
     const auto root = fresh();
     Touch(root / "Launch.bat");
     Touch(root / "LaunchEditor.bat");
@@ -1457,8 +1457,14 @@ int main() {
     GameRecipe recipe;
     std::string reason;
     bool soft = false;
+    CHECK(GenerateGameRecipe(1592280, "Selaco", steam, root.string(), &recipe, &reason, {}, {}, &soft));
+    CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "SELACO.exe" &&
+          recipe.launch_entries[0].id == "game" && recipe.graphics == "opengl");
+    // Without it, nothing Steam lists can start: choosing a program gets past that.
+    fs::rename(root / "SELACO.exe", root / "SELACO.bak");
     CHECK(!GenerateGameRecipe(1592280, "Selaco", steam, root.string(), &recipe, &reason, {}, {}, &soft));
-    CHECK(reason.find("no Windows program") != std::string::npos && soft);  // choosing a program gets past it
+    CHECK(reason.find("no Windows program") != std::string::npos && soft);
+    fs::rename(root / "SELACO.bak", root / "SELACO.exe");
     // The Program picker lists the folder's programs, not the redistributables.
     const auto programs = ListGamePrograms(root.string());
     CHECK(programs.size() == 2 && programs[0].path == "SELACO.exe" && programs[1].path == "Tools/Editor.exe");
@@ -1611,6 +1617,119 @@ int main() {
       CHECK(GenerateGameRecipe(241720, "Guncraft", {{"", "", "Guncraft.exe", "", ""}}, guncraft.string(), &recipe,
                                &reason, mono, {}, nullptr, &none));
       CHECK(none.steam_default.empty() && !ProgramInsteadOfSteamDefault(recipe, nullptr));
+    }
+    {  // Wonder Boy The Dragon's Trap on Epic (#1442): Epic's only program is wonderboy.cmd, a batch file that changes to
+       // exe64 and starts wb.exe. The console can't start a batch file: the program it starts is the game's, although
+       // the OpenGL build beside it is larger.
+      const auto wonder = fresh();
+      fs::create_directories(wonder);
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary)
+          << "@echo off\r\n\r\ncd \"%~dp0exe64\\\"\r\nstart \"(Wonder Boy)\" \"wb.exe\"\r\n";
+      WritePe(wonder / "exe64/wb.exe", {true, {"KERNEL32.dll", "d3d11.dll", "dxgi.dll"}, false, false, "", 0x30000});
+      WritePe(wonder / "exe64/wb_gl.exe", {true, {"KERNEL32.dll", "opengl32.dll"}, false, false, "", 0x40000});
+      WritePe(wonder / "exe64/D3DCompiler_43.dll", {true, {"KERNEL32.dll"}});
+      const auto epic = playden::GameId::Epic("e4a02e75905d4d0c982bff50524339ae");
+      const std::vector<LaunchEntry> cmd = {{"", "", "wonderboy.cmd", "", ""}};
+      GameRecipeDiagnostics swap;
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy The Dragons Trap", cmd, wonder.string(), &recipe, &reason,
+                               {}, {}, nullptr, &swap));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb.exe" &&
+            recipe.launch_entries[0].id == "game" && recipe.launch_entries[0].working_directory.empty() &&
+            !recipe.launch_entries[0].in_install_root);
+      CHECK(recipe.architecture == "pe64" && recipe.graphics == "dxvk");
+      CHECK(swap.steam_default == "wonderboy.cmd" && swap.steam_default_skipped_because == "cannot-start" &&
+            swap.game_instead == "exe64/wb.exe");
+      // The game page says which program starts and why, as when the default only starts the game.
+      CHECK(ProgramInsteadOfSteamDefault(recipe, nullptr) == std::optional<std::string>("exe64/wb.exe"));
+      // A batch file naming a program that isn't there: the largest program that draws starts.
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary) << "@echo off\r\nstart missing.exe\r\n";
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy The Dragons Trap", cmd, wonder.string(), &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb_gl.exe" &&
+            recipe.launch_entries[0].id == "game" && recipe.graphics == "opengl");
+      // One that changes to another folder than its program's starts the program there.
+      fs::create_directories(wonder / "bin_pc");
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary)
+          << "@ECHO OFF\r\nREM start wb_gl.exe\r\ncd /d \"%~dp0bin_pc\"\r\n\"%~dp0EXE64\\WB.exe\" -windowed\r\n";
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy The Dragons Trap", cmd, wonder.string(), &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb.exe" &&
+            recipe.launch_entries[0].working_directory == "bin_pc" && recipe.launch_entries[0].arguments == "-windowed");
+      // One that starts its program from the install root starts it there.
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary) << "start \"\" exe64\\wb.exe\r\n";
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy The Dragons Trap", cmd, wonder.string(), &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb.exe" &&
+            recipe.launch_entries[0].working_directory.empty() && recipe.launch_entries[0].in_install_root &&
+            recipe.launch_entries[0].arguments.empty());
+      // Only a program the file runs counts: one it names in a message doesn't, nor an installer it runs first.
+      WritePe(wonder / "uninstall.exe", {true, {"KERNEL32.dll", "d3d9.dll"}});
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary)
+          << "echo Remove the game with uninstall.exe\r\ncd exe64\r\nstart /b wb.exe\r\n";
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy The Dragons Trap", cmd, wonder.string(), &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb.exe");
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary) << "uninstall.exe /quiet\r\nexe64\\wb.exe\r\n";
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy The Dragons Trap", cmd, wonder.string(), &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb_gl.exe");
+      fs::remove(wonder / "uninstall.exe");
+      // Words the shell expands, a rooted path or a file over 16 KB: the largest program that draws starts.
+      for (const std::string text : {std::string("start \"\" \"%~dp0exe64\\wb.exe\" %*\r\n"),
+                                     std::string("\\exe64\\wb.exe\r\n"),
+                                     std::string(16385 - 14, ' ') + "exe64\\wb.exe\r\n"}) {
+        std::ofstream(wonder / "wonderboy.cmd", std::ios::binary | std::ios::trunc) << text;
+        CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy", cmd, wonder.string(), &recipe, &reason));
+        CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb_gl.exe");
+      }
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary | std::ios::trunc)
+          << std::string(16384 - 14, ' ') + "exe64\\wb.exe\r\n";
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy", cmd, wonder.string(), &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "exe64/wb.exe");
+      // The player's program starts as picked.
+      RecipeChoices picked;
+      picked.program = "exe64/wb_gl.exe";
+      CHECK(GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy The Dragons Trap", cmd, wonder.string(), &recipe, &reason,
+                               {}, picked));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].id == kProgramEntryId &&
+            recipe.launch_entries[0].executable == "exe64/wb_gl.exe");
+      // A program Epic lists that is missing still asks for a verify, not another program.
+      CHECK(!GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy", {{"", "", "exe64/gone.exe", "", ""}}, wonder.string(),
+                                &recipe, &reason));
+      CHECK(reason == "The game's program exe64/gone.exe is missing; verify the download.");
+      // So does a batch file Epic lists that is gone.
+      fs::remove(wonder / "wonderboy.cmd");
+      CHECK(!GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy", cmd, wonder.string(), &recipe, &reason));
+      CHECK(reason == "The game's program wonderboy.cmd is missing; verify the download.");
+      // A folder with no program that draws still refuses, naming Epic.
+      std::ofstream(wonder / "wonderboy.cmd", std::ios::binary) << "start wb.exe\r\n";
+      fs::remove(wonder / "exe64/wb.exe");
+      fs::remove(wonder / "exe64/wb_gl.exe");
+      CHECK(!GenerateGameRecipe(epic, 0xF0000049u, "Wonder Boy", cmd, wonder.string(), &recipe, &reason));
+      CHECK(reason == "Epic lists no Windows program this console can start for this game.");
+    }
+    {  // Prison Architect on Epic (#1442): Epic's program is one the console can't start, beside the game, the Paradox
+       // launcher (Chromium: it names Direct3D and is far larger), Crashpad and the VC++ installer. The game's own
+       // program starts.
+      const auto prison = fresh();
+      fs::create_directories(prison);
+      std::ofstream(prison / "PrisonArchitect.lnk", std::ios::binary) << "not a program";
+      WritePe(prison / "Prison Architect64.exe", {true, {"KERNEL32.dll", "opengl32.dll"}, false, false, "", 0x30000});
+      WritePe(prison / "Launcher/dowser.exe", {true, {"KERNEL32.dll", "d3d11.dll", "dxgi.dll"}, false, false, "", 0x60000});
+      WritePe(prison / "Crashpad_handler64.exe", {true, {"KERNEL32.dll"}});
+      WritePe(prison / "VC_redist.x64.exe", {false, {"KERNEL32.dll", "d3d9.dll"}, false, false, "", 0x80000});
+      const auto epic = playden::GameId::Epic("2562e55bc1f74683ba6b5180103775e1");
+      GameRecipeDiagnostics swap;
+      CHECK(GenerateGameRecipe(epic, 0xF000004Du, "Prison Architect", {{"", "", "PrisonArchitect.lnk", "", ""}},
+                               prison.string(), &recipe, &reason, {}, {}, nullptr, &swap));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "Prison Architect64.exe" &&
+            recipe.launch_entries[0].id == "game" && recipe.graphics == "opengl");
+      CHECK(swap.steam_default_skipped_because == "cannot-start" && swap.game_instead == "Prison Architect64.exe");
+      // So with arguments the console can't pass to Epic's program.
+      CHECK(GenerateGameRecipe(epic, 0xF000004Du, "Prison Architect",
+                               {{"", "", "Launcher/dowser.exe", "", std::string("--epic\x01", 7)}}, prison.string(),
+                               &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "Prison Architect64.exe");
+      // Also when the program Epic lists is the game's own, with arguments the console can't pass: it starts without.
+      CHECK(GenerateGameRecipe(epic, 0xF000004Du, "Prison Architect", {{"", "", "Prison Architect64.exe", "", "-x \"open"}},
+                               prison.string(), &recipe, &reason));
+      CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "Prison Architect64.exe" &&
+            recipe.launch_entries[0].id == "game" && recipe.launch_entries[0].arguments.empty());
     }
     {  // Borderlands 2: Steam's only program is the 2K launcher, a .NET program that uses XNA for the pad and nothing
        // else. It is a launcher: the game's own program starts, on DXVK, not the launcher on OpenGL.

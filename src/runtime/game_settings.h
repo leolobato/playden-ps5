@@ -780,7 +780,8 @@ RecipeChoices RecipeChoicesFrom(const GameSettingsRecord& record);
 // PE header under install_root; entries built for the other architecture are skipped, and so
 // are programs the console cannot run (SteamStub, Direct3D 12 only, NW.js on an older kit, and
 // .NET or a shared section unless the player chose "Try anyway"). An Unreal root program from Steam is
-// replaced by its *-Shipping.exe. The player's program comes first and Steam's entries stay
+// replaced by its *-Shipping.exe. When none of the store's programs can start and none was refused or is missing (a
+// batch file: Epic's wonderboy.cmd, #1442), the game's own program from its files starts instead (entry "game"). The player's program comes first and Steam's entries stay
 // as suggestions. On failure, reason is a short sentence for the player and refusal_soft
 // says whether "Try anyway" or another program could get past it.
 // What a recipe saw, for logs: the first SteamStub program and why it was not unpacked, and when Steam's default
@@ -789,7 +790,8 @@ struct GameRecipeDiagnostics {
   std::string steam_stub_program;
   std::string steam_stub_detail;
   std::string steam_default;                  // Steam's default program, when it only starts the game
-  std::string steam_default_skipped_because;  // installer, dotnet-launcher or name-<word> (launch, updater, ...)
+  // installer, dotnet-launcher, name-<word> (launch, updater, ...), or cannot-start: none of the store's programs could
+  std::string steam_default_skipped_because;
   std::string game_instead;                   // the game's own program put first; empty: none found, the default stays
 };
 // The program Play starts when Playden found it in the game's files because Steam's default only starts the game

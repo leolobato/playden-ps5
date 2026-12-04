@@ -3402,25 +3402,146 @@ bool DrawsGraphics(const std::string& summary) {
 // in the launcher's folder or below it first, then the largest. A dedicated server or relay comes
 // last (Cry of Fear ships hlds.exe and hltv.exe beside cof.exe). Among those as near, a command-line program comes after
 // one with a window: Cyberpunk 2077's REDmod shader compiler (tools/redmod/bin/scc.exe, 130 MB) names Direct3D 12 and is
-// larger than the game (#1163).
+// larger than the game (#1163). One in a launcher's folder comes after the game's: Paradox's Chromium launcher
+// (Launcher/dowser.exe) is far larger than Prison Architect64.exe (#1442).
 std::optional<std::string> GameInsteadOf(const std::string& install_root, const std::string& launcher,
-                                         const KitCapabilities& kit) {
+                                         const KitCapabilities& kit, bool skip_launcher = true) {
   const auto slash = launcher.rfind('/');
   const auto folder = slash == std::string::npos ? std::string() : LowerAscii(launcher.substr(0, slash + 1));
   std::optional<std::string> best;
-  std::tuple<bool, bool, bool, std::uintmax_t> best_rank{false, false, false, 0};
+  std::tuple<bool, bool, bool, bool, std::uintmax_t> best_rank{false, false, false, false, 0};
+  const auto in_launcher_folder = [](const std::string& path) {
+    const auto slash = path.rfind('/');
+    return slash != std::string::npos && LowerAscii(path.substr(0, slash)).find("launcher") != std::string::npos;
+  };
   for (const auto& program : ListGamePrograms(install_root, kit)) {
     if (program.architecture.empty() || !program.refusal.empty() || !DrawsGraphics(program.detected) ||
-        program.path == launcher || StartsTheGameOnly(program.path, GameProbe{}))
+        (skip_launcher && program.path == launcher) || StartsTheGameOnly(program.path, GameProbe{}))
       continue;
     std::error_code error;
     const auto size = std::filesystem::file_size(std::filesystem::path(install_root) / program.path, error);
-    const std::tuple<bool, bool, bool, std::uintmax_t> rank{!steam::IsDedicatedServerProgram(program.path),
-                                                            LowerAscii(program.path).rfind(folder, 0) == 0,
-                                                            !program.console_program, error ? 0 : size};
+    const std::tuple<bool, bool, bool, bool, std::uintmax_t> rank{
+        !steam::IsDedicatedServerProgram(program.path), !in_launcher_folder(program.path),
+        LowerAscii(program.path).rfind(folder, 0) == 0, !program.console_program, error ? 0 : size};
     if (!best || rank > best_rank) best = program.path, best_rank = rank;
   }
   return best;
+}
+
+// The program a store's batch file starts (Epic's wonderboy.cmd: cd "%~dp0exe64\" then start "(Wonder Boy)" "wb.exe",
+// #1442), its arguments and the folder it starts in. Only what such a file usually does is read: cd/chdir/pushd, then
+// the first line that runs a program: the .exe as the command, or after start (and its quoted title and switches) or
+// call. A path is from the folder the file changed to, or from %~dp0 (the batch file's own folder). working_directory
+// is empty when the program starts in its own folder and "." for the install root. Nothing when the file isn't a small
+// .cmd or .bat, runs something else first, names a program or folder that isn't there, needs the shell to expand a
+// word (%1, %CD%), or names a program that only starts the game (an installer, a launcher).
+struct BatchProgram {
+  std::string program;
+  std::string arguments;
+  std::string working_directory;
+};
+std::optional<BatchProgram> ProgramBatchFileStarts(const std::string& install_root, const std::string& batch) {
+  const auto lower = LowerAscii(batch);
+  if (lower.size() < 4 || (lower.substr(lower.size() - 4) != ".cmd" && lower.substr(lower.size() - 4) != ".bat"))
+    return std::nullopt;
+  constexpr std::size_t kMaxBatchBytes = 16384;
+  std::string text;
+  if (std::FILE* file = std::fopen((install_root + "/" + batch).c_str(), "rb")) {
+    char buffer[4096];
+    std::size_t count = 0;
+    while (text.size() <= kMaxBatchBytes && (count = std::fread(buffer, 1, sizeof(buffer), file)) > 0)
+      text.append(buffer, count);
+    std::fclose(file);
+  }
+  if (text.empty() || text.size() > kMaxBatchBytes) return std::nullopt;
+  const auto slash = batch.rfind('/');
+  const std::string own_folder = slash == std::string::npos ? std::string() : batch.substr(0, slash);
+  std::string folder = own_folder;
+  // A path as the game's files name it, from the batch file's folder (%~dp0) or the current one. A rooted, drive or
+  // network path, or one the shell expands, is not one.
+  const auto path_of = [&](std::string word) -> std::optional<std::string> {
+    std::string base = folder;
+    if (LowerAscii(word).rfind("%~dp0", 0) == 0) {
+      word = word.substr(5), base = own_folder;
+      while (!word.empty() && (word.front() == '\\' || word.front() == '/')) word.erase(0, 1);
+    }
+    if (!word.empty() && (word.front() == '\\' || word.front() == '/')) return std::nullopt;
+    if (word.find('%') != std::string::npos || word.find(':') != std::string::npos) return std::nullopt;
+    std::replace(word.begin(), word.end(), '\\', '/');
+    while (!word.empty() && word.back() == '/') word.pop_back();
+    const auto joined = base.empty() ? word : word.empty() ? base : base + "/" + word;
+    return joined.empty() ? std::optional<std::string>(std::string()) : steam::RelativeGamePath(joined, true);
+  };
+  const auto is_exe = [](const std::string& word) {
+    return word.size() >= 4 && LowerAscii(word.substr(word.size() - 4)) == ".exe";
+  };
+  std::size_t start = 0;
+  while (start < text.size()) {
+    auto end = text.find_first_of("\r\n", start);
+    if (end == std::string::npos) end = text.size();
+    const auto line = text.substr(start, end - start);
+    start = end + 1;
+    // Words, and whether each was quoted (start's title is the first quoted one).
+    std::vector<std::pair<std::string, bool>> words;
+    for (std::size_t at = 0; at < line.size();) {
+      if (line[at] == ' ' || line[at] == '\t') { ++at; continue; }
+      if (line[at] == '"') {
+        const auto close = line.find('"', at + 1);
+        words.push_back({line.substr(at + 1, (close == std::string::npos ? line.size() : close) - at - 1), true});
+        at = close == std::string::npos ? line.size() : close + 1;
+      } else {
+        const auto stop = line.find_first_of(" \t\"", at);
+        words.push_back({line.substr(at, (stop == std::string::npos ? line.size() : stop) - at), false});
+        at = stop == std::string::npos ? line.size() : stop;
+      }
+    }
+    if (words.empty()) continue;
+    auto command = LowerAscii(words.front().first);
+    if (!command.empty() && command.front() == '@') command.erase(0, 1);
+    if (command.empty() || command == "rem" || command.rfind("::", 0) == 0 || command == "echo" || command == "echo." ||
+        command == "title" || command == "setlocal" || command == "endlocal" || command == "cls")
+      continue;
+    if (command == "cd" || command == "chdir" || command == "pushd") {
+      std::size_t at = 1;
+      if (at < words.size() && LowerAscii(words[at].first) == "/d") ++at;
+      if (at >= words.size()) continue;
+      const auto relative = path_of(words[at].first);
+      if (!relative) return std::nullopt;
+      if (relative->empty() || *relative == ".") {
+        folder.clear();
+        continue;
+      }
+      const auto on_disk = ResolveGamePath(install_root, *relative, true);
+      if (!on_disk) return std::nullopt;
+      folder = *on_disk;
+      continue;
+    }
+    // The first line that runs anything decides: the game's program, or nothing.
+    std::size_t at = 0;
+    if (command == "start") {
+      at = 1;
+      if (at < words.size() && words[at].second && !is_exe(words[at].first)) ++at;  // the window title
+      while (at < words.size() && !words[at].second && words[at].first.rfind('/', 0) == 0) ++at;  // /b, /wait, ...
+    } else if (command == "call") {
+      at = 1;
+    }
+    if (at >= words.size() || !is_exe(words[at].first)) return std::nullopt;
+    const auto relative = path_of(words[at].first);
+    const auto on_disk = relative && !relative->empty() ? ResolveGameFile(install_root, *relative) : std::nullopt;
+    if (!on_disk || StartsTheGameOnly(*on_disk, ProbeGame(install_root, *on_disk))) return std::nullopt;
+    std::string arguments;
+    for (std::size_t word = at + 1; word < words.size(); ++word) {
+      const auto& [value, quoted] = words[word];
+      if (value.find('%') != std::string::npos || value.find_first_of("<>|&^") != std::string::npos) return std::nullopt;
+      if (!arguments.empty()) arguments += ' ';
+      arguments += quoted || value.find(' ') != std::string::npos ? "\"" + value + "\"" : value;
+    }
+    const auto program_slash = on_disk->rfind('/');
+    const auto program_folder = program_slash == std::string::npos ? std::string() : on_disk->substr(0, program_slash);
+    return BatchProgram{*on_disk, arguments,
+                        folder == program_folder ? std::string() : folder.empty() ? std::string(".") : folder};
+  }
+  return std::nullopt;
 }
 
 }  // namespace
@@ -3494,6 +3615,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
   // Steam's default only starts the game: the game's own program goes first, the launcher stays an
   // option with its Steam number.
   std::string game_program;
+  bool looked_for_game = false;
   if (choices.program.empty() && choices.publisher_program.empty() && !launches.empty()) {
     const auto relative = steam::RelativeGamePath(launches.front().executable);
     const auto on_disk = relative ? ResolveGameFile(install_root, *relative) : std::nullopt;
@@ -3501,6 +3623,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
         ? WhyStartsTheGameOnly(*on_disk, ProbeGame(install_root, *on_disk))
         : std::string();
     if (!why.empty()) {
+      looked_for_game = true;
       const auto game = GameInsteadOf(install_root, *on_disk, kit);
       if (game) {
         game_program = *game;
@@ -3517,7 +3640,50 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
   // Steam's own entries are the last ones; the player's program and the game found instead of a
   // launcher come before them.
   const auto first_steam = candidates.size() - launches.size();
-  for (std::size_t index = 0; index < candidates.size(); ++index) {
+  std::size_t fallback_from = std::numeric_limits<std::size_t>::max();
+  int fallback_stage = 0;  // 1: the batch file's program was tried, 2: the folder's too
+  std::string store_default;
+  std::string batch_program;
+  for (std::size_t index = 0;; ++index) {
+    // None of the store's programs can start here and none was refused or missing: its program is a batch file
+    // (Wonder Boy's wonderboy.cmd) or another the console can't start (Prison Architect on Epic, #1442). The game's own
+    // program starts instead, as when the store's default only starts the game: the one the batch file starts, else
+    // the one a launcher is replaced by (looked for only when the batch file's can't start, as it reads every program).
+    if (index == candidates.size()) {
+      if (!out.launch_entries.empty() || fallback_stage == 2) break;
+      if (fallback_stage == 0) {
+        if (looked_for_game || !first_refusal.empty() || !first_missing.empty() || launches.empty() ||
+            !choices.program.empty() || !choices.publisher_program.empty())
+          break;
+        const auto relative = steam::RelativeGamePath(launches.front().executable);
+        const auto on_disk = relative ? ResolveGameFile(install_root, *relative) : std::nullopt;
+        // A batch file the store lists that isn't there is an incomplete download, as a missing program is.
+        const auto extension = relative && relative->size() >= 4 ? LowerAscii(relative->substr(relative->size() - 4)) : "";
+        if (!on_disk && (extension == ".cmd" || extension == ".bat")) {
+          first_missing = *relative;
+          break;
+        }
+        store_default = on_disk.value_or(std::string());
+        if (diagnostics) {
+          diagnostics->steam_default = store_default.empty() ? launches.front().executable : store_default;
+          diagnostics->steam_default_skipped_because = "cannot-start";
+          diagnostics->game_instead.clear();  // the one that starts, after the loop
+        }
+        fallback_from = candidates.size();
+        fallback_stage = 1;
+        if (const auto batch = on_disk ? ProgramBatchFileStarts(install_root, *on_disk) : std::nullopt) {
+          batch_program = batch->program;
+          candidates.push_back({LaunchEntry{"", "", batch->program, batch->working_directory, batch->arguments}, false});
+        }
+      }
+      if (index == candidates.size()) {
+        fallback_stage = 2;
+        // The store's own program skipped for its arguments or folder is one of the game's programs too.
+        const auto game = GameInsteadOf(install_root, store_default, kit, false);
+        if (!game || *game == batch_program) break;
+        candidates.push_back({LaunchEntry{"", "", *game, "", ""}, false});
+      }
+    }
     const auto& [launch, chosen] = candidates[index];
     const bool publisher = launch.id == kPublisherEntryId;
     const auto relative = steam::RelativeGamePath(launch.executable);
@@ -3528,7 +3694,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
     std::string working;
     // Steam starts an entry that names no folder in the install root (Slay the Spire runs
     // jre/bin/javaw.exe -jar desktop-1.0.jar); other programs start in their own folder.
-    bool in_install_root = index >= first_steam;
+    bool in_install_root = index >= first_steam && index < first_steam + launches.size();
     if (!launch.working_directory.empty()) {
       const auto directory = steam::RelativeGamePath(launch.working_directory, true);
       if (!directory) continue;
@@ -3536,6 +3702,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
       // title and Playden's own checks open it by its name on disk. A missing one stays as Steam names it.
       const auto folder = *directory == "." ? std::nullopt : ResolveGamePath(install_root, *directory, true);
       working = *directory == "." ? std::string() : folder.value_or(*directory);
+      if (*directory == ".") in_install_root = true;  // the install root, named (a batch file that starts there)
     }
     auto on_disk = ResolveGameFile(install_root, *relative);
     if (!on_disk) {
@@ -3613,7 +3780,8 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
     LaunchEntry entry;
     entry.id = chosen ? std::string(kProgramEntryId)
                : publisher ? std::string(kPublisherEntryId)
-                      : out.launch_entries.empty() && !game_program.empty() && launch.executable == game_program
+                      : out.launch_entries.empty() &&
+                              (index >= fallback_from || (!game_program.empty() && launch.executable == game_program))
                       ? std::string("game")
                       : "launch-" + std::to_string(++steam_entries);
     const auto slash = on_disk->rfind('/');
@@ -3630,6 +3798,8 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
     entry.arguments = CollapseSpaces(launch.arguments);
     out.launch_entries.push_back(std::move(entry));
   }
+  if (diagnostics && fallback_from != std::numeric_limits<std::size_t>::max() && !out.launch_entries.empty())
+    diagnostics->game_instead = out.launch_entries.front().executable;
   if (out.launch_entries.empty()) {
     if (!first_refusal.empty()) return fail(first_refusal, first_refusal_soft);
     // Choosing a program in Game settings gets past both of these.
