@@ -237,6 +237,17 @@ bool RemoveBridgeEmulator(const fs::path& dll, bool pe64, const std::vector<std:
   return ::unlink(beside.c_str()) == 0 || errno == ENOENT;
 }
 
+// An imported folder's emulator as it shipped (#1433): a gbe_fork build Playden knows, never the online bridge (only
+// Playden ever put that there), with surely no .orig beside it; a .orig that can't be looked up is not proof.
+bool ShippedEmulator(const std::string& digest, std::string_view bytes, const fs::path& orig,
+                     const std::vector<std::string>& retired) {
+  if (!IsPlaydenEmulator(digest, retired) || digest == kSteamOnlineBridge64Sha256 || digest == kSteamOnlineBridge32Sha256 ||
+      bytes.find(kSteamOnlineBridgeMarker) != std::string_view::npos)
+    return false;
+  struct stat info {};
+  return ::lstat(orig.c_str(), &info) != 0 && errno == ENOENT;
+}
+
 std::optional<Emulator> LoadEmulator(const std::string& emulator_dir, bool pe64) {
   const auto bytes = ReadFile(fs::path(emulator_dir) / (pe64 ? "steam_api64.dll" : "steam_api.dll"), kMaxDllBytes);
   if (!bytes) return std::nullopt;
@@ -368,7 +379,11 @@ SteamworksResult EmulateSteamworks(const std::string& install_root, const std::s
     const auto digest = HashArtifactBytes(*current);
     if (!digest) return fail("Playden could not check the game's " + relative + ".");
     std::string original;
-    if (IsPlaydensDll(*digest, *current, path, pe64, retired)) {
+    if (identity.imported && ShippedEmulator(*digest, *current, orig, retired)) {
+      // An imported copy that ships an emulator: it answers the game with these settings, as it is. Its own interface
+      // list is gbe_fork's, not the game's, so none is written from it.
+      result.shipped.push_back(relative);
+    } else if (IsPlaydensDll(*digest, *current, path, pe64, retired)) {
       // Playden's own (an earlier build after a Playden update, or the online bridge): the game's DLL is the .orig.
       const auto kept = IsRegular(orig) ? ReadFile(orig, kMaxDllBytes) : std::nullopt;
       if (!kept) return fail("The game's original " + relative + " is missing; verify the download.");
@@ -515,7 +530,7 @@ bool WriteSteamAppIdBeside(const std::string& install_root, const std::vector<st
 }
 
 SteamworksResult RestoreSteamworks(const std::string& install_root, const std::vector<std::string>& retired,
-                                   const std::vector<std::string>& steam_api_copies) {
+                                   const std::vector<std::string>& steam_api_copies, bool imported) {
   SteamworksResult result;
   const fs::path root(install_root);
   result.found = FindSteamApi(install_root);
@@ -538,7 +553,13 @@ SteamworksResult RestoreSteamworks(const std::string& install_root, const std::v
     const auto current = ReadFile(path, kMaxDllBytes);
     const auto digest = current ? HashArtifactBytes(*current) : std::nullopt;
     if (!digest || !IsPlaydensDll(*digest, *current, path, pe64, retired)) continue;  // already the game's own
-    const auto kept = ReadFile(fs::path(path.string() + ".orig"), kMaxDllBytes);
+    const fs::path orig(path.string() + ".orig");
+    // An imported copy that ships an emulator has nothing to put back: what it shipped is the game's own (#1433).
+    if (imported && ShippedEmulator(*digest, *current, orig, retired)) {
+      result.shipped.push_back(relative);
+      continue;
+    }
+    const auto kept = ReadFile(orig, kMaxDllBytes);
     const auto kept_digest = kept ? HashArtifactBytes(*kept) : std::nullopt;
     if (kept_digest && IsPlaydenEmulator(*kept_digest, retired)) {
       result.message = "An earlier Playden lost the game's own " + relative + "; reinstall the game to get it back.";

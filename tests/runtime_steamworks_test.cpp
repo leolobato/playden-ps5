@@ -357,6 +357,59 @@ int main(int argc, char** argv) {
                     "41ae505b73e115afa9b237e49b13d208543a022952ee32c7b6dec5370c089666") != retired_list.end());
   }
 
+  {  // An imported copy that ships a Steam emulator Playden knows, with no .orig (#1433: gbe_fork's own
+     // release-2026_09_27 build is a retired pin). Nothing to put back: it stays, in the game's mode and in emulation.
+    const auto game = root / "imported-emulator";
+    const auto dll = game / "platform/steam/steam_api64.dll";
+    Write(dll, emulator64);
+    auto restored = RestoreSteamworks(game.string(), RetiredSteamApiSha256(), {}, true);
+    CHECK(restored.ok && restored.changed.empty());
+    CHECK((restored.shipped == std::vector<std::string>{"platform/steam/steam_api64.dll"}));
+    CHECK(Read(dll) == emulator64 && !fs::exists(game / "platform/steam/steam_api64.dll.orig"));
+    SteamworksIdentity imported = identity;
+    imported.imported = true;
+    auto swapped = EmulateSteamworks(game.string(), emulator, imported);
+    CHECK(swapped.ok && swapped.changed.empty());
+    CHECK((swapped.shipped == std::vector<std::string>{"platform/steam/steam_api64.dll"}));
+    CHECK(Read(dll) == emulator64 && !fs::exists(game / "platform/steam/steam_api64.dll.orig"));
+    // Settings beside it, but no interface list taken from gbe_fork's own DLL.
+    CHECK(Read(game / "platform/steam/steam_settings/steam_appid.txt") == "2062430");
+    CHECK(!fs::exists(game / "platform/steam/steam_settings/steam_interfaces.txt"));
+    // A Steam download in the same state can be verified: still refused there.
+    restored = RestoreSteamworks(game.string());
+    CHECK(!restored.ok && restored.message.find("verify the download") != std::string::npos);
+    swapped = EmulateSteamworks(game.string(), emulator, identity);
+    CHECK(!swapped.ok && swapped.message.find("verify the download") != std::string::npos);
+    // One Playden swapped in an imported folder still has its .orig, and that comes back.
+    const auto own = GameDll(true, "imported-own");
+    Write(game / "platform/steam/steam_api64.dll.orig", own);
+    restored = RestoreSteamworks(game.string(), RetiredSteamApiSha256(), {}, true);
+    CHECK(restored.ok && restored.shipped.empty() && Read(dll) == own);
+    // gbe_fork's own release-2026_09_27 build, which the player's copy shipped, stays a known pin.
+    const auto pins = RetiredSteamApiSha256();
+    CHECK(std::find(pins.begin(), pins.end(), "70d9826a402d3a78b0c07e9f7ea7c6832468a1113013f31ea570fccaa5445ea9") != pins.end());
+    // A retired build that differs from the installed emulator is kept as it is too, not replaced.
+    const std::string earlier = "an earlier gbe_fork build";
+    const std::vector<std::string> retired = {*HashArtifactBytes(earlier)};
+    fs::remove(game / "platform/steam/steam_api64.dll.orig");
+    Write(dll, earlier);
+    swapped = EmulateSteamworks(game.string(), emulator, imported, retired);
+    CHECK(swapped.ok && swapped.changed.empty() && swapped.shipped.size() == 1 && Read(dll) == earlier);
+    restored = RestoreSteamworks(game.string(), retired, {}, true);
+    CHECK(restored.ok && restored.shipped.size() == 1 && Read(dll) == earlier);
+    // The online bridge only ever came from Playden: without its .orig it is still refused, imported or not.
+    Write(dll, GameDll(true, std::string("bridge ") + kSteamOnlineBridgeMarker));
+    restored = RestoreSteamworks(game.string(), RetiredSteamApiSha256(), {}, true);
+    CHECK(!restored.ok && restored.message.find("verify the download") != std::string::npos);
+    swapped = EmulateSteamworks(game.string(), emulator, imported);
+    CHECK(!swapped.ok && swapped.message.find("verify the download") != std::string::npos);
+    // A .orig that is there but no file (a dangling link) is no proof the folder shipped without one.
+    Write(dll, emulator64);
+    fs::create_symlink(game / "missing", game / "platform/steam/steam_api64.dll.orig");
+    restored = RestoreSteamworks(game.string(), RetiredSteamApiSha256(), {}, true);
+    CHECK(!restored.ok && restored.shipped.empty() && Read(dll) == emulator64);
+  }
+
   {  // A game that hashes its library at one path and loads it from another (Clair Obscur: Expedition 33).
     const auto game = root / "hashes-its-library";
     const std::string engine = "Engine/Binaries/ThirdParty/Steamworks/Steamv157/Win64/steam_api64.dll";

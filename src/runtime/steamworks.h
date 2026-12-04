@@ -102,6 +102,11 @@ struct SteamworksIdentity {
   // The game's Steam Cloud save folders inside the Windows user folder (ProfileSaveFolders), relative to it with '/'
   // separators: Playden makes the missing ones in the bottle before the game starts, as Steam does on Windows.
   std::vector<std::string> save_folders;
+  // An imported folder (Store::kLocal): a Steam emulator build Playden knows (gbe_fork's own release-2026_09_27 build is
+  // one of its retired pins) with no .orig beside it is how the player's copy ships, not a swap of Playden's. It stays
+  // as it is, and only steam_settings/ is written beside it (#1433). Not the online bridge, which only Playden put there. A Steam, GOG or Epic download can be verified
+  // instead, so there it is refused as before.
+  bool imported = false;
 };
 
 struct SteamworksResult {
@@ -110,6 +115,7 @@ struct SteamworksResult {
   std::vector<std::string> changed;  // DLL paths (relative) replaced or restored by this call
   std::vector<std::string> found;    // every steam_api DLL found (relative), without steam_api_copies
   std::vector<std::string> skipped;  // steam_api_copies with no folder to go in or no single original to copy
+  std::vector<std::string> shipped;  // imported only: emulator builds with no .orig, left as the folder shipped them
 };
 
 // steam_api.dll / steam_api64.dll below install_root (any case, at most 10 folders deep, no
@@ -156,9 +162,10 @@ bool WriteSteamAppIdBeside(const std::string& install_root, const std::vector<st
 
 // Puts each .orig back over a swapped DLL (the emulator, a retired build or the retired online bridge, whose emulator copy
 // goes too); .orig and steam_settings/ stay. A file at one of steam_api_copies that holds a kept .orig is removed.
+// imported: one of those with no .orig at all is the folder's own and stays (SteamworksIdentity::imported, shipped).
 SteamworksResult RestoreSteamworks(const std::string& install_root,
                                    const std::vector<std::string>& retired = RetiredSteamApiSha256(),
-                                   const std::vector<std::string>& steam_api_copies = {});
+                                   const std::vector<std::string>& steam_api_copies = {}, bool imported = false);
 
 // Games from before Steamworks (GUN) load steam.dll from beside their program and quit with "Failed
 // to find Steam." without it. For a game with no steam_api DLL, puts the minimal steam.dll

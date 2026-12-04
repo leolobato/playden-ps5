@@ -4913,6 +4913,88 @@ void PreparesGameInstalledAgainElsewhere() {
 // then the game folder), else from Game settings, else none (it keeps its own Steam DLL). Its runtime number
 // is never one, the account follows the Steam session, and Playden's own steam_appid.txt never stands in for
 // the game's.
+// #1433: an imported folder that ships a Steam emulator Playden knows (gbe_fork's own build is one of its retired pins),
+// with no .orig beside it, finishes setup with that DLL as it is, in the game's mode and in emulation.
+void LocalGameShipsSteamEmulator() {
+  const auto local = playden::GameId::Local("0f8fad5b-d9cb-469f-a165-70867728950e");
+  Fixture fixture;
+  auto config = fixture.Config();
+  config.host_namespace_prefix = fixture.root;
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  const auto kit = SyntheticKit(fixture.root / "kit");
+  config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  unsigned uuids = 0;
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    ++uuids; return std::string("00000000-0000-4000-8000-0000000000") + (uuids < 10 ? "0" : "") + std::to_string(uuids);
+  };
+  config.unix_time = [] { return std::int64_t{1760000000}; };
+  config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  std::mutex log_mutex;
+  std::vector<std::string> lines;
+  config.log = [&](const std::string& line) { std::lock_guard<std::mutex> lock(log_mutex); lines.push_back(line); };
+  const auto logged = [&](const std::string& prefix) {
+    std::lock_guard<std::mutex> lock(log_mutex);
+    return std::any_of(lines.begin(), lines.end(), [&](const std::string& line) { return line.rfind(prefix, 0) == 0; });
+  };
+  std::mutex settings_mutex;
+  GameSettingsRecord saved;
+  config.settings_record = [&](const playden::GameId& game) -> std::optional<GameSettingsRecord> {
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    CHECK(game == local);
+    return saved;
+  };
+  const auto set_field = [&](std::uint32_t app) { std::lock_guard<std::mutex> lock(settings_mutex); saved.steam_app_id = app; };
+  const auto game = fixture.root / "data/playden-import/Imported";
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(game / "Bin/Game.exe", pe, 0644);
+  CHECK(chmod(game.c_str(), 0755) == 0);
+  const auto emulator = Read(fs::path(g_runtime_dir) / "steamworks/steam_api64.dll");
+  Write(game / "Bin/steam_api64.dll", emulator, 0644);
+  const auto settings_app = [&] { return Read(game / "Bin/steam_settings/steam_appid.txt"); };
+
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  const auto number = *host.RuntimeNumberFor(local);
+  CHECK(number >= 0xF0000000u);
+  // No steam_appid.txt and no app ID in Game settings: no emulation, the game's own DLL stays. No Steam
+  // session is needed for any of it.
+  RuntimePrepareRequest request{number, "/data/playden-import/Imported", "internal", "Imported"};
+  request.launches = {{"", "", "Bin/Game.exe", "", ""}};
+  request.game = local;
+  host.Prepare(request);
+  const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(number) ||
+        (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (ready.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", ready.refusals.at(number).c_str());
+  CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+  CHECK(Read(game / "Bin/steam_api64.dll") == emulator && !fs::exists(game / "Bin/steam_api64.dll.orig"));
+  CHECK(ready.steamworks_apps.at(number) == SteamworksAppView{});
+  CHECK(logged("steamworks app=" + std::to_string(number) + " steam_app_id=- source=none"));
+  CHECK(logged("steamworks app=" + std::to_string(number) + " mode=game found=1 changed=- shipped_emulator=Bin/steam_api64.dll"));
+  // Emulation with an app ID from Game settings: the shipped emulator stays and gets Playden's settings.
+  set_field(4000);
+  const auto before = host.Snapshot().maintenance_handled;
+  host.Maintain(number, RuntimeMaintenance::kApplySettings);
+  const auto done = WaitFor(host, [before](const RuntimeSnapshot& s) { return s.maintenance_handled > before; });
+  if (!done.maintenance.at(number).ok) std::fprintf(stderr, "Apply: %s\n", done.maintenance.at(number).message.c_str());
+  CHECK(done.maintenance.at(number).ok);
+  CHECK(Read(game / "Bin/steam_api64.dll") == emulator && !fs::exists(game / "Bin/steam_api64.dll.orig"));
+  CHECK(settings_app() == "4000");
+  CHECK(logged("steamworks app=" + std::to_string(number) + " mode=emulate found=1 changed=- shipped_emulator=Bin/steam_api64.dll"));
+  host.Shutdown();
+}
+
 void LocalGameSteamworksAppId() {
   const auto local = playden::GameId::Local("0f8fad5b-d9cb-469f-a165-70867728950e");
   Fixture fixture;
@@ -14093,6 +14175,7 @@ int main(int argc, char** argv) {
   RuntimeNumberWaitsForTheWorkersHold();
   LocalGameKeepsItsBottle();
   LocalGameSteamworksAppId();
+  LocalGameShipsSteamEmulator();
   PublicStateRootIsUnavailable();
   PreparesExistingDownloadToReady();
   UsbDriveChangesPlaces();

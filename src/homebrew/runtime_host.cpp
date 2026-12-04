@@ -1717,6 +1717,8 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
   const auto& root = files.root;
   const auto steam_app = SteamworksAppFor(files);
   const bool other_store = steam_app.source != SteamworksAppView::Source::kStore;
+  // An imported folder has no download to verify: a Steam emulator it ships with no backup stays (#1433).
+  const bool imported = GameOf(record).store == Store::kLocal;
   if (other_store) {
     const char* source = steam_app.source == SteamworksAppView::Source::kGameFile ? "game-file"
                          : steam_app.source == SteamworksAppView::Source::kSettings ? "settings" : "none";
@@ -1842,6 +1844,7 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     // the game's lack of one, so a later app ID in Game settings still reaches the emulator.
     identity.write_game_appid_file = !other_store;
     identity.steam_api_copies = *files.steam_api_copies;
+    identity.imported = imported;
     // Game settings › Steam Input: Automatic leaves out a map that loses a stick or trigger, Steam Input keeps it,
     // Game's own gives none. No sets also takes away the files an earlier start wrote.
     const auto steam_input = files.settings.values.at("steam_input").value;
@@ -1866,7 +1869,7 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
       result = rt::EmulateSteamworks(root.string(), emulator, identity);
     } else {
       // The game's own library goes back in its place; the client and its settings go in the bottle.
-      result = rt::RestoreSteamworks(root.string(), rt::RetiredSteamApiSha256(), *files.steam_api_copies);
+      result = rt::RestoreSteamworks(root.string(), rt::RetiredSteamApiSha256(), *files.steam_api_copies, imported);
       client_steam_id = identity.steam_id;
       if (result.ok) provided = rt::ProvideSteamClient(files.prefix, emulator, identity);
       if (result.ok && !provided.ok) {
@@ -1879,7 +1882,7 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
         Log("steamworks app=" + std::to_string(record.runtime_number) + " steam_appid.txt could not be written");
     }
   } else {
-    result = rt::RestoreSteamworks(root.string(), rt::RetiredSteamApiSha256(), *files.steam_api_copies);
+    result = rt::RestoreSteamworks(root.string(), rt::RetiredSteamApiSha256(), *files.steam_api_copies, imported);
     // A game from another store has no Steam app of its own to name.
     if (steam_host && result.ok && !other_store &&
         !rt::WriteSteamAppIdBeside(root.string(), result.found, start_folders(), steam_app.app_id))
@@ -1910,12 +1913,15 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     for (const auto& path : result.changed) changed += (changed.empty() ? "" : ",") + path;
     std::string skipped;
     for (const auto& path : result.skipped) skipped += (skipped.empty() ? "" : ",") + path;
+    std::string shipped;
+    for (const auto& path : result.shipped) shipped += (shipped.empty() ? "" : ",") + path;
     Log("steamworks app=" + std::to_string(record.runtime_number) + " mode=" +
         (steam_host ? "steam-host" : emulate ? "emulate" : client ? "steamclient" : "game") +
         ((emulate || client) && files.settings.values.at("steam_network").value == "offline" ? " network=offline" : "") +
         " found=" + std::to_string(result.found.size()) + " changed=" + (changed.empty() ? "-" : changed) +
         (client ? " client=" + std::string(provided.changed.empty() ? "kept" : "written") : std::string()) +
-        (skipped.empty() ? std::string() : " copies_skipped=" + skipped) + (result.ok ? std::string() : " failed=" + result.message));
+        (skipped.empty() ? std::string() : " copies_skipped=" + skipped) +
+        (shipped.empty() ? std::string() : " shipped_emulator=" + shipped) + (result.ok ? std::string() : " failed=" + result.message));
     if (!result.ok) return result.message;
     const auto log_workshop = [&](const std::string& line) {
       Log("steamworks app=" + std::to_string(record.runtime_number) + " " + line);
