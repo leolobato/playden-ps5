@@ -1845,8 +1845,10 @@ void Controller::TickRuntime() {
       game.detail = "Play finishes moving the PS5 title to the game's new drive.";
     } else if (record && record->state == runtime::PreparationState::kRemoving) {
       game.status = "Removal incomplete"; game.can_prepare = true;
-      game.detail = record->failure.empty() ? "Retry finishes removing the PS5 title, then uninstalls the game."
-                                            : record->failure;
+      game.detail = !record->failure.empty() ? record->failure
+                  : record->removal_deletes_saves
+                      ? "Retry finishes the uninstall that deletes the game's saves: its PS5 title and saves, then the game."
+                      : "Retry finishes removing the PS5 title, then uninstalls the game.";
     } else if (IsNumber(snapshot, snapshot.preparing_app, id)) {
       game.status = "Preparing";
       game.detail = IsNumber(snapshot, snapshot.work_app, id) && !snapshot.work_step.empty()
@@ -2068,6 +2070,14 @@ void Controller::TickRuntime() {
     }
   }
   model_.UpdateRuntime(state, games);
+  // Uninstalls that stopped part way, also of games whose files are gone and so have no entry above (#1441).
+  {
+    std::map<GameId, bool> unfinished;
+    for (const auto& view : snapshot.installs)
+      if (view.state == runtime::PreparationState::kRemoving && !view.moving)
+        unfinished[view.game] = unfinished[view.game] || view.removal_deletes_saves;
+    model_.UpdateUnfinishedRemovals(std::move(unfinished));
+  }
   model_.UpdateDriveUpdates(snapshot.drive_updates_done, snapshot.drive_updates_total, snapshot.drive_updates_failed);
   model_.SetRuntimeLeftovers(snapshot.leftover_requests);
   LiveKitInfo kit;
@@ -2118,7 +2128,12 @@ void Controller::BeginUninstall(GameId id, bool delete_saves) {
   runtime_updates_.erase(id);
   if (prepare_next_pending_ == id) prepare_next_pending_.reset();
   // Its files are gone (#1167): only its PS5 title goes. A download that finishes meanwhile stays.
-  if (!location && gone_games_.count(id)) title_only_uninstalls_.insert(id);
+  // So is a game whose uninstall stopped part way after its files went (#1441): Uninstall finishes removing its title.
+  const auto snapshot = runtime_->Shared();
+  const bool removal_left = std::any_of(snapshot->installs.begin(), snapshot->installs.end(), [id](const RuntimeInstallView& view) {
+    return view.game == id && view.state == runtime::PreparationState::kRemoving && !view.moving;
+  });
+  if (!location && (gone_games_.count(id) || removal_left)) title_only_uninstalls_.insert(id);
   else title_only_uninstalls_.erase(id);
   // With automatic sync off, nothing moves to or from Steam Cloud unless the player syncs from Saves.
   if (uninstalls_.Begin(id, delete_saves, CloudCapable(id) && game_roots_.count(id) && !saves_root_.empty() &&

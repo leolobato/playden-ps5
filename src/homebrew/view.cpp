@@ -4629,7 +4629,8 @@ class Render::Impl
             std::string label = overlay_label(view.rows[index]);
             if (view.rows[index].action == "confirm-destructive")
             {
-                if (modal.title.find("Uninstall") != std::string::npos)
+                if (modal.title.find("Uninstall") != std::string::npos ||
+                    modal.title.find("uninstalling") != std::string::npos)  // Finish uninstalling this game? (#1441)
                     label = "Uninstall";
                 else if (modal.title.find("download") != std::string::npos)
                     label = "Cancel download";

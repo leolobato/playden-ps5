@@ -5654,7 +5654,7 @@ void RemovesTitleKeepingSaves() {
     removed = remove(host, false);
     CHECK(removed.removal_failures.at(220).find("has not confirmed") != std::string::npos);
     CHECK(removed.installs.size() == 1 && removed.installs[0].state == PreparationState::kRemoving);
-    CHECK(removed.installs[0].step == "unregister");
+    CHECK(removed.installs[0].step == "unregister" && !removed.installs[0].removal_deletes_saves);
     CHECK(removed.prepared.empty());  // no longer Ready
     CHECK(!fs::exists(fixture.root / "data/homebrew/FAKE78001"));
     CHECK(fs::is_directory(fixture.root / "data/runtime-state/trash/FAKE78001-00000000-0000-4000-8000-000000000002"));
@@ -5714,6 +5714,19 @@ void RemovesTitleKeepingSaves() {
     struct stat info{};
     CHECK(stat((bottle / "library/prefixes/game/drive_c/users/steamuser").c_str(), &info) == 0 &&
           (info.st_mode & 0777) == 0700);
+
+    // An uninstall that deletes the saves and stops part way says so (#1441): the game's page can't offer to keep
+    // them, since finishing it deletes them whatever is asked.
+    *remover_works = false;
+    removed = remove(host, true);
+    CHECK(removed.installs.size() == 1 && removed.installs[0].state == PreparationState::kRemoving);
+    CHECK(removed.installs[0].removal_deletes_saves && Read(bottle / save) == "player-save");
+    *remover_works = true;
+    removed = remove(host, false);
+    CHECK(!removed.removal_failures.count(220) && removed.installs.empty());
+    CHECK(!fs::exists(bottle) && !fs::exists(kept) && removed.kept_bottles.empty());
+    prepare(host);
+    Write(bottle / save, "player-save", 0600);
 
     // Deleting saves removes the bottle without following its links.
     const auto outside = fixture.root / "outside";

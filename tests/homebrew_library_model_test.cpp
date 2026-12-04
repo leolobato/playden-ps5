@@ -316,6 +316,46 @@ void live_details_keep_personal_edits_and_block_fixture_operations() {
     check(!find_row_in(model, "uninstall")->enabled, "once the title is gone, Uninstall is disabled again");
 }
 
+// An uninstall that deletes the saves stopped part way and the game's files went since (#1441): its record is left.
+// Uninstall finishes it, and says the saves go: finishing it deletes them, so it offers no choice to keep them.
+void live_unfinished_uninstall_is_finished_from_the_page() {
+    for (const int scenario : {0, 1, 2}) {
+        const bool deletes_saves = scenario != 1;
+        auto model = make_live();
+        model.UpdateAccount({AuthState::SignedIn, "account", "Owner", {}, {}, false});
+        check(model.UpdateLibrary({{game(SteamId(7), "Seven")}, false, {}, false, true, 1}), "live game delivered");
+        // Its files are gone, so the runtime lists no game for it: only its record's unfinished removal.
+        model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, {});
+        model.UpdateUnfinishedRemovals({{SteamId(7), deletes_saves}});
+        // Counted as gone (the console's case), or not (its drive's folder can't be checked, say): the record alone
+        // offers Uninstall.
+        if (scenario == 2) model.UpdateGoneGames({SteamId(7)});
+        check(model.action("details:7") && model.action("focus:details-more") && model.action("cross"), "context opens");
+        const auto* row = find_row_in(model, "uninstall");
+        check(row && row->enabled && row->subtitle.empty(), "Uninstall is offered for an unfinished uninstall");
+        check(model.action("focus:uninstall") && model.action("cross") && model.view().surface == "confirmation",
+              "Uninstall asks first");
+        const auto& asked = model.state().navigation.modals.back();
+        const bool toggle = std::find(asked.action_keys.begin(), asked.action_keys.end(), "uninstall-delete-saves") !=
+                            asked.action_keys.end();
+        if (deletes_saves)
+            check(asked.title == "Finish uninstalling this game?" &&
+                      asked.body.find(scenario == 2 ? "saves and settings on this console are deleted"
+                                                    : "its saves and settings on this console are deleted") != std::string::npos &&
+                      asked.body.find("are kept") == std::string::npos && !toggle,
+                  "the dialog says the saves are deleted, with no choice to keep them");
+        else
+            check(asked.body.find("already gone") != std::string::npos &&
+                      asked.body.find("saves and settings are kept") != std::string::npos && !toggle,
+                  "an unfinished uninstall that keeps the saves says so");
+        check(model.action("focus:confirm-destructive") && model.action("cross"), "Uninstall confirms");
+        const auto requests = model.TakeInstallRequests();
+        check(requests.size() == 1 && requests[0].kind == playden::homebrew::InstallRequestKind::Uninstall &&
+                  requests[0].game_id == SteamId(7) && requests[0].delete_saves == deletes_saves,
+              "the uninstall goes to the controller with what will happen to the saves");
+    }
+}
+
 const playden::homebrew::ViewRow* find_row(const Simulation& model, const std::string& key) {
     const auto found = std::find_if(model.view().rows.begin(), model.view().rows.end(),
                                     [&key](const auto& row) { return row.key == key; });
@@ -2411,6 +2451,13 @@ void live_uninstall_removes_title_and_keeps_saves() {
     requests = model.TakeInstallRequests();
     check(requests.size() == 1 && requests[0].kind == InstallRequestKind::Uninstall && !requests[0].delete_saves,
           "Retry continues the uninstall with the saved choice");
+    // An uninstall that deletes the saves goes on deleting them (#1441): the request says so.
+    model.UpdateUnfinishedRemovals({{SteamId(42), true}});
+    activate(model, "details-play");
+    requests = model.TakeInstallRequests();
+    check(requests.size() == 1 && requests[0].kind == InstallRequestKind::Uninstall && requests[0].delete_saves,
+          "Retry continues an uninstall that deletes the saves, and says so");
+    model.UpdateUnfinishedRemovals({});
     model.NotifyUninstallStopped(SteamId(42), "The PS5 title could not be removed.");
     check(!model.state().navigation.modals.empty() && model.state().navigation.modals.back().title == "Uninstall stopped" &&
               model.state().navigation.modals.back().action_keys == std::vector<std::string>{"alert-ok"},
@@ -6303,6 +6350,7 @@ int main() {
     rejects_invalid_snapshots_transactionally_and_leaves_simulation_alone();
     preserves_identity_and_scroll_then_chooses_a_stable_neighbor();
     live_details_keep_personal_edits_and_block_fixture_operations();
+    live_unfinished_uninstall_is_finished_from_the_page();
     refresh_actions_preserve_authentication_and_wall_clock_is_external();
     live_queue_shows_downloads_and_preparations();
     live_waiting_for_ps5_stays_ready_with_a_queued_check();

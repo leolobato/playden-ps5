@@ -297,6 +297,8 @@ struct RuntimeInstallView {
   std::string install_path;
   // Its title is being removed to follow the game to another drive; Prepare finishes that.
   bool moving = false;
+  // An uninstall that deletes the game's saves stopped part way: finishing it deletes them, whatever is asked (#1441).
+  bool removal_deletes_saves = false;
   // The title moved to another folder and its publication there isn't done yet: what Home starts may still
   // name the old folder (the record's moved_from).
   bool republish_pending = false;

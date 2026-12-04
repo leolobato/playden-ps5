@@ -4124,6 +4124,50 @@ void live_manage_update_selected(const std::filesystem::path& base) {
           "update selected: Update anyway queues the games the drive may lack room for");
 }
 
+// Manage installed games › Uninstall: a game whose uninstall stopped part way finishes it as it was started (#1441),
+// whatever the dialog's choice about saves, and the dialog says so.
+void live_manage_uninstall_finishes_unfinished_removals(const std::filesystem::path& base) {
+    constexpr std::uint64_t gb = 1'000'000'000;
+    for (const bool delete_choice : {false, true}) {
+        auto model = make_live(base);
+        model.UpdateAccount({AuthState::SignedIn, "76561198000000002", "Owner", {}, {}, false});
+        check(model.UpdateLibrary({{{SteamId(10), "Portal", "", "", ""}, {SteamId(20), "Stray", "", "", ""},
+                                    {SteamId(30), "Tunic", "", "", ""}}, false, {}, false, true, 1}),
+              "unfinished batch: library delivered");
+        model.UpdateVolumes({{"internal", "Console storage", true, 800 * gb, 500 * gb}}, "internal");
+        model.UpdateInstalls({}, {{SteamId(10), 10 * gb, "internal"}, {SteamId(20), 20 * gb, "internal"},
+                                  {SteamId(30), 30 * gb, "internal"}});
+        playden::homebrew::LiveRuntimeGame portal, stray, tunic;
+        portal.game_id = SteamId(10); portal.has_title = true;
+        stray.game_id = SteamId(20); stray.has_title = true;
+        tunic.game_id = SteamId(30); tunic.has_title = true;
+        model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, {portal, stray, tunic});
+        model.UpdateUnfinishedRemovals({{SteamId(20), true}, {SteamId(30), false}});
+        for (int i = 0; i < 6 && model.state().navigation.route != Route::Settings; ++i) model.action("r1");
+        activate(model, "settings-installed");
+        activate(model, "manage-toggle-10");
+        activate(model, "manage-toggle-20");
+        activate(model, "manage-toggle-30");
+        model.action("triangle");
+        const auto& navigation = model.state().navigation;
+        check(!navigation.modals.empty() && navigation.modals.back().body.find(
+                  "An uninstall of Stray that deletes saves stopped part way: finishing it deletes them.") != std::string::npos &&
+                  navigation.modals.back().body.find(
+                      "An uninstall of Tunic that keeps saves stopped part way: finishing it keeps them.") != std::string::npos,
+              "unfinished batch: the dialog names what finishing each unfinished uninstall does to its saves");
+        if (delete_choice) activate(model, "uninstall-delete-saves");
+        activate(model, "confirm-destructive");
+        const auto requests = model.TakeInstallRequests();
+        const auto saves = [&requests](playden::GameId id) {
+            for (const auto& request : requests) if (request.game_id == id) return std::optional<bool>(request.delete_saves);
+            return std::optional<bool>();
+        };
+        check(requests.size() == 3 && saves(SteamId(10)) == delete_choice && saves(SteamId(20)) == true &&
+                  saves(SteamId(30)) == false,
+              "unfinished batch: each unfinished uninstall keeps its own choice; the others take the dialog's");
+    }
+}
+
 // Settings › Games: Manage installed games counts the saved check's updates and opens on Uninstall;
 // Game updates says how the check stands and opens on Updates. Both read the saved result without asking Steam.
 // The Runtimes tab: what is due, what it skips and why, and a batch that goes one game at a time and stops before
@@ -5211,6 +5255,7 @@ int main() {
     live_update_check(base / "update-check");
     live_update_check_stores(base / "update-check-stores");
     live_manage_games_tabs(base / "manage-games");
+    live_manage_uninstall_finishes_unfinished_removals(base / "manage-unfinished");
     live_manage_update_selected(base / "update-selected");
     live_manage_runtimes(base / "manage-runtimes");
     live_queue_cancel_preparations(base / "queue-cancel-preparations");

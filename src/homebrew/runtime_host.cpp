@@ -3553,6 +3553,8 @@ void RuntimeHost::PublishInstalls(const Composition& composition, const std::str
     view.game = GameOf(record.game, record.runtime_number);
     view.install_path = record.install_path;
     view.moving = record.journal && record.journal->operation == "remove-move";
+    view.removal_deletes_saves = record.state == rt::PreparationState::kRemoving && record.journal &&
+                                 record.journal->operation == "remove-saves";
     view.republish_pending = !record.moved_from.empty();
     view.store_drm = record.store_drm;
     if (!record.data_root.empty()) view.prefix_root = record.data_root + "/library/prefixes/game";

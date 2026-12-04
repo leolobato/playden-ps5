@@ -355,7 +355,16 @@ bool is_installed(const State& state, GameId id) {
 
 // The game's files are gone but its PS5 title is still on the console (#1167): Uninstall removes the title.
 bool title_left(const State& state, GameId id) {
-    return state.gone_games.contains(id) && !is_installed(state, id);
+    if (is_installed(state, id)) return false;
+    if (state.gone_games.contains(id)) return true;
+    // An uninstall stopped part way after the game's files went (#1441): its record is left, and Uninstall finishes it.
+    return state.unfinished_removals.contains(id);
+}
+
+// Whether the game's unfinished uninstall deletes its saves (#1441): finishing it does, whatever is asked.
+bool removal_deletes_saves(const State& state, GameId id) {
+    const auto found = state.unfinished_removals.find(id);
+    return found != state.unfinished_removals.end() && found->second;
 }
 
 int next_queue_order(const State& state) {
@@ -1735,6 +1744,12 @@ void Simulation::UpdateGoneGames(std::set<GameId> games) {
     rebuild_view();
 }
 
+void Simulation::UpdateUnfinishedRemovals(std::map<GameId, bool> removals) {
+    if (!live() || removals == state_.unfinished_removals) return;
+    state_.unfinished_removals = std::move(removals);
+    rebuild_view();
+}
+
 void Simulation::UpdateExternalGames(std::vector<LiveExternalGame> games) {
     if (!live() || games == state_.external_games) return;
     state_.external_games = std::move(games);
@@ -2541,6 +2556,26 @@ void Simulation::ask_manage_uninstall() {
     confirmation.body += any_title ? uninstall_batch_body_kept
                        : all_steam ? "Their files are removed from this console. You can install them again from Steam."
                                    : "Their files are removed from this console.";
+    // Games whose uninstall stopped part way finish it as it was started (#1441), whatever is chosen here.
+    std::vector<std::string> deleting, keeping;
+    for (const auto id : manage_list(ManageTab::Uninstall)) {
+        if (!selected.contains(id) || !state_.unfinished_removals.contains(id)) continue;
+        const auto* game = find_game(state_, id);
+        (removal_deletes_saves(state_, id) ? deleting : keeping)
+            .push_back(game && !game->title.empty() ? game->title : UnnamedGameTitle(id));
+    }
+    const auto named = [](const std::vector<std::string>& names) {
+        std::string text;
+        for (std::size_t index = 0; index < names.size(); ++index)
+            text += (index == 0 ? "" : index + 1 == names.size() ? " and " : ", ") + names[index];
+        return text;
+    };
+    if (!deleting.empty())
+        confirmation.body += " An uninstall of " + named(deleting) + " that deletes saves stopped part way: finishing it "
+                             "deletes them.";
+    if (!keeping.empty())
+        confirmation.body += " An uninstall of " + named(keeping) + " that keeps saves stopped part way: finishing it "
+                             "keeps them.";
     if (any_cloud && state_.cloud_saves_auto)
         confirmation.body += " Steam Cloud saves are synced first. If that fails for a game, that game stays installed and Queue says why.";
     else if (any_cloud)
@@ -14224,9 +14259,10 @@ void Simulation::activate() {
         const auto id = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
         if (id.valid()) pending_runtime_prepare_requests_.push_back(id);
     } else if (live() && action_name == "runtime-remove-retry") {
-        // Continues the saved removal (with its first choice about saves), then removes the download.
+        // Continues the saved removal (with its first choice about saves, which the request carries), then removes the
+        // download.
         const auto id = state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
-        if (id.valid()) request_uninstall(id, false, false);
+        if (id.valid()) request_uninstall(id, removal_deletes_saves(state_, id), false);
     } else if (live() && action_name == "runtime-cleanup") {
         // Deleting data asks first, as the row's disclosure promises.
         const auto count = state_.runtime_leftover_requests;
@@ -14428,7 +14464,16 @@ void Simulation::activate() {
                      : steam ? "The game's files are removed from this console. You can install it again from Steam."
                              : "The game's files are removed from this console.";
                 // Its files are already gone: only its PS5 title goes, and with no files there is nothing to sync.
-                if (title_left(state_, id))
+                // An uninstall that deletes the saves stopped part way (#1441): finishing it deletes them.
+                if (removal_deletes_saves(state_, id)) {
+                    title = "Finish uninstalling this game?";
+                    body = std::string("An uninstall that deletes this game's saves stopped part way. ") +
+                           (state_.gone_games.contains(id) && !is_installed(state_, id)
+                                ? "The game's files are already gone. Its PS5 title and its saves and settings on this "
+                                  "console are deleted."
+                                : uninstall_body_deleted);
+                }
+                else if (title_left(state_, id))
                     body = "The game's files are already gone. Its PS5 title is removed from this console; its saves and "
                            "settings are kept, and installing the game again brings them back.";
                 // Only a store with Cloud saves is worth a word about them. With automatic sync off the
@@ -14443,7 +14488,11 @@ void Simulation::activate() {
         if (live() && action_name == "uninstall") {
             uninstall_delete_saves_ = false;
             const auto runtime_game = state_.runtime_games.find(state_.navigation.selected_game_id);
-            if (runtime_game != state_.runtime_games.end() && runtime_game->second.has_title)
+            // An unfinished uninstall goes on with the choice it was started with (RuntimeHost::RunRemove): no choice
+            // to offer, and the request says what happens to the saves.
+            if (state_.unfinished_removals.contains(state_.navigation.selected_game_id))
+                uninstall_delete_saves_ = removal_deletes_saves(state_, state_.navigation.selected_game_id);
+            else if (runtime_game != state_.runtime_games.end() && runtime_game->second.has_title)
                 actions = {"cancel", "uninstall-delete-saves", "confirm-destructive"};
         }
         ModalEntry confirmation{"confirmation", std::move(title), state_.navigation.focus_key, std::move(actions), 0, true};
@@ -14617,7 +14666,9 @@ void Simulation::activate() {
         manage_message_.clear();
         for (const auto id : manage_list(ManageTab::Uninstall)) {
             if (!selected.contains(id) || !installed_blocker(id).empty() || !find_installation(state_, id)) continue;
-            if (live()) request_uninstall(id, uninstall_delete_saves_, true);
+            // An uninstall that stopped part way finishes as it was started (#1441); the dialog said which.
+            const bool unfinished = state_.unfinished_removals.contains(id);
+            if (live()) request_uninstall(id, unfinished ? removal_deletes_saves(state_, id) : uninstall_delete_saves_, true);
             started.push_back(id);
         }
         selected.clear();

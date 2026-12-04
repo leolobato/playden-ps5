@@ -1200,6 +1200,9 @@ struct State {
     LivePublishers publishers;                          // publisher accounts and their phone sign-in
     std::vector<LiveKeptBottle> kept_bottles;           // live: saves kept from uninstalled games
     std::vector<LiveKeptDelete> kept_deletions;         // live: their queued, running or failed deletions
+    // live: games whose uninstall stopped part way (not a move), and whether it deletes their saves; finishing it keeps
+    // that choice (RuntimeHost::RunRemove). Listed whether or not the game's files are still there (#1441).
+    std::map<GameId, bool> unfinished_removals;
     std::set<GameId> gone_games;                        // live: files gone, PS5 title left (#1167); Uninstall removes it
     std::vector<LiveExternalGame> external_games;       // live: games playing in place (imported)
     std::map<GameId, std::string> also_on_drives;       // live: a game's folder is on this USB volume too
@@ -1520,6 +1523,7 @@ public:
     void UpdateLeftoverTitles(std::vector<LiveLeftoverTitle> titles);
     // Games whose files are gone while their PS5 title stays: their page offers Uninstall, which removes the title.
     void UpdateGoneGames(std::set<GameId> games);
+    void UpdateUnfinishedRemovals(std::map<GameId, bool> removals);
     void UpdateLeftoverDeletions(std::vector<LiveLeftoverDelete> deletions);
     [[nodiscard]] std::vector<std::string> TakeLeftoverDeleteRequests();
     // Live mode: games playing in place, and what the drives offer to import.
