@@ -40,12 +40,23 @@ class CatalogCache {
  public:
   explicit CatalogCache(std::string user_root);
 
+  // Each waits for the effective UID (ps5::HoldEffectiveUid): while the runtime worker holds it for a batch (a
+  // preparation, a delete, its startup), until the batch ends.
   std::optional<CachedCatalogItem> Load(std::string_view namespace_id, std::string_view catalog_item_id) const;
   bool Save(const CachedCatalogItem& cached) const;
+  // As Load and Save, without waiting (ps5::TryHoldEffectiveUid): *busy is set, and nothing is read or written, while
+  // another thread holds the effective UID. For a game's page, which asks Epic instead of waiting for a batch.
+  std::optional<CachedCatalogItem> LoadIfFree(std::string_view namespace_id, std::string_view catalog_item_id,
+                                              bool* busy) const;
+  bool SaveIfFree(const CachedCatalogItem& cached, bool* busy) const;
   bool Remove(std::string_view catalog_item_id) const;
   bool Clear() const;
 
  private:
+  // With the effective UID held by the caller.
+  std::optional<CachedCatalogItem> LoadHeld(std::string_view namespace_id, std::string_view catalog_item_id) const;
+  bool SaveHeld(const CachedCatalogItem& cached) const;
+
   std::string user_root_;
 };
 

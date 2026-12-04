@@ -280,6 +280,23 @@ std::optional<CachedCatalogItem> CatalogCache::Load(std::string_view namespace_i
                                                     std::string_view catalog_item_id) const {
   if (!ValidCatalogId(catalog_item_id) || !SafeNamespace(namespace_id)) return std::nullopt;
   const auto uid = ps5::HoldEffectiveUid();
+  return LoadHeld(namespace_id, catalog_item_id);
+}
+
+std::optional<CachedCatalogItem> CatalogCache::LoadIfFree(std::string_view namespace_id,
+                                                          std::string_view catalog_item_id, bool* busy) const {
+  *busy = false;
+  if (!ValidCatalogId(catalog_item_id) || !SafeNamespace(namespace_id)) return std::nullopt;
+  const auto uid = ps5::TryHoldEffectiveUid();
+  if (!uid) {
+    *busy = true;
+    return std::nullopt;
+  }
+  return LoadHeld(namespace_id, catalog_item_id);
+}
+
+std::optional<CachedCatalogItem> CatalogCache::LoadHeld(std::string_view namespace_id,
+                                                        std::string_view catalog_item_id) const {
   std::optional<ManagedDirectory> folder;
   if (OpenCatalogFolder(user_root_, false, &folder) != FolderState::kOpen) return std::nullopt;
 
@@ -311,9 +328,23 @@ std::optional<CachedCatalogItem> CatalogCache::Load(std::string_view namespace_i
 }
 
 bool CatalogCache::Save(const CachedCatalogItem& cached) const {
+  const auto uid = ps5::HoldEffectiveUid();
+  return SaveHeld(cached);
+}
+
+bool CatalogCache::SaveIfFree(const CachedCatalogItem& cached, bool* busy) const {
+  *busy = false;
+  const auto uid = ps5::TryHoldEffectiveUid();
+  if (!uid) {
+    *busy = true;
+    return false;
+  }
+  return SaveHeld(cached);
+}
+
+bool CatalogCache::SaveHeld(const CachedCatalogItem& cached) const {
   const Bytes bytes = EncodeCatalogItem(cached);
   if (bytes.empty()) return false;
-  const auto uid = ps5::HoldEffectiveUid();
   std::optional<ManagedDirectory> folder;
   if (OpenCatalogFolder(user_root_, true, &folder) != FolderState::kOpen) return false;
   return Storage(folder->path().string()).OpenTree().WriteDurable(cached.item.id, bytes).ok();

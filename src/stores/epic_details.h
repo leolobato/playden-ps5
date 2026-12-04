@@ -20,6 +20,9 @@
 // under way (.playden-update/update.json) is not measured. Answers are kept on the worker by the folder, the record's
 // build and the new one, so measuring again asks Epic nothing.
 //
+// The catalog item cache is read and written without waiting for the effective UID (CatalogCache::LoadIfFree): while
+// the runtime worker holds it for a batch, a page asks Epic for the item instead ("details catalog cache=busy").
+//
 // epic.log gets "details result=<kind>", "details update result=newer|current|none" and "details size result=
 // measured|skipped|failed changed=N removed=N" lines with counts only: never an ID, a URL or a token.
 

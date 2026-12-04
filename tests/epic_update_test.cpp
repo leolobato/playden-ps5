@@ -2,6 +2,8 @@
 // Epic game updates (host and PLAYDEN_PLATFORM_PS5=1 _native_policy), against a stub Epic with two builds:
 // - the details source offers the update (a new build) and sizes it before it is confirmed: only the changed files'
 //   chunks count; the installed check answers for the installed games;
+// - a page is answered while another thread holds the effective UID (the runtime worker's batch, #1439): the catalog
+//   item comes from Epic, the cache isn't written, and a saved item is used once the batch ends if Epic doesn't answer;
 // - an unplugged drive fails the update cleanly and nothing is made where the game was;
 // - a cancel during staging leaves the installed game as it was, and the next run carries on without fetching again
 //   what was staged;
@@ -13,6 +15,7 @@
 // - without an installed plan the files on disk are compared instead (a file the player changed is staged);
 // - Discard deletes a canceled staging; ownership-token games are refused as their installs are.
 
+#include "epic/catalog_cache.h"
 #include "epic/chunk.h"
 #include "epic/hash.h"
 #include "epic/line_reader.h"
@@ -23,6 +26,7 @@
 #include "epic/update_diff.h"
 #include "installs/install_record.h"
 #include "installs/install_service.h"
+#include "platform/ps5/title_allow_list.h"
 #include "stores/epic_details.h"
 #include "stores/epic_install.h"
 #include "stores/epic_update.h"
@@ -33,6 +37,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -43,6 +48,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using namespace playden;
@@ -193,6 +199,8 @@ struct Stub {
   Build build;
   bool ownership_token = false;
   bool network_down = false;
+  bool catalog_down = false;  // only the catalog item request fails
+  std::function<void()> on_catalog;  // called (unlocked) as the catalog item is asked for
   std::map<std::string, int> gets;  // chunk path -> GETs
   int cancel_after = 0;             // a chunk GET count that sets `cancel`
   int chunk_total = 0;
@@ -213,6 +221,14 @@ Transport StubTransport(Stub& st) {
       return Resp(200, R"([{"appName":"HorizonChaseTurbo","labelName":"Live-Windows","buildVersion":")" + st.build.version +
                            R"(","catalogItemId":")" + std::string(kCatalogId) + R"(","namespace":"hct_ns"}])");
     if (req.url.find("/library/api/public/items") != std::string::npos) return Resp(200, R"({"records":[]})");
+    if (req.url.find("/catalog/api/shared/namespace/hct_ns/") != std::string::npos && st.on_catalog) {
+      const auto hook = std::exchange(st.on_catalog, {});
+      st.mu.unlock();
+      hook();
+      st.mu.lock();
+    }
+    if (req.url.find("/catalog/api/shared/namespace/hct_ns/") != std::string::npos && st.catalog_down)
+      return Resp(503, "unavailable");
     if (req.url.find("/catalog/api/shared/namespace/hct_ns/") != std::string::npos)
       return Resp(200, std::string(R"({"54ff4322184a4c3086ee6da0a2d20f79":{"id":"54ff4322184a4c3086ee6da0a2d20f79","namespace":"hct_ns","title":"Horizon Chase Turbo","customAttributes":{"FolderName":{"type":"STRING","value":"HorizonChaseTurbo"})") +
                            (st.ownership_token ? R"(,"OwnershipToken":{"type":"STRING","value":"true"})" : "") + "}}}");
@@ -438,6 +454,143 @@ int main(int argc, char** argv) {
     CHECK(sizes[0].target == answer->update.target);
     // Measuring is not staging: no chunk was fetched and the game's folder has no work folder.
     CHECK(stub.gets.empty() && !fs::exists(root / ".playden-update"));
+    details.Shutdown();
+  }
+
+  // 1b. The runtime worker holds the effective UID for a batch (a preparation, a delete: minutes) (#1439): a page is
+  //     answered meanwhile, from Epic, instead of waiting on the catalog cache for the batch to end; the cache isn't
+  //     written while the batch runs, and is once it has ended.
+  {
+    const epic::CatalogCache cache(user_root.string());
+    CHECK(cache.Remove(kCatalogId));
+    std::mutex batch_mu;
+    std::condition_variable batch_cv;
+    bool held = false, release = false;
+    std::thread batch([&] {
+      const auto hold = ps5::HoldEffectiveUid();
+      std::unique_lock<std::mutex> lk(batch_mu);
+      held = true;
+      batch_cv.notify_all();
+      batch_cv.wait(lk, [&] { return release; });
+    });
+    {
+      std::unique_lock<std::mutex> lk(batch_mu);
+      batch_cv.wait(lk, [&] { return held; });
+    }
+    const auto end_batch = [&] {
+      {
+        std::lock_guard<std::mutex> lk(batch_mu);
+        release = true;
+      }
+      batch_cv.notify_all();
+      batch.join();
+    };
+
+    std::mutex lines_mu;
+    std::string lines;
+    stores::EpicDetailsSource details(session, [&] { return StubTransport(stub); }, user_root.string(),
+                                      [&](const std::string& line) {
+                                        std::lock_guard<std::mutex> lk(lines_mu);
+                                        lines += line + "\n";
+                                      });
+    details.RequestFirst(id, 1);
+    std::optional<stores::GameDetails> answer;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (!answer && std::chrono::steady_clock::now() < deadline) {
+      for (auto& d : details.Pump(8)) answer = std::move(d);
+      if (!answer) std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (!answer) {
+      std::fprintf(stderr, "the page waited for the runtime batch's effective UID hold\n");
+      std::_Exit(1);  // the worker is still blocked on the hold: no clean shutdown
+    }
+    CHECK(answer->available && answer->windows_installable && !answer->failed && answer->download_bytes > 0);
+    {
+      std::lock_guard<std::mutex> lk(lines_mu);
+      CHECK(lines.find("details catalog cache=busy\n") != std::string::npos);
+      CHECK(lines.find("details result=ok\n") != std::string::npos);
+    }
+    end_batch();
+    CHECK(!cache.Load("hct_ns", kCatalogId));
+
+    // The batch over, the page asked again saves the item as before.
+    details.Refresh(id, 1, true);
+    answer.reset();
+    WaitUntil([&] {
+      for (auto& d : details.Pump(8)) answer = std::move(d);
+      return answer.has_value();
+    });
+    CHECK(answer->available && !answer->failed);
+    CHECK(cache.Load("hct_ns", kCatalogId));
+    details.Shutdown();
+  }
+
+  // 1c. With the item saved (by the library, fresh) and a batch running: a page that asks Epic leaves the saved item as
+  //     it was; and when Epic doesn't answer, the page waits for the batch and answers from the saved item instead of
+  //     failing.
+  {
+    const epic::CatalogCache cache(user_root.string());
+    auto saved = cache.Load("hct_ns", kCatalogId);
+    CHECK(saved);
+    saved->fetched_at_unix_seconds = 1'700'000'000;
+    CHECK(cache.Save(*saved));
+    stores::EpicDetailsSource details(session, [&] { return StubTransport(stub); }, user_root.string());
+    for (const bool catalog_down : {false, true}) {
+      {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        stub.catalog_down = catalog_down;
+      }
+      std::mutex batch_mu;
+      std::condition_variable batch_cv;
+      bool held = false, release = false, ended = false;
+      std::thread batch([&] {
+        {
+          const auto hold = ps5::HoldEffectiveUid();
+          std::unique_lock<std::mutex> lk(batch_mu);
+          held = true;
+          batch_cv.notify_all();
+          batch_cv.wait(lk, [&] { return release; });
+        }
+        std::lock_guard<std::mutex> lk(batch_mu);
+        ended = true;
+        batch_cv.notify_all();
+      });
+      {
+        std::unique_lock<std::mutex> lk(batch_mu);
+        batch_cv.wait(lk, [&] { return held; });
+      }
+      const auto end_batch = [&] {
+        std::unique_lock<std::mutex> lk(batch_mu);
+        release = true;
+        batch_cv.notify_all();
+        batch_cv.wait(lk, [&] { return ended; });
+      };
+      // Epic answering: the batch ends while the item is asked for, so the cache is free again when it would be saved.
+      if (!catalog_down) {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        stub.on_catalog = end_batch;
+      }
+      details.Refresh(id, 1, true);
+      std::optional<stores::GameDetails> answer;
+      const auto collect = [&] {
+        for (auto& d : details.Pump(8)) answer = std::move(d);
+        return answer.has_value();
+      };
+      if (catalog_down) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(200));  // it waits for the batch
+        CHECK(!collect());
+        end_batch();
+      }
+      batch.join();
+      WaitUntil(collect);
+      CHECK(answer->available && answer->windows_installable && !answer->failed);
+      const auto after = cache.Load("hct_ns", kCatalogId);
+      CHECK(after && after->fetched_at_unix_seconds == 1'700'000'000);
+    }
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.catalog_down = false;
+    }
     details.Shutdown();
   }
 

@@ -421,7 +421,11 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
 
   std::optional<epic::CatalogItem> catalog;
   // An item saved before the cache kept program names is read again: the page's sizes depend on them.
-  auto cached = catalog_cache_.Load(asset.namespace_id, asset.catalog_item_id);
+  // The cache doesn't wait for the effective UID: during a runtime batch (a preparation, a delete, its startup, minutes
+  // long) the page asks Epic instead of staying on "Checking Epic…" until the batch ends (#1439).
+  bool cache_busy = false;
+  auto cached = catalog_cache_.LoadIfFree(asset.namespace_id, asset.catalog_item_id, &cache_busy);
+  if (cache_busy) Log("details catalog cache=busy");
   if (cached && cached->process_names_known) {
     catalog = std::move(cached->item);
   } else {
@@ -431,11 +435,17 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     cfg.Wipe();
     if (fetched.status == epic::ApiStatus::kOk) {
       if (fetched.item.namespace_id.empty()) fetched.item.namespace_id = asset.namespace_id;
-      catalog_cache_.Save(epic::CachedCatalogItem{0, fetched.item});
+      // Not saved after a busy read: the saved item may be the library's fresh one, which this would age (a later page
+      // or the library saves it). Busy now: not saved this time either.
+      bool save_busy = false;
+      if (!cache_busy) catalog_cache_.SaveIfFree(epic::CachedCatalogItem{0, fetched.item}, &save_busy);
       catalog = std::move(fetched.item);
     } else if (fetched.status == epic::ApiStatus::kNotFound) {
       token.Wipe();
       return not_installable(kNoWindowsReason, "catalog_missing");
+    } else if (cache_busy && (cached = catalog_cache_.Load(asset.namespace_id, asset.catalog_item_id))) {
+      // Epic didn't answer during a batch: the saved item, once the batch is over, rather than no answer at all.
+      catalog = std::move(cached->item);
     } else if (cached) {
       catalog = std::move(cached->item);  // Epic didn't answer: the older saved item still does
     } else {
