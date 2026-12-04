@@ -45,7 +45,34 @@ std::string JoinCdnUrl(std::string_view base, std::string_view rel) {
   return out;
 }
 
+// The chunk GUID in the header (offset 16, after magic, version, header size and data size); false when too short.
+bool HeaderGuid(const std::vector<std::uint8_t>& body, Guid* out) {
+  if (body.size() < 32) return false;
+  const auto le32 = [&](std::size_t o) {
+    return std::uint32_t{body[o]} | (std::uint32_t{body[o + 1]} << 8) | (std::uint32_t{body[o + 2]} << 16) |
+           (std::uint32_t{body[o + 3]} << 24);
+  };
+  *out = Guid{le32(16), le32(20), le32(24), le32(28)};
+  return true;
+}
+
+// The file length the chunk's own header declares (header size + stored data size), or 0 when the header is unreadable.
+std::uint64_t DeclaredChunkFileSize(const std::vector<std::uint8_t>& body) {
+  if (body.size() < 16) return 0;
+  const auto le32 = [&](std::size_t o) {
+    return std::uint32_t{body[o]} | (std::uint32_t{body[o + 1]} << 8) | (std::uint32_t{body[o + 2]} << 16) |
+           (std::uint32_t{body[o + 3]} << 24);
+  };
+  return std::uint64_t{le32(8)} + le32(12);
+}
+
 }  // namespace
+
+std::size_t ChunkResponseCap(const ChunkFetchSpec& spec) {
+  const std::uint64_t bound =
+      std::max<std::uint64_t>(spec.compressed_size, spec.window_size) + kChunkFileSlackBytes;
+  return static_cast<std::size_t>(std::min<std::uint64_t>(bound, kMaxCompressedChunkBytes));
+}
 
 const char* ChunkFetchKindName(ChunkFetchResult::Kind kind) {
   switch (kind) {
@@ -139,7 +166,8 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
     req.connect_timeout_ms = kChunkConnectTimeoutMs;
     req.timeout_ms = kChunkStallTimeoutMs;
     req.depot_manifest = true;  // allows > 8 MiB responses up to max_response_bytes
-    req.max_response_bytes = static_cast<std::size_t>(spec.compressed_size);
+    const std::size_t cap = ChunkResponseCap(spec);
+    req.max_response_bytes = cap;
 
     auto resp = transport(req, cancel);
     if (cancel.load() || resp.error == steam::HttpError::kCanceled) {
@@ -152,7 +180,7 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
       else if (resp.error == steam::HttpError::kResponseTooLarge) {
         ++out.corrupt_attempts;
         char text[64];
-        std::snprintf(text, sizeof(text), "size got>%llu", static_cast<unsigned long long>(spec.compressed_size));
+        std::snprintf(text, sizeof(text), "size got>%zu", cap);
         out.corrupt_check = text;
         out.corrupt_endpoint = out.endpoint_label;
         continue;
@@ -175,12 +203,24 @@ ChunkFetchResult FetchAndDecodeChunk(Transport& transport, const std::vector<std
       saw_network = true;
       continue;
     }
-    if (resp.body.size() != spec.compressed_size) {
+    // The chunk must be exactly as long as its header says: nothing cut off, nothing appended.
+    const std::uint64_t declared = DeclaredChunkFileSize(resp.body);
+    if (declared != resp.body.size()) {
       ++out.corrupt_attempts;
-      char text[80];
-      std::snprintf(text, sizeof(text), "size got=%zu want=%llu", resp.body.size(),
-                    static_cast<unsigned long long>(spec.compressed_size));
+      char text[96];
+      std::snprintf(text, sizeof(text), "size got=%zu header=%llu manifest=%llu", resp.body.size(),
+                    static_cast<unsigned long long>(declared), static_cast<unsigned long long>(spec.compressed_size));
       out.corrupt_check = text;
+      out.corrupt_endpoint = out.endpoint_label;
+      continue;
+    }
+
+    // Another chunk (one a CDN mixed up) is corrupt before it is decoded, so a key it names that Playden lacks doesn't
+    // stop the job while another CDN may still have the right one.
+    Guid header_guid;
+    if (!HeaderGuid(resp.body, &header_guid) || header_guid != spec.guid) {
+      ++out.corrupt_attempts;
+      out.corrupt_check = "guid";
       out.corrupt_endpoint = out.endpoint_label;
       continue;
     }

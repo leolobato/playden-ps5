@@ -23,11 +23,16 @@ inline constexpr std::uint32_t kChunkStallTimeoutMs = 30'000;
 inline constexpr std::uint32_t kChunkConnectTimeoutMs = 10'000;
 inline constexpr std::uint32_t kChunkRetryPauseMs = 1'500;
 inline constexpr std::size_t kMaxCompressedChunkBytes = 32 * 1024 * 1024;
+// Room above a chunk's window for its file header and zlib's overhead on data that doesn't compress.
+inline constexpr std::size_t kChunkFileSlackBytes = 64 * 1024;
 
 struct ChunkFetchSpec {
   Guid guid;
   Sha1Digest expected_sha1{};
   std::string rel_path;
+  // The chunk file's size as the manifest gives it. Epic's manifests can be a few bytes short of the file on the CDN
+  // (League of Legends: 51 of 73 chunks are 4 bytes larger), so it is only a hint; the chunk's own header says how
+  // long the file is.
   std::uint64_t compressed_size = 0;
   std::uint32_t window_size = 0;
   std::string secret_guid_hex;
@@ -59,6 +64,9 @@ struct ChunkFetchResult {
 };
 
 const char* ChunkFetchKindName(ChunkFetchResult::Kind kind);
+// The most bytes a CDN answer for this chunk may hold: the larger of its window and the manifest's size, plus room for
+// the header and zlib's overhead.
+std::size_t ChunkResponseCap(const ChunkFetchSpec& spec);
 const char* EndpointLabelForUrl(std::string_view base_url);
 
 using ChunkPause = std::function<void(std::uint32_t ms, const std::atomic<bool>& cancel)>;

@@ -118,7 +118,8 @@ SyntheticBuild MakeSyntheticBuild(const std::string& version, std::uint8_t seed_
   const std::string c1_plain = MakePatternBytes(8000, static_cast<std::uint8_t>(1 + seed_offset));
   // Chunk 2 (AES-256-GCM encrypted + zlib): second half of Bin/Game.exe (4000 B)!
   const std::string c2_plain = MakePatternBytes(4000, static_cast<std::uint8_t>(2 + seed_offset));
-  // Chunk 3 (uncompressed): Redist/vc_prereq.exe (1200 B)!
+  // Chunk 3 (uncompressed): Redist/vc_prereq.exe (1200 B)! The manifest gives its file size 4 bytes short, as Epic's
+  // manifests sometimes do (#1431: 51 of League of Legends' 73 chunks).
   const std::string c3_plain = MakePatternBytes(1200, static_cast<std::uint8_t>(3 + seed_offset));
 
   const Guid g1{0x11111111u + seed_offset, 0x22222222u, 0x33333333u, 0x44444444u};
@@ -230,7 +231,7 @@ SyntheticBuild MakeSyntheticBuild(const std::string& version, std::uint8_t seed_
       "\"},\n"
       "  \"ChunkFilesizeList\": {\"" +
       g1.ToUpperHex() + "\": \"" + U64ToUeBlob(c1_raw.size(), 8) + "\", \"" + g2.ToUpperHex() + "\": \"" +
-      U64ToUeBlob(c2_raw.size(), 8) + "\", \"" + g3.ToUpperHex() + "\": \"" + U64ToUeBlob(c3_raw.size(), 8) +
+      U64ToUeBlob(c2_raw.size(), 8) + "\", \"" + g3.ToUpperHex() + "\": \"" + U64ToUeBlob(c3_raw.size() - 4, 8) +
       "\"},\n"
       "  \"ChunkWindowSizeList\": {\"" +
       g1.ToUpperHex() + "\": \"" + U64ToUeBlob(8000, 4) + "\", \"" + g2.ToUpperHex() + "\": \"" +
@@ -256,6 +257,17 @@ steam::HttpResponse MakeBytesResp(long status, const Bytes& body) {
   r.status_code = status;
   r.body = body;
   return r;
+}
+
+// What the HTTP client answers: a body past the request's max_response_bytes is dropped as too large (curl 23).
+steam::HttpResponse CappedResp(const steam::HttpRequest& req, long status, const Bytes& body) {
+  if (req.max_response_bytes != 0 && body.size() > req.max_response_bytes) {
+    steam::HttpResponse r;
+    r.error = steam::HttpError::kResponseTooLarge;
+    r.transport_code = 23;
+    return r;
+  }
+  return MakeBytesResp(status, body);
 }
 
 struct StubState {
@@ -348,7 +360,7 @@ Transport MakeStubTransport(StubState& st) {
           }
           Bytes out = raw;
           if (st.corrupt_all_chunks && !out.empty()) out.back() ^= 0xffu;
-          return MakeBytesResp(200, out);
+          return CappedResp(req, 200, out);
         }
       }
       return MakeResp(404, "missing chunk");
@@ -506,7 +518,7 @@ int main(int argc, char** argv) {
                                                   [](std::uint32_t, const std::atomic<bool>&) {}, no_cancel);
     CHECK(result.kind == epic::ChunkFetchResult::Kind::kCorrupt);
     CHECK(result.corrupt_attempts == epic::kChunkAttempts);
-    CHECK(result.corrupt_check == "size got=5 want=64" && result.corrupt_endpoint == "other");
+    CHECK(result.corrupt_check == "size got=5 header=0 manifest=64" && result.corrupt_endpoint == "other");
   }
 
   // 3a''. A corrupt answer followed by 404s from the other CDNs is still corrupt, and keeps the check it failed.
@@ -523,7 +535,96 @@ int main(int argc, char** argv) {
     const auto result = epic::FetchAndDecodeChunk(mixed, bases, spec, {},
                                                   [](std::uint32_t, const std::atomic<bool>&) {}, no_cancel);
     CHECK(result.kind == epic::ChunkFetchResult::Kind::kCorrupt);
-    CHECK(result.corrupt_check == "size got=5 want=64" && result.last_failure == "status=404");
+    CHECK(result.corrupt_check == "size got=5 header=0 manifest=64" && result.last_failure == "status=404");
+  }
+
+  // 3a+. The manifest's file size is a hint, not the chunk's length (#1431): Epic's manifests can be short of the file
+  //      on the CDN, so a chunk over it still downloads, up to its window plus room for a header. Past that bound, or
+  //      when the body isn't the length its own header declares, the answer is corrupt.
+  {
+    const std::vector<std::string> bases{"https://cdn0.test/Builds"};
+    const Guid guid{0x01020304u, 0x05060708u, 0x090a0b0cu, 0x0d0e0f10u};
+    const std::string plain = MakePatternBytes(4096, 7);
+    Bytes raw;
+    CHECK(EncodeTestChunk(guid, plain.data(), plain.size(), 77ull, /*compress=*/false, nullptr, nullptr, &raw));
+    epic::ChunkFetchSpec spec;
+    spec.guid = guid;
+    spec.expected_sha1 = Sha1Of(plain.data(), plain.size());
+    spec.rel_path = "ChunksV4/00/000000000000004D_01020304050607080900A0B0C0D0E0F1.chunk";
+    spec.window_size = static_cast<std::uint32_t>(plain.size());
+    const auto no_pause = [](std::uint32_t, const std::atomic<bool>&) {};
+    const auto fetch_with = [&](const Bytes& body, std::uint64_t manifest_size) {
+      spec.compressed_size = manifest_size;
+      Transport t = [&](const steam::HttpRequest& req, const std::atomic<bool>&) { return CappedResp(req, 200, body); };
+      return epic::FetchAndDecodeChunk(t, bases, spec, {}, no_pause, no_cancel);
+    };
+
+    // 4 bytes over the manifest (League of Legends), and a manifest size far below the file.
+    for (const std::uint64_t manifest_size : {std::uint64_t{raw.size() - 4}, std::uint64_t{900}}) {
+      const auto ok = fetch_with(raw, manifest_size);
+      CHECK(ok.kind == epic::ChunkFetchResult::Kind::kOk && ok.corrupt_attempts == 0);
+      CHECK(std::string(ok.plain.begin(), ok.plain.end()) == plain);
+    }
+
+    // The bound: the larger of the window and the manifest's size, plus room for a header and zlib overhead.
+    spec.compressed_size = 900;
+    CHECK(epic::ChunkResponseCap(spec) == plain.size() + epic::kChunkFileSlackBytes);
+    spec.compressed_size = plain.size() * 2;
+    CHECK(epic::ChunkResponseCap(spec) == plain.size() * 2 + epic::kChunkFileSlackBytes);
+    spec.compressed_size = epic::kMaxCompressedChunkBytes * 2;
+    CHECK(epic::ChunkResponseCap(spec) == epic::kMaxCompressedChunkBytes);
+
+    // Past the bound the client drops the answer as too large.
+    Bytes huge = raw;
+    huge.resize(raw.size() + epic::kChunkFileSlackBytes + 1, 0);
+    const auto too_large = fetch_with(huge, raw.size());
+    CHECK(too_large.kind == epic::ChunkFetchResult::Kind::kCorrupt);
+    CHECK(too_large.corrupt_check == "size got>" + std::to_string(raw.size() + epic::kChunkFileSlackBytes));
+    CHECK(too_large.last_failure == "response_too_large curl=23");
+
+    // A compressed chunk the manifest under-states downloads too.
+    {
+      const std::string text(8192, 'a');
+      Bytes zipped;
+      CHECK(EncodeTestChunk(guid, text.data(), text.size(), 77ull, /*compress=*/true, nullptr, nullptr, &zipped));
+      const auto saved = spec;
+      spec.expected_sha1 = Sha1Of(text.data(), text.size());
+      spec.window_size = static_cast<std::uint32_t>(text.size());
+      const auto ok = fetch_with(zipped, zipped.size() - 4);
+      CHECK(ok.kind == epic::ChunkFetchResult::Kind::kOk && std::string(ok.plain.begin(), ok.plain.end()) == text);
+      spec = saved;
+    }
+
+    // Another chunk from one CDN is corrupt (checked before decoding, so a key it names can't stop the job), and the
+    // next CDN's right chunk is used.
+    {
+      const Guid other{0x0a0b0c0du, 1u, 2u, 3u};
+      const Guid sec{0xdeadbeefu, 1u, 2u, 3u};
+      const Bytes key(32, 0x24);
+      Bytes wrong;
+      CHECK(EncodeTestChunk(other, plain.data(), 100, 78ull, /*compress=*/true, &sec, &key, &wrong));
+      spec.compressed_size = raw.size();
+      const std::vector<std::string> two{"https://cdn0.test/Builds", "https://cdn1.test/Builds"};
+      Transport mixed_up = [&](const steam::HttpRequest& req, const std::atomic<bool>&) {
+        return CappedResp(req, 200, req.url.find("cdn0") != std::string::npos ? wrong : raw);
+      };
+      const auto ok = epic::FetchAndDecodeChunk(mixed_up, two, spec, {}, no_pause, no_cancel);
+      CHECK(ok.kind == epic::ChunkFetchResult::Kind::kOk && ok.corrupt_attempts == 1);
+      CHECK(ok.corrupt_check == "guid" && std::string(ok.plain.begin(), ok.plain.end()) == plain);
+    }
+
+    // Bytes after the data the header declares, and a body cut short, are corrupt.
+    Bytes trailing = raw;
+    trailing.push_back(0);
+    const auto extra = fetch_with(trailing, raw.size());
+    CHECK(extra.kind == epic::ChunkFetchResult::Kind::kCorrupt);
+    CHECK(extra.corrupt_check == "size got=" + std::to_string(raw.size() + 1) + " header=" +
+                                     std::to_string(raw.size()) + " manifest=" + std::to_string(raw.size()));
+    const Bytes truncated(raw.begin(), raw.end() - 4);
+    const auto cut = fetch_with(truncated, raw.size() - 4);
+    CHECK(cut.kind == epic::ChunkFetchResult::Kind::kCorrupt);
+    CHECK(cut.corrupt_check == "size got=" + std::to_string(raw.size() - 4) + " header=" +
+                                   std::to_string(raw.size()) + " manifest=" + std::to_string(raw.size() - 4));
   }
 
   // 3b. A chunk Epic doesn't have stops the job with a clear error instead of waiting for Epic without end: 404 on
