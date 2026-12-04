@@ -265,7 +265,9 @@ void DepotBytes(const std::vector<DepotInfo>& depots, std::uint64_t* install, st
 
 // Depots that look like the game itself but the account's licenses do not grant: no oslist, no
 // language, not DLC, with a public manifest, and together larger than the selected base (not DLC)
-// depots. A selected base content depot of at least half the largest missing one holds the game. Empty
+// depots. A selected base content depot of at least half the largest missing one holds the game, and
+// so does selected base content that together is at least a quarter of it and at least the rest of the
+// game's own selection. Empty
 // when nothing is missing or the licenses are unknown. Installing the rest would look complete
 // but not start (issue #58).
 std::vector<std::uint32_t> MissingBaseDepots(const AppInfo& app,

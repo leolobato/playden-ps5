@@ -598,6 +598,45 @@ void TestMissingBaseDepots() {
   CHECK(Select(app, {440}, binaries_and_extra, "english", &selected, &reason));
   CHECK((Ids(selected) == U32s{232251, 450}));
   CHECK((MissingBaseDepots(app, binaries_and_extra, selected) == U32s{441}));
+
+  // A license granting only a small base depot, with nothing else to weigh it against, is still
+  // missing the game: neither TF2's 100 MB depot 450 nor CS:S's 51 KB depot 209 stands in for it.
+  const std::set<std::uint32_t> extra_only{450};
+  CHECK(Select(app, {440}, extra_only, "english", &selected, &reason));
+  CHECK((Ids(selected) == U32s{450}));
+  CHECK((MissingBaseDepots(app, extra_only, selected) == U32s{441}));
+  const std::set<std::uint32_t> stub_only{209};
+  CHECK(Select(source, {240}, stub_only, "english", &selected, &reason));
+  CHECK((Ids(selected) == U32s{209}));
+  CHECK((MissingBaseDepots(source, stub_only, selected) == U32s{240, 241}));
+  // An extra depot larger than the binaries is still far short of the content depot.
+  AppInfo larger_extra = app;
+  for (DepotInfo& depot : larger_extra.depots)
+    if (depot.id == 450) depot.size = 700'000'000ull;
+  CHECK(Select(larger_extra, {440}, binaries_and_extra, "english", &selected, &reason));
+  CHECK((Ids(selected) == U32s{232251, 450}));
+  CHECK((MissingBaseDepots(larger_extra, binaries_and_extra, selected) == U32s{441}));
+
+  // Granted content split over two base depots counts together: each is under half the missing
+  // alternate, but together they are a quarter of it and as large as the binaries.
+  AppInfo split;
+  split.app_id = 500;
+  DepotInfo split_a = content;
+  split_a.id = 501;
+  split_a.size = 15'000'000'000ull;
+  DepotInfo split_b = split_a;
+  split_b.id = 502;
+  DepotInfo split_binaries = binaries;
+  split_binaries.id = 503;
+  split_binaries.size = 30'000'000'000ull;
+  DepotInfo split_alternate = content;
+  split_alternate.id = 504;
+  split_alternate.size = 120'000'000'000ull;
+  split.depots = {split_a, split_b, split_binaries, split_alternate};
+  const std::set<std::uint32_t> split_license{501, 502, 503};
+  CHECK(Select(split, {500}, split_license, "english", &selected, &reason));
+  CHECK((Ids(selected) == U32s{501, 502, 503}));
+  CHECK(MissingBaseDepots(split, split_license, selected).empty());
 }
 
 std::string g_fixtures;

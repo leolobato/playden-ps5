@@ -883,10 +883,11 @@ std::vector<std::uint32_t> MissingBaseDepots(const AppInfo& app,
   // A license that grants base content of its own holds the game: the base depots it leaves out
   // are alternates for other licenses (Marvel Rivals lists a second copy of its content; Dragon Ball
   // Xenoverse 2 grants its 40 GB base depot 454651 while leaving out an unowned 95 GB depot 454654),
-  // and Steam installs only what the license grants. The granted base content counts when it is at
-  // least half the largest missing base depot or at least as large as the rest of the game's own
-  // selection: a smaller base depot alongside the Windows binaries (Counter-Strike: Source's 51 KB
-  // depot 209, or Team Fortress 2's 100 MB depot 450) does not stand in for the missing game content.
+  // and Steam installs only what the license grants. It counts when one granted base depot is at least
+  // half the largest missing base depot, or when the granted base depots together are at least a
+  // quarter of it and at least as large as the rest of the game's own selection: a small base depot,
+  // alone or alongside the Windows binaries (Counter-Strike: Source's 51 KB depot 209, or Team
+  // Fortress 2's 100 MB depot 450), does not stand in for the missing game content.
   // Only the game's own content: DLC in the selection, also a DLC app's own depot, does not stand in for it.
   const auto own = [&app](const DepotInfo& depot) {
     return !depot.dlc_app_id && (depot.owner_app == 0 || depot.owner_app == app.app_id);
@@ -900,7 +901,8 @@ std::vector<std::uint32_t> MissingBaseDepots(const AppInfo& app,
       if (depot.size && depot.size >= largest_missing / 2) return {};
     }
   }
-  if (own_base_size && own_base_size >= selected_size - own_base_size) return {};
+  if (own_base_size && own_base_size >= largest_missing / 4 && own_base_size >= selected_size - own_base_size)
+    return {};
   // An unowned extra (a bonus or edition depot) is smaller than the game; old appinfo has no sizes.
   if (missing_size == 0 || missing_size <= selected_size) return {};
   return missing;
