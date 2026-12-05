@@ -7524,6 +7524,32 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
   DropOnlineSession(bottle);
   std::error_code error;
   struct stat info{};
+  const bool restored = lstat((bottle / kRestoredMarker).c_str(), &info) == 0;
+  const bool partly_restored = lstat((bottle / kPartlyRestoredMarker).c_str(), &info) == 0;
+  const bool kept_before = lstat(kept.c_str(), &info) == 0;
+  // A bottle that becomes the kept copy leaves the runtime kit's Windows folder behind (#1450): about 480 MB of the
+  // template's system files, made again with the next install, which brings back only the Windows user folders
+  // (RestoreKeptSaves). Done before the rename, so an uninstall that stops here trims the rest when it resumes. A
+  // bottle set aside (an older kept copy still holds the saves) stays whole. A failure is only logged. Every folder on
+  // the way must be the bottle's own: one a player linked elsewhere (#868) is never followed, and the trim is skipped.
+  if (!kept_before || restored || partly_restored) {
+    auto folder = bottle;
+    bool own = true, linked = false;
+    for (const char* part : {"library", "prefixes", "game", "drive_c"}) {
+      folder /= part;
+      if (!own) break;
+      const bool found = lstat(folder.c_str(), &info) == 0;
+      own = found && S_ISDIR(info.st_mode);
+      linked = found ? !own : errno != ENOENT;
+    }
+    if (own) {
+      RemoveTreeNoFollow(folder / "windows", error);  // links are removed, never followed
+      if (error) Log("kept bottle keeps part of its Windows folder install=" + install_id + ": " + error.message());
+      error.clear();
+    } else if (linked) {
+      Log("kept bottle keeps its Windows folder install=" + install_id + ": drive C is not the bottle's own folder");
+    }
+  }
   // A Steam game's marker is as before; another store's also names its game.
   const auto identity = game.store == Store::kSteam ? std::string()
       : ",\"store\":\"" + std::string(Traits(game.store).key) + "\",\"game\":\"" + JsonEscaped(game.value) + "\"";
@@ -7536,9 +7562,7 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
                        fsync(fd) == 0;
   if (fd >= 0) close(fd);
   if (!written) return RemovalFailure{"bottle-keep", "The game's saves could not be marked as kept."};
-  const bool restored = lstat((bottle / kRestoredMarker).c_str(), &info) == 0;
-  const bool partly_restored = lstat((bottle / kPartlyRestoredMarker).c_str(), &info) == 0;
-  if (lstat(kept.c_str(), &info) == 0 && partly_restored) {
+  if (kept_before && partly_restored) {
     // The kept copy came back but for files that could not be read: this bottle has the newer saves and becomes the
     // kept copy; the older one, which still holds those files, is set aside beside it, never deleted.
     const auto aside = bottle.parent_path() / (install_id + ".set-aside-" + operation_id);
@@ -7548,7 +7572,7 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
                                                std::to_string(errno) + ")."};
     if (rename(bottle.c_str(), kept.c_str()) != 0)
       return RemovalFailure{"bottle-keep", "The game's saves could not be kept (error " + std::to_string(errno) + ")."};
-  } else if (lstat(kept.c_str(), &info) == 0 && !restored) {
+  } else if (kept_before && !restored) {
     // The kept copy's saves were never brought back into this bottle (a preparation after a move or
     // reinstall stopped before that): the kept copy holds them and stays. The newer bottle is set
     // aside beside it, never deleted.
@@ -7556,7 +7580,7 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
     Log("remove keeps the unrestored kept bottle install=" + install_id + "; newer bottle set aside");
     if (rename(bottle.c_str(), aside.c_str()) != 0)
       return RemovalFailure{"bottle-keep", "The game's newer bottle could not be set aside (error " + std::to_string(errno) + ")."};
-  } else if (lstat(kept.c_str(), &info) == 0) {
+  } else if (kept_before) {
     // An older kept copy whose saves this bottle already has: the bottle replaces it.
     Log("remove replaces older kept bottle install=" + install_id);
     RemoveTreeNoFollow(kept, error);

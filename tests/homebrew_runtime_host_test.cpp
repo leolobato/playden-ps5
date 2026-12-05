@@ -4896,6 +4896,9 @@ void PreparesGameInstalledAgainElsewhere() {
   fs::remove(bottle / ".playden-saves-restored");
   const auto kept = fixture.root / "data/playden/games/steam-220.kept";
   Write(kept / save, "original-save", 0600);
+  // The bottle set aside stays whole, its Windows folder too (#1450 trims only a bottle that becomes the kept copy).
+  const auto system_file = fs::path("library/prefixes/game/drive_c/windows/system32/kernel32.dll");
+  Write(bottle / system_file, "kernel32", 0644);
   const auto before = host.Snapshot().removals_handled;
   host.Remove(220, false);
   const auto removed = WaitFor(host, [before](const RuntimeSnapshot& s) { return s.removals_handled > before; }, 30);
@@ -4904,7 +4907,7 @@ void PreparesGameInstalledAgainElsewhere() {
   bool aside = false;
   for (const auto& entry : fs::directory_iterator(fixture.root / "data/playden/games"))
     aside |= entry.path().filename().string().rfind("steam-220.set-aside-", 0) == 0 &&
-             Read(entry.path() / save) == "player-save";
+             Read(entry.path() / save) == "player-save" && Read(entry.path() / system_file) == "kernel32";
   CHECK(aside);
   host.Shutdown();
 }
@@ -5769,13 +5772,22 @@ void RemovesTitleKeepingSaves() {
     CHECK(!fixture.registered && *remover_calls == 2);
     // Valve's Steam client's saved sign-in (an Online game) does not stay in a bottle kept without its game.
     Write(bottle / client_token, "\"MachineUserConfigStore\"\n", 0600);
+    // The runtime kit's Windows folder (about 480 MB on the console) is not kept with the saves (#1450): the next
+    // install makes it again, and brings back only the Windows user folders. Nor does it count in the kept size.
+    const auto windows = fs::path("library/prefixes/game/drive_c/windows");
+    const std::string system_file(1 << 20, 'w');
+    Write(bottle / windows / "system32/kernel32.dll", system_file, 0644);
+    fs::create_directories(bottle / windows / "Fonts");
+    fs::create_directory_symlink(fixture.root / "data/playden", bottle / windows / "Fonts/outside");
     removed = remove(host, true);
     CHECK(!removed.removal_failures.count(220) && removed.installs.empty());
     CHECK(*remover_calls == 2);  // the console no longer listed the title: never sent again
     CHECK(!fs::exists(bottle) && Read(kept / save) == "player-save" && !fs::exists(kept / client_token));
     CHECK(removed.kept_bottles.size() == 1 && removed.kept_bottles[0].runtime_number == 220);
     CHECK(removed.kept_bottles[0].name == "Half-Life 2" && removed.kept_bottles[0].kept_at == 1760000000);
-    CHECK(removed.kept_bottles[0].bytes > 0);
+    CHECK(removed.kept_bottles[0].bytes > 0 && removed.kept_bottles[0].bytes < system_file.size());
+    CHECK(!fs::exists(kept / windows) && fs::is_directory(kept / "library/prefixes/game/drive_c/users"));
+    CHECK(fs::is_directory(fixture.root / "data/playden/games"));  // the link was removed, never followed
     CHECK(Read(kept / "playden-kept.json").find("\"install_id\":\"steam-220\"") != std::string::npos);
     CHECK(Read(game / "hl2.exe") == "existing-game");  // the download is the controller's to remove
     // The kept bottle says where it is, and its Windows user folders can be measured (the Saves tab).
@@ -5823,8 +5835,15 @@ void RemovesTitleKeepingSaves() {
 
     // A kept bottle can be deleted on its own.
     prepare(host);
+    // Drive C linked elsewhere by the player (#868): the Windows folder there is not the bottle's, and stays.
+    const auto drive_c = bottle / "library/prefixes/game/drive_c";
+    const auto linked_drive = fixture.root / "linked-drive_c";
+    fs::rename(drive_c, linked_drive);
+    Write(linked_drive / "windows/system32/kernel32.dll", "not the bottle's", 0644);
+    fs::create_directory_symlink(linked_drive, drive_c);
     removed = remove(host, false);
     CHECK(removed.kept_bottles.size() == 1);
+    CHECK(Read(linked_drive / "windows/system32/kernel32.dll") == "not the bottle's");
     host.DeleteKeptBottle(220);
     WaitFor(host, [](const RuntimeSnapshot& s) { return s.kept_bottles.empty(); });
     CHECK(!fs::exists(kept));
