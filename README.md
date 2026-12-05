@@ -111,8 +111,8 @@ you sign in:
 - **These payloads loaded after each boot:**
   - [kstuff](https://github.com/EchoStretch/kstuff-lite) — required. Without it, every game fails with error
     CE-100008-9. Denuvo games also need [kstuff-ng with Syscall User Dispatch](https://github.com/EchoStretch/kstuff-ng/pull/9) instead.
-  - [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) **1.7-beta5fix1** — puts each game's tile on the
-    Home screen. 1.7beta2 also works.
+  - [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) **1.7beta12** — puts each game's tile on the
+    Home screen. 1.7-beta5fix1 also works.
   - [elfldr](https://github.com/ps5-payload-dev/elfldr), the ELF loader on port 9021 — runs the root helper that
     gives a game access to its files. Most jailbreak loaders start it for you.
   - [nanoDNS](https://github.com/drakmor/nanoDNS), if your console's DNS is set to 127.0.0.1 (as many jailbreak
@@ -126,7 +126,7 @@ you sign in:
 - **To build it yourself (optional):** a Mac with Apple Silicon. Linux should also work, but we have not tested it
   yet. See [Build from source](#build-from-source).
 
-Tested with kstuff-lite 1.11, ShadowMountPlus v1.7-beta5fix1 and v1.7beta2, elfldr v0.26, zftpd 1.6.0 and ps5-web-file-manager v1.9.
+Tested with kstuff-lite 1.11, ShadowMountPlus v1.7beta12 and v1.7-beta5fix1, elfldr v0.26, zftpd 1.6.0 and ps5-web-file-manager v1.9.
 Other versions can work, but these are the ones we know.
 
 ## How it works
