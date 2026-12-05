@@ -260,6 +260,8 @@ bool CheckProsperoProfile(std::string_view text, std::string* reason, ProsperoPr
   // [launcher] map = 1 (kit capability launcher-map): the same, for the input the touchpad hold swaps to.
   bool launcher_map = false, old_launcher_line = false, loose_launcher_line = false;
   std::string launcher_map_lines;
+  // [launcher] after = N names a launcher later in the exec chain, so it needs the chain: never with chain = off.
+  bool launcher_chain_off = false, launcher_after = false;
   while (start < text.size()) {
     auto end = text.find_first_of("\r\n", start);
     if (end == std::string_view::npos) end = text.size();
@@ -411,19 +413,28 @@ bool CheckProsperoProfile(std::string_view text, std::string* reason, ProsperoPr
         launcher_map = true;
         continue;
       }
-      if (launcher_map && key != "chain" && key != "label" && key != "game_label" && key != "mode") {
+      if (launcher_map && key != "chain" && key != "label" && key != "game_label" && key != "mode" &&
+          !(key == "after" && features.launcher_after)) {
         if (key == "preset" || key == "mouse" || key == "mouse_speed")
           return bad("not with map = 1: the layout's stick lines replace it");
         if (value.find(';') != std::string_view::npos) return bad("a layout value holds no ;");
         launcher_map_lines += (launcher_map_lines.empty() ? "" : ";") + std::string(key_view) + " = " + std::string(value);
         continue;
       }
-      if (key != "chain" && key != "chain_hops" && key != "label" && key != "game_label" && key != "mode")
+      if (key != "chain" && key != "chain_hops" && key != "after" && key != "label" && key != "game_label" &&
+          key != "mode")
         old_launcher_line = true;
       if (key == "chain" && features.launcher_chain_off) {
         if (value != "off") return bad("not off");
+        if (launcher_after) return bad("not with after");
+        launcher_chain_off = true;
       } else if (key == "chain_hops" && features.launcher_chain_hops) {
         if (value.size() != 1 || value[0] < '1' || value[0] > '4') return bad("not 1 to 4");
+      } else if (key == "after" && features.launcher_after) {
+        if (value.size() != 1 || value[0] < '1' || value[0] > '3') return bad("not 1 to 3");
+        if (launcher_after) return bad("given twice");
+        if (launcher_chain_off) return bad("not with chain = off");
+        launcher_after = true;
       } else if (key == "label" || key == "game_label") {
         if (value.empty() || value.size() >= 32 ||
             value.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789 -") != std::string_view::npos)

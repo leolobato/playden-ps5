@@ -423,6 +423,13 @@ int main(int argc, char** argv) {
     CHECK(!KitCapabilitiesFromManifest({kKitLauncherChainHops}, false).launcher_chain_hops);  // needs launcher mode
     CHECK(!KitForTitleRuntime(hops_kit, false).launcher_chain_hops);  // a title on an older runtime
     CHECK(KitForTitleRuntime(hops_kit, true).launcher_chain_hops);
+    // after (#1447): read only with launcher mode, and only by a title on the kit's own runtime.
+    const auto after_kit = KitCapabilitiesFromManifest({kKitLauncherAfter, kKitLauncherMode}, false);
+    CHECK(after_kit.launcher_after);
+    CHECK(!KitCapabilitiesFromManifest({kKitLauncherAfter}, false).launcher_after);
+    CHECK(!KitForTitleRuntime(after_kit, false).launcher_after);
+    CHECK(KitForTitleRuntime(after_kit, true).launcher_after);
+    CHECK(KitDependsOnTitleRuntime(after_kit));
     auto limited = hl2;
     limited.launcher_chain_hops = 1;
     const auto render = [&](const GameRecipe& recipe, const KitCapabilities& kit,
@@ -454,6 +461,20 @@ int main(int argc, char** argv) {
     CHECK(!CheckProsperoProfile(base + section + "chain_hops = 1\n", &why, section_only));
     CHECK(!CheckProsperoProfile(base + section + "chain_hops = 5\n", &why, with_hops));
     CHECK(!CheckProsperoProfile(base + section + "chain_hops = 0\n", &why, with_hops));
+    // after = 1-3 (#1447): only when the renderer wrote it (kit capability launcher-after).
+    auto with_after = section_only;
+    with_after.launcher_after = true;
+    CHECK(CheckProsperoProfile(base + section + "after = 1\nmode = keyboard\n", &why, with_after));
+    CHECK(CheckProsperoProfile(base + section + "after = 3\n", &why, with_after));
+    CHECK(!CheckProsperoProfile(base + section + "after = 1\n", &why, section_only));
+    CHECK(!CheckProsperoProfile(base + section + "after = 0\n", &why, with_after));
+    CHECK(!CheckProsperoProfile(base + section + "after = 4\n", &why, with_after));
+    CHECK(!CheckProsperoProfile(base + section + "after = 1\nafter = 1\n", &why, with_after));
+    // Never with chain = off, in either order, as the runtime refuses it.
+    with_after.launcher_chain_off = true;
+    CHECK(CheckProsperoProfile(base + section + "chain = off\n", &why, with_after));
+    CHECK(!CheckProsperoProfile(base + section + "chain = off\nafter = 1\n", &why, with_after));
+    CHECK(!CheckProsperoProfile(base + section + "after = 1\nchain = off\n", &why, with_after));
 
     // The recipe file: 1 to 4, kept through a round trip, and only in Playden's own recipes.
     GameRecipe parsed;

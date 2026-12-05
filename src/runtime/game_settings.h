@@ -133,6 +133,9 @@ struct KitCapabilities {
   // [launcher] chain_hops (kKitLauncherChainHops). Only for a title that runs this kit's runtime: an older one refuses
   // a profile that names it.
   bool launcher_chain_hops = false;
+  // [launcher] after = N (kKitLauncherAfter): the launcher is the program the chain runs after N. Only for a title
+  // that runs this kit's runtime: an older one refuses a profile that names it.
+  bool launcher_after = false;
   // [launcher] chain = off: holding the touchpad swaps to a second preset, without a launcher (kKitTouchpadSwitch).
   // Counts only for a title that runs this kit's runtime, like launcher_mode.
   bool touchpad_switch = false;
@@ -492,6 +495,9 @@ struct EffectiveSettings {
   // Whether the title's runtime reads chain_hops at all: an Epic profile then asks for one hop (epic-launch.exe starts
   // the game, and nothing the game starts restarts the title) unless the recipe names its own.
   bool launcher_chain_hops_available = false;
+  // Whether the title's runtime reads [launcher] after: an Epic game started through its own launcher then gives the
+  // launcher's preset to the program epic-launch.exe starts, not to epic-launch.exe (KitCapabilities::launcher_after).
+  bool launcher_after_available = false;
   // The player's names for layouts (their layout templates), by ControllerLayoutNameKey: the switch notice names the
   // game's own controls by them. Built-in templates are named without it.
   std::map<std::string, std::string> layout_names;
@@ -1159,6 +1165,9 @@ inline constexpr const char* kKitDisplayHud = "display-hud";
 inline constexpr const char* kKitLauncherMode = "launcher-mode";
 // [launcher] chain_hops = N: the runtime records only the first N programs in a row through the exec chain.
 inline constexpr const char* kKitLauncherChainHops = "launcher-chain-hops";
+// [launcher] after = N: the launcher is the program the exec chain runs after N others, so a starter in front of it
+// (Epic's epic-launch.exe) starts on [input] and the launcher on the [launcher] lines.
+inline constexpr const char* kKitLauncherAfter = "launcher-after";
 // The title reads [launcher] chain = off: no exec chain, the game starts on [input], and holding the touchpad swaps to
 // the [launcher] lines and back (Touchpad hold). Runtimes without it refuse a profile with the key.
 inline constexpr const char* kKitTouchpadSwitch = "touchpad-switch";

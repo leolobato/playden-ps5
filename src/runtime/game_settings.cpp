@@ -1494,6 +1494,7 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   out.helper_launcher_identity_needs_update = kit.helper_launcher_identity_needs_update;
   out.launcher_chain_hops = kit.launcher_chain_hops ? recipe.launcher_chain_hops : 0;
   out.launcher_chain_hops_available = kit.launcher_chain_hops;
+  out.launcher_after_available = kit.launcher_after;
 
   // A controller preset (runtime/input/<name>.input) brings its own mode, pointer stick and speed. Rows set less
   // deliberately than the preset show the preset's values, so the sheet tells the truth and Pointer speed can be tuned.
@@ -2125,9 +2126,13 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   const bool user_launcher_section = StartsThroughLauncher(settings);
   const bool touchpad_section = !user_launcher_section && touchpad_hold.available && touchpad_hold.value == "mouse";
   const bool launcher_section = user_launcher_section || (epic_launcher_section && !touchpad_section);
+  // Epic with the game's own launcher: epic-launch.exe is the first program, so the launcher (the game's executable)
+  // is the one after it, and gets the launcher's preset. A runtime without the key gives it to epic-launch.exe.
+  const bool launcher_after = user_launcher_section && epic_launcher_section && settings.launcher_after_available;
   // Epic: one hop (epic-launch.exe -> the game), so a crash reporter the game starts doesn't restart the title when the
-  // game ends. A launcher the player turned on, or the recipe's own value, keeps what it asks for.
-  const int chain_hops = settings.launcher_chain_hops > 0 ? settings.launcher_chain_hops
+  // game ends. A launcher the player turned on, or the recipe's own value, keeps what it asks for, counted from the
+  // launcher: epic-launch.exe's hop comes on top.
+  const int chain_hops = settings.launcher_chain_hops > 0 ? std::min(4, settings.launcher_chain_hops + (launcher_after ? 1 : 0))
                          : (epic_launcher_section && !user_launcher_section && settings.launcher_chain_hops_available) ? 1
                                                                                                                          : 0;
   if (launcher_section) {
@@ -2141,6 +2146,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
     const auto& rows = ControllerPresetInputs().at(launcher_preset);
     text += "\n[launcher]\nlabel = " + label("launcher_controller_preset", launcher_preset) + "\n";
     if (chain_hops > 0) text += "chain_hops = " + std::to_string(chain_hops) + "\n";
+    if (launcher_after) text += "after = 1\n";
     text += "game_label = " + game_controls_label() + "\n";
     text += "mode = " + rows.at("controller") + "\nmouse = " + rows.at("pointer_stick") + "\n";
     if (rows.count("pointer_speed")) text += "mouse_speed = " + rows.at("pointer_speed") + "\n";
@@ -2395,6 +2401,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   features.launcher_section = launcher_section || touchpad_section;
   features.launcher_chain_off = touchpad_section && !epic_launcher_section;
   features.launcher_chain_hops = (launcher_section || (touchpad_section && epic_launcher_section)) && chain_hops > 0;
+  features.launcher_after = launcher_after;
   features.helper_section = helper_section || launcher_helper;
   features.steam_section = steam_section;
   if (!CheckProsperoProfile(text, &why, features)) return fail("generated profile is invalid: " + why);
@@ -5469,6 +5476,7 @@ KitCapabilities KitCapabilitiesFromManifest(const std::vector<std::string>& capa
   kit.display_hud = has(kKitDisplayHud);
   kit.launcher_mode = has(kKitLauncherMode);
   kit.launcher_chain_hops = kit.launcher_mode && has(kKitLauncherChainHops);
+  kit.launcher_after = kit.launcher_mode && has(kKitLauncherAfter);
   kit.touchpad_switch = has(kKitTouchpadSwitch);
   kit.input_playstation = has(kKitInputPlaystation);
   kit.input_map = has(kKitInputMap);
@@ -5507,6 +5515,8 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
   const auto lacks = [&](KitVersion since) { return !title_runtime_current && !(title_kit && *title_kit >= since); };
   // No released kit has it yet: only a title on the kit's own runtime reads chain_hops, the rest keep the full chain.
   if (!title_runtime_current) kit.launcher_chain_hops = false;
+  // Nor after: an older title refuses the key, and its Epic launcher keeps starting on the game's controls.
+  if (!title_runtime_current) kit.launcher_after = false;
   // An older title refuses the search form outright, and nothing the player chose waits on it.
   if (lacks({0, 19})) kit.game_root_usb_search = false;
   // Nor does an older title read [steam]: the game keeps its Z: paths until its runtime is updated.

@@ -372,6 +372,60 @@ void TestRenderProsperoProfileForEpic() {
     CHECK(hop_profile.text.find("chain_hops") == std::string::npos);
   }
 
+  // Start through a launcher on an Epic game (#1447): epic-launch.exe is chain 0, so the game's executable, its
+  // launcher, is the program after it. A runtime that reads after = 1 gives it the launcher's preset; an older one keeps
+  // the profile as before. A recipe's hop limit counts from the launcher, with epic-launch.exe's hop on top.
+  {
+    const std::map<std::string, std::string> through = {{"start_through_launcher", "on"}};
+    EffectiveSettings launcher_settings;
+    ProsperoProfile launcher_profile;
+    CHECK(BuildEffectiveSettings(recipe, nullptr, through, kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(recipe, launcher_settings, target, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("\n[launcher]\nlabel = Mouse\n") != std::string::npos);
+    CHECK(launcher_profile.text.find("after =") == std::string::npos);
+
+    KitCapabilities after_kit = kit;
+    after_kit.launcher_after = true;
+    CHECK(BuildEffectiveSettings(recipe, nullptr, through, after_kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(recipe, launcher_settings, target, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("\n[launcher]\nlabel = Mouse\nafter = 1\n") != std::string::npos);
+    CHECK(launcher_profile.text.find("chain = off") == std::string::npos);
+
+    // Without the player's launcher, epic-launch.exe stays the launcher: no after line.
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {}, after_kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(recipe, launcher_settings, target, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("after =") == std::string::npos);
+    // Nor with Touchpad hold alone.
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {{"touchpad_hold", "mouse"}}, after_kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(recipe, launcher_settings, target, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("after =") == std::string::npos);
+    // Not an Epic start (Run a program once, the game's own program): the launcher is the first program.
+    ProfileTarget plain = target;
+    plain.epic_launcher_executable.clear();
+    CHECK(BuildEffectiveSettings(recipe, nullptr, through, after_kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(recipe, launcher_settings, plain, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("\n[launcher]\n") != std::string::npos);
+    CHECK(launcher_profile.text.find("after =") == std::string::npos);
+
+    // A recipe's chain_hops counts from the launcher: one more for epic-launch.exe, at most 4.
+    after_kit.launcher_chain_hops = true;
+    auto limited = recipe;
+    limited.launcher_chain_hops = 1;
+    CHECK(BuildEffectiveSettings(limited, nullptr, through, after_kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(limited, launcher_settings, target, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("\nchain_hops = 2\nafter = 1\n") != std::string::npos);
+    limited.launcher_chain_hops = 4;
+    CHECK(BuildEffectiveSettings(limited, nullptr, through, after_kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(limited, launcher_settings, target, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("\nchain_hops = 4\nafter = 1\n") != std::string::npos);
+    // Without after (an older runtime), the recipe's value is written as it is.
+    after_kit.launcher_after = false;
+    limited.launcher_chain_hops = 1;
+    CHECK(BuildEffectiveSettings(limited, nullptr, through, after_kit, &launcher_settings, &err));
+    CHECK(RenderProsperoProfile(limited, launcher_settings, target, &launcher_profile, &why));
+    CHECK(launcher_profile.text.find("\nchain_hops = 1\n") != std::string::npos);
+  }
+
   // Publication contract regression check: plan.registry[0] must bind to profile.app.executable basename
   // (epic-launch.exe, kept on default Windows 10 for WinHttp TLS), never HorizonChase.exe.
   SettingsLaunchInput launch_input;
