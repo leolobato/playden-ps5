@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.41, installed as playden-kit. Kit 0.40 with Wine and the any-title shell of prospero-win 7186248. Wine 1053 turns kstuff-ng's Syscall User Dispatch on only for a game whose profile sets PW_SYSCALL_DISPATCH=1 (Game settings, DRM system calls), so games without Denuvo no longer pay for it: Cyberpunk 2077's benchmark is back to about 35 fps from 9 (ntdll.prx; capability syscall-dispatch). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "ad5cfff8635785681394d53546348e6f14d4ad27768d5bcd73e2ff597f1ca9f1",
-    "files_sha256": "0b27a6b63b220057dc4d2b608b563f16103d76b6edd9286345fb1fec041bb102",
+    "status": "Kit 0.42, installed as playden-kit. Kit 0.41 with Wine and the any-title shell of prospero-win 38dc2c4. Wine 1055 reports the console's network interfaces with their link type and medium, so games see a wired console as wired (#1444; nsiproxy.prx). Wine 1056 fails CreateProcess for a program that is not there instead of queueing it, so a game that tries one goes on (#1448; ntdll.prx). The shell reads [launcher] after = N (capability launcher-after, #1447). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "405c60735f2940cdc3da157e8d8b368d2d77dc416edf9652edee3342a4f134fd",
+    "files_sha256": "cf65a412d93136edb46fd86910d2a33f11356536223a60448702625099bbd824",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -261,6 +261,7 @@
       "input-playstation",
       "input-rumble",
       "launch-arguments-4096",
+      "launcher-after",
       "launcher-map",
       "launcher-mode",
       "nsiproxy-switch",
@@ -285,9 +286,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "7186248775d145378d8c1ba173a92af45bc7cb37",
-    "runtime_artifact_revision": "7186248-kit-0.41",
-    "runtime_inventory_source": "Kit 0.41: staged by kits/kit-0.41/stage.py in the kit archive: kit 0.40 with the modules that differ in a release cross build of 7186248 with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-041-1): ntdll.prx; PE modules compared with kit 0.40's own cross build of 18fad5e (wine-ps5-040-1). The any-title shell is built from a clean clone of 7186248; its Zink files and the built-in recipe are kit 0.40's byte for byte. Earlier kits: see this file's git history.",
+    "wrapper_revision": "38dc2c484e5a09a7d6ae08f748673de313e9649e",
+    "runtime_artifact_revision": "38dc2c4-kit-0.42",
+    "runtime_inventory_source": "Kit 0.42: staged by kits/kit-0.42/stage.py in the kit archive: kit 0.41 with the modules that differ in a release cross build of 38dc2c4 with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-042-1): ntdll.prx and nsiproxy.prx; PE modules compared with kit 0.41's own cross build of 7186248 (wine-ps5-041-1). The any-title shell is built from a clean clone of 38dc2c4; its Zink files and the built-in recipe are kit 0.41's byte for byte. Earlier kits: see this file's git history.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
