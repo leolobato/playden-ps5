@@ -1368,6 +1368,14 @@ void account_link(const std::filesystem::path& base) {
     check(model.state().account_link.state == "linked" && model.state().account_link.name == "Rina" &&
               model.state().account_link.trusted && model.state().navigation.modals.empty(),
           "approved: linked to Rina, the dialog closed");
+    {
+        const auto secret = read_text(base / "community-recipes" / cm::kInstallSecretFileName).substr(0, 32);
+        std::lock_guard<std::mutex> lock(api.mutex);
+        const auto& sent = api.requests.back();
+        check(sent.url.find("/v1/account") != std::string::npos && header_of(sent, "X-Playden-Account") == token &&
+                  secret.size() == 32 && header_of(sent, "Authorization") == "Bearer " + secret,
+              "the account check carries the sharing ID, so the API can pair this console with the account");
+    }
     check(read_text(base / "community-recipes" / cm::kAccountTokenFileName) == token + "\n" &&
               (std::filesystem::status(base / "community-recipes" / cm::kAccountTokenFileName).permissions() &
                std::filesystem::perms::group_all) == std::filesystem::perms::none,
@@ -1407,6 +1415,12 @@ void account_link(const std::filesystem::path& base) {
         restarted.SetWallClock(2'000'300);
         pump(restarted, again);
         check(link.state == "linked" && !link.unverified && link.name == "Rina", "checked again later: its name");
+        {
+            std::lock_guard<std::mutex> lock(api.mutex);
+            const auto secret = read_text(base / "community-recipes" / cm::kInstallSecretFileName).substr(0, 32);
+            check(secret.size() == 32 && header_of(api.requests.back(), "Authorization") == "Bearer " + secret,
+                  "a check of a saved link carries the sharing ID too");
+        }
         again.Shutdown();
     }
     // A report carries the account; an ended link is forgotten and said.

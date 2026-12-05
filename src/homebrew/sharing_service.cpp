@@ -249,6 +249,15 @@ std::optional<std::string> SharingService::Secret(std::string* error) {
   return secret_;
 }
 
+// The sharing ID for GET /v1/account, which pairs this console with the account; the account is checked without it
+// when it can't be read.
+std::string SharingService::AccountSecret() {
+  std::string error;
+  const auto secret = Secret(&error);
+  if (!secret) Log("sharing: the sharing ID can't be read, the account is checked without it: " + error);
+  return secret ? *secret : std::string();
+}
+
 void SharingService::SaveMemory() {
   std::string error;
   if (!community::SaveVoteState(config_.store_root, memory_, &error)) Log("sharing: vote memory not saved: " + error);
@@ -426,7 +435,7 @@ void SharingService::Handle(SharingRequest request) {
           break;
         }
         account_token_ = poll.token;
-        const auto account = community::GetLinkedAccount(context, poll.token, shared_->cancel);
+        const auto account = community::GetLinkedAccount(context, poll.token, shared_->cancel, AccountSecret());
         result.account.name = account.name;
         result.account.trusted = account.trusted;
       } else if (poll.state != AccountLinkState::kPending && poll.state != AccountLinkState::kSlowDown) {
@@ -442,7 +451,7 @@ void SharingService::Handle(SharingRequest request) {
         result.account.state = "none";
         break;
       }
-      const auto account = community::GetLinkedAccount(context, token, shared_->cancel);
+      const auto account = community::GetLinkedAccount(context, token, shared_->cancel, AccountSecret());
       if (account.unlinked) ForgetAccount();
       result.account.state = account.ok ? "linked" : account.unlinked ? "none" : "error";
       result.account.name = account.name;

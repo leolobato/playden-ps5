@@ -86,6 +86,7 @@ class SharingService {
   void Handle(SharingRequest request);
   // The sharing ID, read (or made) on first use; nothing when it can't be.
   std::optional<std::string> Secret(std::string* error);
+  std::string AccountSecret();  // the sharing ID, or empty when it can't be read
   void SaveMemory();
   void Log(const std::string& line) const;
   community::ApiContext Context() const;

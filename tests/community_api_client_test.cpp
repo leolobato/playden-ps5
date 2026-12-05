@@ -861,6 +861,28 @@ void AccountLink() {
   CHECK(GetLinkedAccount(context, token, cancel).unlinked);
   api.answers = {Answer(200, R"({"name":")" + token + R"(","trusted":false})")};
   CHECK(!GetLinkedAccount(context, token, cancel).ok);  // an answer echoing the token is refused
+  CHECK(!HasHeader(api.requests.back(), "Authorization"));
+  // With the install secret, it goes along so the API can pair this console with the account.
+  api.answers = {Answer(200, R"({"name":"Rina","trusted":false})")};
+  CHECK(GetLinkedAccount(context, token, cancel, kSecret).ok);
+  CHECK(HeaderOf(api.requests.back(), "Authorization") == "Bearer " + kSecret &&
+        HeaderOf(api.requests.back(), "X-Playden-Account") == token);
+  api.answers = {Answer(200, R"({"name":")" + kSecret + R"(","trusted":false})")};
+  const auto echoed = GetLinkedAccount(context, token, cancel, kSecret);
+  CHECK(!echoed.ok && echoed.name.empty() && echoed.error.code == "bad_response");  // an answer echoing the secret is refused
+  api.answers = {Answer(401, R"({"error":"account_unlinked","message":"ended"})")};
+  CHECK(GetLinkedAccount(context, token, cancel, kSecret).unlinked);
+  // A 401 that echoes a credential is a bad answer, not an ended link: the token must not be forgotten.
+  for (const std::string& sent : {token, kSecret}) {
+    api.answers = {Answer(401, R"({"error":"account_unlinked","message":")" + sent + R"("})")};
+    const auto bad = GetLinkedAccount(context, token, cancel, kSecret);
+    CHECK(!bad.ok && !bad.unlinked && bad.error.code == "bad_response");
+  }
+  api.answers = {Answer(200, R"({"name":"Rina","trusted":false})")};
+  CHECK(GetLinkedAccount(context, token, cancel, "nope").ok && !HasHeader(api.requests.back(), "Authorization"));
+  // A malformed secret isn't sent, so an answer that happens to contain it isn't an echo.
+  api.answers = {Answer(200, R"({"name":"Rina","trusted":false})")};
+  CHECK(GetLinkedAccount(context, token, cancel, "name").ok && !HasHeader(api.requests.back(), "Authorization"));
   api.answers = {Answer(204, "")};
   CHECK(UnlinkAccount(context, token, cancel, nullptr) && api.requests.back().url == "https://api.playden.club/v1/account/unlink");
   // Shares and reports carry the account beside the install secret.

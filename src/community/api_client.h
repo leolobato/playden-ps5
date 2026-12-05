@@ -217,7 +217,10 @@ struct LinkedAccount {
   bool trusted = false;
   ApiError error;
 };
-LinkedAccount GetLinkedAccount(const ApiContext& context, const std::string& token, const std::atomic<bool>& cancel);
+// With a valid install secret, it goes along in Authorization so the API can pair this console with the account
+// (an empty or invalid one is left out; the API answers the same without it).
+LinkedAccount GetLinkedAccount(const ApiContext& context, const std::string& token, const std::atomic<bool>& cancel,
+                               const std::string& secret = {});
 bool UnlinkAccount(const ApiContext& context, const std::string& token, const std::atomic<bool>& cancel, ApiError* error);
 
 // The export of a game's effective settings made ready to share: its title set and its locks

@@ -829,19 +829,22 @@ AccountLinkPoll PollAccountLink(const ApiContext& context, const std::string& de
   return result;
 }
 
-LinkedAccount GetLinkedAccount(const ApiContext& context, const std::string& token, const std::atomic<bool>& cancel) {
+LinkedAccount GetLinkedAccount(const ApiContext& context, const std::string& token, const std::atomic<bool>& cancel,
+                               const std::string& secret) {
   LinkedAccount result;
   if (!IsAccountToken(token)) {
     result.error = LocalError("invalid_request", "no account token");
     return result;
   }
-  auto exchange = Perform(context, steam::HttpMethod::kGet, "/v1/account", {}, nullptr, {}, cancel, "application/json", 0, token);
+  const bool with_secret = IsInstallSecret(secret);
+  auto exchange = Perform(context, steam::HttpMethod::kGet, "/v1/account", {}, with_secret ? &secret : nullptr, {}, cancel,
+                          "application/json", 0, token);
   if (!exchange.sent) {
     result.error = exchange.error;
     return result;
   }
   const auto& response = exchange.response;
-  if (EchoesSecret(response, token)) {
+  if (EchoesSecret(response, token) || (with_secret && EchoesSecret(response, secret))) {
     result.error = BadResponse(response.status_code);
     return result;
   }
