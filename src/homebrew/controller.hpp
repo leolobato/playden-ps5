@@ -485,6 +485,9 @@ class Controller {
   // Titles waiting for the PS5 when Playden started are checked once (query only).
   bool startup_awaiting_known_ = false;
   std::set<GameId> startup_awaiting_;
+  // Changes when startup_awaiting_ does: its games' pages say Checking until their check is queued (#1449).
+  std::uint64_t startup_awaiting_revision_ = 0;
+  std::uint64_t runtime_awaiting_revision_ = 0;
   // The runtime's registered_serial this controller last acted on.
   std::uint64_t registered_serial_seen_ = 0;
   // Uninstall order: Cloud saves, then the PS5 title, then the download.

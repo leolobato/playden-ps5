@@ -1503,15 +1503,16 @@ void Controller::TickRuntime() {
       startup_awaiting_known_ = true;
       registered_serial_seen_ = prepared.registered_serial;
       for (const auto& view : prepared.installs)
-        if (view.awaiting_registration) startup_awaiting_.insert(view.game);
+        if (view.awaiting_registration && startup_awaiting_.insert(view.game).second) ++startup_awaiting_revision_;
     }
     // While Playden runs, the runtime asks the mounter about titles waiting for the PS5 (a newer ShadowMountPlus
     // registers them with Playden open): one it finds registered is checked the same way.
     if (usable && prepared.registered_serial != registered_serial_seen_) {
       registered_serial_seen_ = prepared.registered_serial;
       for (const auto& view : prepared.installs)
-        if (view.awaiting_registration && prepared.registered_waiting.count(view.runtime_number))
-          startup_awaiting_.insert(view.game);
+        if (view.awaiting_registration && prepared.registered_waiting.count(view.runtime_number) &&
+            startup_awaiting_.insert(view.game).second)
+          ++startup_awaiting_revision_;
     }
     for (auto it = startup_awaiting_.begin(); it != startup_awaiting_.end();) {
       if (prepared.preparing_app) break;
@@ -1520,6 +1521,7 @@ void Controller::TickRuntime() {
       if (record && record->awaiting_registration && !HoldForDropFolder(*it, DropFolderNext::kRegistrationCheck))
         SubmitPrepare(*it, false);
       it = startup_awaiting_.erase(it);
+      ++startup_awaiting_revision_;
       break;  // one at a time, after the worker takes it
     }
     // A preparation the player started that ends waiting for the PS5: the game is
@@ -1792,11 +1794,13 @@ void Controller::TickRuntime() {
   }
   if (snapshot.revision == runtime_revision_ && install_revision_ == runtime_install_revision_ &&
       locations_revision_ == runtime_locations_revision_ &&
-      cloud_revision_ == runtime_cloud_revision_ && play_notes_revision_ == runtime_notes_revision_) {
+      cloud_revision_ == runtime_cloud_revision_ && play_notes_revision_ == runtime_notes_revision_ &&
+      startup_awaiting_revision_ == runtime_awaiting_revision_) {
     announce_ready();
     return;
   }
   runtime_notes_revision_ = play_notes_revision_;
+  runtime_awaiting_revision_ = startup_awaiting_revision_;
   runtime_revision_ = snapshot.revision;
   runtime_install_revision_ = install_revision_;
   runtime_locations_revision_ = locations_revision_;
@@ -1870,6 +1874,12 @@ void Controller::TickRuntime() {
       game.status = "Waiting for the PS5"; game.awaiting_registration = true;
       game.detail = "On Home soon, or once you quit Playden";
       game.can_prepare = usable;
+      // Its check is still to come (its files being opened, or queued behind other work): the PS5 has usually added it
+      // to Home since Playden last ran, and Finish setup would only quit Playden again (#1449, #1416).
+      const auto opening = drop_folder_opens_.find(id);
+      game.registration_check = startup_awaiting_.count(id) || PrepareQueued(snapshot, NumberIn(snapshot, id)) ||
+                                (opening != drop_folder_opens_.end() && opening->second.registration_check);
+      if (game.registration_check) game.detail = "Checking whether the game is on the PS5 Home screen";
     } else if (record && record->recovery_pending &&
                (record->step == "register" || record->step == "await-native" || record->step == "query-native")) {
       // The registration was submitted but not confirmed. Checking only asks the
@@ -2456,7 +2466,10 @@ bool Controller::HoldForDropFolder(GameId id, DropFolderNext next) {
     case DropFolderNext::kPlay: open.play = true; break;
     case DropFolderNext::kPrepare: open.prepare = true; break;
     case DropFolderNext::kRecreate: open.recreate = true; break;
-    case DropFolderNext::kRegistrationCheck: open.registration_check = true; break;
+    case DropFolderNext::kRegistrationCheck:
+      open.registration_check = true;
+      ++startup_awaiting_revision_;
+      break;
   }
   if (asked) {
     play_notes_[id] = "Opening the game's files…";
@@ -2498,6 +2511,7 @@ void Controller::ReleaseDropFolderOpens(std::vector<GameId>& plays, std::vector<
     } else if (open.recreate || open.registration_check) {
       submits.emplace_back(id, open.recreate);
     }
+    if (open.registration_check) ++startup_awaiting_revision_;
     it = drop_folder_opens_.erase(it);
   }
 }

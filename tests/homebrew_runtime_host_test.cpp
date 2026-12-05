@@ -2633,6 +2633,57 @@ void PreparesGameWithoutShippedRecipe() {
     CHECK(Read(handoff).find("\ninvites=off\n") != std::string::npos);
     plain.Shutdown();
   }
+  // The sign-in at each start renews every kept handoff before the work behind it, such as the check that a game
+  // waiting for the PS5 is on Home now (#1449): the renewal takes the client from the Steam host the title's published
+  // profile starts, without reading the game's programs. A Steam CEG program added since the title was published
+  // doesn't change it (it would ask for the 32-bit client, missing here, and the handoff would go); a profile that
+  // starts the CEG host does, and one that can't be read is looked up from the programs.
+  {
+    Write(game / "Bin/Launcher.exe", std::string("MZ\x55\x8b\xec", 5) + "STEAM_DRM_IPC", 0644);
+    saved_settings = {{"steam_features", "online"}, {"steam_sign_in", "kept"}};
+    fs::path profile;
+    for (const auto& entry : fs::directory_iterator(fixture.root / "data/playden/games/steam-4242/library/profiles"))
+      if (entry.path().extension() == ".profile") profile = entry.path();
+    // As a runtime kit whose title runs the Steam host publishes it (this one's runs no helper).
+    const auto original = Read(profile);
+    const auto published = original + "\n[helper]\nprogram = Z:\\data\\playden\\steam-client\\client\\steam.exe\n"
+                                      "ready = C:\\playden\\steam-host.ready\nwait = 30\n";
+    Write(profile, published, 0600);
+    const auto lines_clear = [&] {
+      std::lock_guard<std::mutex> lock(log_mutex);
+      lines.clear();
+    };
+    const auto renew = [&](const char* expect_log) {
+      CHECK(WriteOnlineSession(handoff.parent_path().parent_path().parent_path(), left));
+      RuntimeHost renewed(config);
+      CHECK(renewed.Start());
+      WaitFor(renewed, Started);
+      renewed.SetSteamAccount("player", 76561198000000001ull);
+      for (int i = 0; i < 500 && !logged(expect_log); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      CHECK(logged(expect_log));
+      renewed.Shutdown();
+    };
+    renew("online session app=4242 kept for the Home screen invites=off persona=online notice=1 client=published ms=");
+    CHECK(Read(handoff).find("\nclient_sha256=" + client_sha + "\n") != std::string::npos);
+    // The title starts the CEG host: so does the renewal, whatever the programs say.
+    fs::remove(game / "Bin/Launcher.exe");
+    auto ceg = published;
+    const std::string host = "\\steam.exe\n", ceg_host = "\\steam-ceg.exe\n";
+    ceg.replace(ceg.find(host), host.size(), ceg_host);
+    Write(profile, ceg, 0600);
+    lines_clear();
+    renew("online session app=4242 none: Valve's 32-bit CEG client files are missing");
+    CHECK(!fs::exists(handoff));
+    // No profile to read: the programs say.
+    Write(game / "Bin/Launcher.exe", std::string("MZ\x55\x8b\xec", 5) + "STEAM_DRM_IPC", 0644);
+    fs::rename(profile, profile.string() + ".aside");
+    lines_clear();
+    renew("online session app=4242 none: Valve's 32-bit CEG client files are missing");
+    CHECK(!fs::exists(handoff));
+    fs::rename(profile.string() + ".aside", profile);
+    Write(profile, original, 0600);
+    fs::remove(game / "Bin/Launcher.exe");
+  }
   CHECK(WriteOnlineSession(handoff.parent_path().parent_path().parent_path(), left) && fs::exists(handoff));
   saved_settings = {{"steam_features", "online"}};
   {

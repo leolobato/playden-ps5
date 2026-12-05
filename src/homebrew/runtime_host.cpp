@@ -38,6 +38,7 @@
 #include "runtime/steam_input.h"
 #include "runtime/steam_stub.h"
 #include "runtime/steam_client_install.h"
+#include "runtime/steam_host.h"
 #include "runtime/steam_library.h"
 #include "runtime/steamworks.h"
 #include "runtime/self_heal.h"
@@ -1313,7 +1314,7 @@ void RuntimeHost::LogPlaySettings(Composition& c, const rt::RuntimeInstall& reco
 
 RuntimeHost::OnlineHandoff RuntimeHost::OnlineHandoffFor(Composition& c, const rt::RuntimeInstall& record,
                                                          std::string* invites, bool* verbose, bool* adapters_off,
-                                                         bool* steam_ceg, bool* launcher) {
+                                                         bool* launcher) {
   const auto* recipe = RecipeOf(c, record);
   if (!recipe) return OnlineHandoff::kNone;
   auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
@@ -1340,18 +1341,50 @@ RuntimeHost::OnlineHandoff RuntimeHost::OnlineHandoffFor(Composition& c, const r
   // saved settings may not say so.
   if (launcher)
     *launcher = rt::StartsThroughLauncher(settings) || (TitleKit(c, record).launcher_mode && !record.setup_program.empty());
-  if (steam_ceg)
-    *steam_ceg = rt::SummaryHasFact(recipe->detected, "steam-ceg") ||
-                 !rt::FindSteamCegExecutables(HostPath(record.install_path).string()).empty();
   return settings.values.at("steam_sign_in").value == "kept" ? OnlineHandoff::kKept : OnlineHandoff::kAtPlay;
 }
 
-bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& record) {
+bool RuntimeHost::UsesSteamCeg(Composition& c, const rt::RuntimeInstall& record) {
+  const auto* recipe = RecipeOf(c, record);
+  return (recipe && rt::SummaryHasFact(recipe->detected, "steam-ceg")) ||
+         !rt::FindSteamCegExecutables(HostPath(record.install_path).string()).empty();
+}
+
+std::optional<bool> RuntimeHost::PublishedSteamCeg(const rt::RuntimeInstall& record) const {
+  if (record.default_profile_id.empty()) return std::nullopt;
+  const auto path = HostPath(record.data_root) / "library/profiles" / (record.default_profile_id + ".profile");
+  const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return std::nullopt;
+  // A profile is at most kProsperoMaxProfileBytes; one larger than this is not Playden's.
+  constexpr std::size_t kLimit = 64 * 1024;
+  std::string text;
+  bool failed = false;
+  char chunk[4096];
+  for (;;) {
+    const auto count = ::read(fd, chunk, sizeof(chunk));
+    if (count < 0 && errno == EINTR) continue;
+    if (count < 0) failed = true;
+    if (count <= 0) break;
+    text.append(chunk, static_cast<std::size_t>(count));
+    if (text.size() > kLimit) { failed = true; break; }
+  }
+  ::close(fd);
+  if (failed) return std::nullopt;
+  const auto names = [&text](const char* program) {
+    return text.find(std::string("\nprogram = ") + program + "\n") != std::string::npos;
+  };
+  if (names(rt::kSteamCegHostProgram)) return true;
+  if (names(rt::kSteamHostProgram)) return false;
+  return std::nullopt;
+}
+
+bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& record, bool renewal) {
+  const auto began = std::chrono::steady_clock::now();
   const auto prefix = HostPath(record.data_root) / "library/prefixes/game";
   const auto number = std::to_string(record.runtime_number);
   std::string invites;
-  bool verbose = false, adapters_off = false, steam_ceg = false, launcher = false;
-  const auto handoff = OnlineHandoffFor(c, record, &invites, &verbose, &adapters_off, &steam_ceg, &launcher);
+  bool verbose = false, adapters_off = false, launcher = false;
+  const auto handoff = OnlineHandoffFor(c, record, &invites, &verbose, &adapters_off, &launcher);
   if (handoff == OnlineHandoff::kNone) {
     if (!rt::RemoveOnlineSignIn(prefix)) Log("online session app=" + number + " leftover could not be removed");
     rt::SetHostNotify(prefix, false);
@@ -1391,6 +1424,12 @@ bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& re
     Log("online session app=" + number + " none: Valve's client is not installed yet (the next Play downloads it)");
     return false;
   }
+  // Which of Valve's clients the host loads: the one for the Steam host the title starts. A kept handoff renewed for the
+  // account takes it from the title's published profile, which names that host: looking at the programs reads up to
+  // 64 of them, seconds for a large game, and the sign-in at each start renews every kept game before the work waiting
+  // behind it (#1449). Play, Finish setup and a preparation look at the programs.
+  const auto published = renewal ? PublishedSteamCeg(record) : std::nullopt;
+  const bool steam_ceg = published ? *published : UsesSteamCeg(c, record);
   if (steam_ceg) {
     if (client->client32_sha256.empty() || client->service_sha256.empty()) {
       rt::RemoveOnlineSession(prefix);
@@ -1415,7 +1454,9 @@ bool RuntimeHost::OnlineSessionStep(Composition& c, const rt::RuntimeInstall& re
                                  : " handed over") +
       (written ? " invites=" + invites + (session->invisible ? " persona=invisible" : " persona=online") +
                      (session->adapters_off ? " adapters=off" : "") + (session->notice ? " notice=1" : "")
-               : std::string()));
+               : std::string()) +
+      " client=" + (published ? "published" : "looked-up") + " ms=" +
+      std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
   return written;
 }
 
@@ -1450,7 +1491,7 @@ void RuntimeHost::SyncOnlineSessions(Composition& c, bool startup) {
       }
       if (signed_in) {
         keeps = true;
-        if (rt::OnlineSessionExists(prefix)) OnlineSessionStep(c, record);
+        if (rt::OnlineSessionExists(prefix)) OnlineSessionStep(c, record, true);
         continue;
       }
     } else if (!startup && signed_in) {

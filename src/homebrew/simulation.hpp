@@ -364,6 +364,9 @@ struct LiveRuntimeGame {
     // Prepared and waiting for the PS5 to register its title, which it does once Playden
     // quits: the game is ready to play from Home, and Play quits there.
     bool awaiting_registration = false;
+    // While it waits: Playden is about to ask the PS5 whether it is on Home already (at startup, or once ShadowMountPlus
+    // lists it). Play says Checking until the answer, instead of Finish setup.
+    bool registration_check = false;
     // The title runs the installed kit's runtime (false while a Ready title waits for Update): settings only the
     // newer runtime takes, such as 120 Hz output, can be chosen before but apply only then.
     bool runtime_current = true;

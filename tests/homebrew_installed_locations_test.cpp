@@ -248,10 +248,17 @@ void ExternalGameRegistersAfterRestartWithoutCloud() {
   }
   // With it, the startup check finds the title registered: the game is ready to play. Signed in,
   // the startup Cloud check covers the Steam game only.
+  // Until the check answers the page says Checking, never Finish setup, which would only quit Playden again (#1449).
+  bool offered_finish_setup = false, checking = false;
   CHECK(run(true, true, [&](const RuntimeSnapshot& s, hb::Simulation& model) {
     const auto game = model.state().runtime_games.find(local);
+    if (game != model.state().runtime_games.end()) {
+      offered_finish_setup = offered_finish_setup || (game->second.awaiting_registration && !game->second.registration_check);
+      checking = checking || (game->second.awaiting_registration && game->second.registration_check);
+    }
     return ready(s) && game != model.state().runtime_games.end() && game->second.ready;
   }, std::chrono::milliseconds(0), true));
+  CHECK(!offered_finish_setup && checking);
   // Signed out, a preparation the player asks for ends without Cloud too.
   bool asked = false;
   run(false, true, [&](const RuntimeSnapshot& s, hb::Simulation& model) {

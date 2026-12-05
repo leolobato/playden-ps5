@@ -1136,15 +1136,21 @@ class RuntimeHost {
   // invites (optional): Game invites as the game's title runs it (ask, join, show or off), when there is a handoff.
   // verbose (optional): the game's Logging is Verbose, so the title shows the Steam host's steps.
   // adapters_off (optional): Network adapters is Off, or Environment variables set PW_NSIPROXY_DISABLE = 1.
-  // steam_ceg (optional): the game uses Steam CEG DRM (steam-ceg.exe, 32-bit steamclient.dll + SteamService.dll).
   // launcher (optional): the game starts through a launcher whose programs each start the title anew
   // (runtime::StartsThroughLauncher), so a handoff at Play goes on to the program the launcher starts.
   OnlineHandoff OnlineHandoffFor(Composition& composition, const runtime::RuntimeInstall& record,
                                  std::string* invites = nullptr, bool* verbose = nullptr, bool* adapters_off = nullptr,
-                                 bool* steam_ceg = nullptr, bool* launcher = nullptr);
+                                 bool* launcher = nullptr);
+  // Whether the game uses Steam CEG DRM (steam-ceg.exe, 32-bit steamclient.dll + SteamService.dll): its recipe says so,
+  // or one of its programs does (runtime::FindSteamCegExecutables, which reads up to 64 of them).
+  bool UsesSteamCeg(Composition& composition, const runtime::RuntimeInstall& record);
+  // Whether the title's published profile starts the Steam CEG host (true) or the Steam host (false); none when it
+  // names neither or can't be read.
+  std::optional<bool> PublishedSteamCeg(const runtime::RuntimeInstall& record) const;
   // At Play, as the game starts: the Steam session for a game set to Online, or no leftover one for any other. True
-  // when the session was handed over.
-  bool OnlineSessionStep(Composition& composition, const runtime::RuntimeInstall& record);
+  // when the session was handed over. renewal: a kept handoff that is there gets the account's current session, for
+  // the Steam host the title's published profile starts (SyncOnlineSessions).
+  bool OnlineSessionStep(Composition& composition, const runtime::RuntimeInstall& record, bool renewal = false);
   // At startup and when the Steam account changes: handoffs no game took go, kept ones get the current session, and
   // with no account every one goes. A Steam sign-in goes with its handoff: the token Valve's client saved in the bottle,
   // and its account list in the client folder once no game keeps its sign-in.

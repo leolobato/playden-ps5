@@ -11113,7 +11113,11 @@ void Simulation::rebuild_view() {
                         const bool removing = value.status == "Removal incomplete";
                         const bool pending = value.status == "Registration pending";
                         const bool attention = value.can_prepare && (recovery || removing || pending);
-                        const bool enabled = no_kit || value.can_play || prepares_first || value.awaiting_registration || attention;
+                        // Playden is about to ask the PS5 whether it is on Home already: Finish setup would only quit Playden
+                        // again (#1449). Play waits for the answer.
+                        const bool checking = value.awaiting_registration && value.registration_check;
+                        const bool finish_setup = value.awaiting_registration && !checking;
+                        const bool enabled = no_kit || value.can_play || prepares_first || finish_setup || attention;
                         const bool active_uninstall = !removing && !value.uninstall_status.empty();
                         const bool queued_uninstall = !removing && !active_uninstall && pending_uninstalls_.contains(game->id);
                         uninstalling = active_uninstall || queued_uninstall;
@@ -11123,14 +11127,14 @@ void Simulation::rebuild_view() {
                             : active_uninstall ? "Uninstalling"
                             : queued_uninstall ? "Uninstall queued"
                             : pending ? "Check again"
-                            : recovery || value.awaiting_registration ? "Finish setup" : "Play",
+                            : recovery || finish_setup ? "Finish setup" : "Play",
                             uninstalling ? ""
-                            : no_kit ? "details-kit-settings" : value.awaiting_registration ? "quit-to-home"
+                            : no_kit ? "details-kit-settings" : checking ? "" : finish_setup ? "quit-to-home"
                             : attention ? (removing ? "runtime-remove-retry" : "runtime-prepare")
                             : enabled ? "runtime-play" : "");
                         play.value = active_uninstall ? value.uninstall_status
                             : queued_uninstall ? "Uninstalling…"
-                            : value.awaiting_registration ? "Quits to Home"
+                            : checking ? "Checking" : finish_setup ? "Quits to Home"
                             : !value.play_status.empty() ? value.play_status
                             : prepares_first ? (kit_update ? "Updates runtime kit first" : value.status == "Needs repair" ? "Repairs first" : "Sets up first")
                             // Only the step's number, if it has one: Setup says what it does, and the button keeps its width.
@@ -11160,7 +11164,7 @@ void Simulation::rebuild_view() {
                             play.value = "Queued";
                             play.enabled = false;
                             play.action.clear();
-                        } else if (!play.enabled && !uninstalling && value.status != "Preparing") {
+                        } else if (!play.enabled && !uninstalling && !checking && value.status != "Preparing") {
                             const auto other = std::find_if(state_.runtime_games.begin(), state_.runtime_games.end(),
                                 [&](const auto& entry) { return entry.first != game->id && entry.second.status == "Preparing"; });
                             if (other != state_.runtime_games.end()) play.value = "Waiting";
@@ -11331,7 +11335,7 @@ void Simulation::rebuild_view() {
             // Once setup has finished, when Play can start the game and adding the installer would help.
             const bool physx_message = runtime && runtime->physx_needed && status == "Ready" && runtime->play_work.empty();
             auto& setup = row("details-setup", RowKind::Status, "Setup", "");
-            setup.value = waiting ? "Waiting for the PS5" : kit_update ? "Runtime kit update available"
+            setup.value = waiting ? (runtime->registration_check ? "Checking with the PS5" : "Waiting for the PS5") : kit_update ? "Runtime kit update available"
                 : status == "Not prepared" ? "Not set up" : status == "Needs recovery" ? "Interrupted"
                 : status == "Registration pending" ? "Not confirmed" : status == "Removal incomplete" ? "Removing"
                 : status == "Preparing" && runtime && !runtime->detail.empty() ? runtime->detail : status;

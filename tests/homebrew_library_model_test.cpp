@@ -3113,6 +3113,39 @@ void sync_automatically(Simulation& model) {
           "automatic Cloud saves on");
 }
 
+// While Playden is about to ask the PS5 whether a waiting game is on Home (at startup, or once its files are open), Play
+// waits for the answer: Finish setup would only quit Playden again, and the PS5 has usually added it already (#1449).
+void live_registration_check_waits_for_answer() {
+    using playden::homebrew::LiveRuntimeGame;
+    using playden::homebrew::RuntimeState;
+    auto model = make_live();
+    model.UpdateAccount({AuthState::SignedIn, "123", "Synthetic", {}, {}, true});
+    check(model.UpdateLibrary({{game(SteamId(42), "Synthetic"), game(SteamId(43), "Other")}, false, {}, false, false, {}}), "library loaded");
+    model.UpdateAppDetails(SteamId(42), 300, 600, true);
+    model.UpdateInstalls({}, {{SteamId(42), 600'000'000}, {SteamId(43), 100}});
+    LiveRuntimeGame waiting; waiting.game_id = SteamId(42); waiting.status = "Waiting for the PS5"; waiting.awaiting_registration = true;
+    waiting.registration_check = true; waiting.can_prepare = true; waiting.has_title = true;
+    waiting.detail = "Checking whether the game is on the PS5 Home screen";
+    // Another game being set up doesn't turn it into "Waiting".
+    LiveRuntimeGame other; other.game_id = SteamId(43); other.status = "Preparing"; other.detail = "Step 2 of 6 · Copying";
+    model.UpdateRuntime(RuntimeState::Ready, {waiting, other});
+    check(model.action("details:42"), "details open");
+    const auto* play = find_row(model, "details-play");
+    check(play && !play->enabled && play->action.empty() && play->title == "Play" && play->value == "Checking",
+          "Play waits for the check instead of offering Finish setup");
+    check(find_row(model, "details-setup")->value == "Checking with the PS5", "setup says Playden is checking");
+    activate(model, "details-more");
+    const auto* settings_row = find_row(model, "game-settings");
+    check(settings_row && !settings_row->enabled, "Game settings stays closed until the PS5 has the game");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    // The answer is "not yet": Finish setup again.
+    waiting.registration_check = false; waiting.detail = "On Home soon, or once you quit Playden";
+    model.UpdateRuntime(RuntimeState::Ready, {waiting});
+    play = find_row(model, "details-play");
+    check(play && play->enabled && play->action == "quit-to-home" && play->title == "Finish setup", "then Finish setup");
+    check(find_row(model, "details-setup")->value == "Waiting for the PS5", "and setup waits for the PS5");
+}
+
 void live_ready_to_play_quits_to_home() {
     using playden::homebrew::LiveRuntimeGame;
     using playden::homebrew::RuntimeState;
@@ -6313,6 +6346,7 @@ int main() {
     live_queued_setup_names_the_game_ahead();
     live_store_details_fill_the_description();
     live_ready_to_play_quits_to_home();
+    live_registration_check_waits_for_answer();
     live_ready_prompt_matches_the_open_game();
     live_other_quits_are_not_to_home();
     live_details_focus_moves_to_play_once_enabled();
