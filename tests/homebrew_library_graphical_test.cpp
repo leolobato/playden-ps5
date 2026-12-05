@@ -447,6 +447,27 @@ int main(int argc,char** argv) {
       assert(live.action("focus:settings-storage"));
       capture_live("settings-storage-drive.png");
       {
+        // More drives than the sheet holds: the picker scrolls, so the last drive and Cancel can be reached and are
+        // drawn on screen.
+        live.UpdateVolumes({{"internal","Console storage",true,674'000'000'000ull,304'000'000'000ull},
+                            {"m2","M.2 SSD",true,1'000'000'000'000ull,784'000'000'000ull},
+                            {"usb0","USB drive",true,128'000'000'000ull,82'000'000'000ull},
+                            {"usb1","USB drive 2",true,1'000'000'000'000ull,937'000'000'000ull},
+                            {"usb2","USB drive 3",true,512'000'000'000ull,424'000'000'000ull},
+                            {"usb3","USB drive 4",true,512'000'000'000ull,100'000'000'000ull}}, "usb2");
+        assert(live.action("focus:settings-storage") && live.action("cross"));
+        assert(!live.state().navigation.modals.empty() && live.state().navigation.modals.back().id == "storage");
+        for (const char* key : {"volume-usb3", "cancel"}) {
+          assert(live.action(std::string("focus:") + key));
+          capture_live(key == std::string("cancel") ? "storage-many-cancel.png" : "storage-many-last.png");
+          assert(renderer.diagnostics().focused_control_key == key);
+          assert(renderer.diagnostics().focused_control_bottom > 0.0F && renderer.diagnostics().focused_control_bottom <= 1080.0F - 40.0F);
+        }
+        assert(live.action("circle"));
+        live.UpdateVolumes({{"internal","Console storage",true,825'000'000'000ull,512'000'000'000ull}}, "internal");
+        assert(live.action("focus:settings-storage"));
+      }
+      {
         // Every Settings section from the rail, in order (settings-section-N.png), with the clean-up rows shown.
         live.UpdateLeftoverTitles({{"FAKE78001", "A Short Hike", 12'000'000}});
         live.SetRuntimeLeftovers(1);

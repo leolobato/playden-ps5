@@ -477,6 +477,7 @@ class Render::Impl
         grid_focused_game_ = {};
         stats_.grid_drawn_cell_count = 0;
         stats_.focused_control_key.clear();
+        stats_.focused_control_bottom = 0.0F;
         stats_.native_width = width;
         stats_.native_height = height;
         const State &state = simulation.state();
@@ -5217,25 +5218,90 @@ class Render::Impl
                           card.w - 96.0F, 26.0F, kSecondary, 2);
     }
 
+    // Scrolls a sheet's list only when it is taller than its bounds, just enough to keep the focused row (top and bottom
+    // of its span) and a little of its neighbours in view, and eases there. Each sheet starts at the top.
+    float ease_sheet_scroll(const ViewData &view, float total, const std::optional<std::pair<float, float>> &focused,
+                            float height)
+    {
+        const std::string scroll_key = view.surface + "\n" + view.title;
+        if (scroll_key != sheet_scroll_key_)
+        {
+            sheet_scroll_key_ = scroll_key;
+            sheet_scroll_ = sheet_scroll_target_ = 0.0F;
+        }
+        if (focused)
+        {
+            const float context = 48.0F;  // part of the next row stays visible
+            if (focused->first - context < sheet_scroll_target_)
+                sheet_scroll_target_ = focused->first - context;
+            else if (focused->second + context > sheet_scroll_target_ + height)
+                sheet_scroll_target_ = focused->second + context - height;
+        }
+        sheet_scroll_target_ = std::clamp(sheet_scroll_target_, 0.0F, std::max(0.0F, total - height));
+        sheet_scroll_ = current_state_ && current_state_->reduced_motion ? sheet_scroll_target_
+            : sheet_scroll_ + (sheet_scroll_target_ - sheet_scroll_) * std::min(1.0F, frame_dt_ * 14.0F);
+        if (std::fabs(sheet_scroll_target_ - sheet_scroll_) < 0.5F)
+            sheet_scroll_ = sheet_scroll_target_;
+        return sheet_scroll_;
+    }
+
     void draw_storage_overlay_rows(const ViewData &view, const gfx::Rect &bounds)
     {
         if (current_state_ == nullptr)
             return;
-        float y = bounds.y;
-        ui::Painter painter(overlay_, fonts_, theme_, renderer_.glass_texture());
-        for (const ViewRow &row : view.rows)
-        {
+        // The drive cards, then Cancel. More drives than fit (console storage, an M.2 SSD and several USB drives)
+        // scroll like the other sheets' rows.
+        const auto find_volume_row = [this](const ViewRow &row) -> const Volume * {
             if (row.action.rfind("volume-", 0) != 0)
-                continue;
+                return nullptr;
             const std::string id = row.action.substr(7);
             const auto found = std::find_if(current_state_->volumes.begin(), current_state_->volumes.end(),
                                             [&id](const Volume &volume) { return volume.id == id; });
-            if (found == current_state_->volumes.end())
+            return found == current_state_->volumes.end() ? nullptr : &*found;
+        };
+        constexpr float kCardPitch = 174.0F, kCancelPitch = 78.0F;
+        std::vector<float> tops;
+        float total = 0.0F;
+        for (const ViewRow &row : view.rows)
+        {
+            tops.push_back(total);
+            total += find_volume_row(row) ? kCardPitch : row.action == "cancel" ? kCancelPitch : 0.0F;
+        }
+        std::optional<std::pair<float, float>> focused_span;
+        if (view.focused_row >= 0 && static_cast<std::size_t>(view.focused_row) < view.rows.size())
+        {
+            const auto focused = static_cast<std::size_t>(view.focused_row);
+            const float pitch = (focused + 1 < tops.size() ? tops[focused + 1] : total) - tops[focused];
+            if (pitch > 0.0F)
+                focused_span = std::pair{tops[focused], tops[focused] + pitch - 18.0F};
+        }
+        const float scroll = ease_sheet_scroll(view, total - 12.0F, focused_span, bounds.h);
+        // As draw_overlay_rows: the clip leaves room for the focused card's glow on every side.
+        overlay_.push_clip({bounds.x - 40.0F, bounds.y - 32.0F, bounds.w + 80.0F, bounds.h + 64.0F});
+        ui::Painter painter(overlay_, fonts_, theme_, renderer_.glass_texture());
+        for (const ViewRow &row : view.rows)
+        {
+            const int row_index = static_cast<int>(&row - view.rows.data());
+            const float y = bounds.y + tops[static_cast<std::size_t>(row_index)] - scroll;
+            if (y + kCardPitch < bounds.y - 32.0F || y > bounds.y + bounds.h + 32.0F)
                 continue;
-            const Volume &volume = *found;
+            if (row_index == view.focused_row)
+            {
+                stats_.focused_control_key = row.key;
+                stats_.focused_control_bottom = y + (row.action == "cancel" ? 66.0F : 156.0F);
+            }
+            if (row.action == "cancel")
+            {
+                painter.row({bounds.x, y, bounds.w, 66.0F}, overlay_label(row), "", 0.0F,
+                            {row_index == view.focused_row ? 1.0F : 0.0F, 0.0F, false});
+                continue;
+            }
+            const Volume *volume_row = find_volume_row(row);
+            if (volume_row == nullptr)
+                continue;
+            const Volume &volume = *volume_row;
             const std::uint64_t unused = volume.capacity_bytes - std::min(volume.used_bytes, volume.capacity_bytes);
             const std::uint64_t free = unused - std::min(volume.reserved_bytes, unused);
-            const int row_index = static_cast<int>(&row - view.rows.data());
             const gfx::Rect card{bounds.x, y, bounds.w, 156.0F};
             const float amount = control_focus("volume-" + row.key, row_index == view.focused_row);
             // The import wizard dims a drive that can't take the game, as its other rows dim.
@@ -5267,7 +5333,6 @@ class Render::Impl
                          card.x + 22.0F, card.y + 128.0F, 17.0F, kMuted);
                 if (dimmed)
                     overlay_.pop_opacity();
-                y += 174.0F;
                 continue;
             }
             const float fraction = volume.capacity_bytes == 0 ? 0.0F :
@@ -5290,17 +5355,8 @@ class Render::Impl
                      gfx::Align::right);
             if (dimmed)
                 overlay_.pop_opacity();
-            y += 174.0F;
         }
-        const auto cancel = std::find_if(view.rows.begin(), view.rows.end(), [](const ViewRow &row) {
-            return row.action == "cancel";
-        });
-        if (cancel != view.rows.end() && y + 70.0F < bounds.y + bounds.h)
-        {
-            const int index = static_cast<int>(std::distance(view.rows.begin(), cancel));
-            painter.row({bounds.x, y, bounds.w, 66.0F}, overlay_label(*cancel), "", 0.0F,
-                        {index == view.focused_row ? 1.0F : 0.0F, 0.0F, false});
-        }
+        overlay_.pop_clip();
     }
 
     void draw_log_overlay(const ViewData &view, const gfx::Rect &bounds)
@@ -5590,33 +5646,13 @@ class Render::Impl
             tops.push_back(total);
             total += pitch(row);
         }
-        const std::string scroll_key = view.surface + "\n" + view.title;
-        if (scrolls && scroll_key != sheet_scroll_key_)
-        {
-            sheet_scroll_key_ = scroll_key;
-            sheet_scroll_ = sheet_scroll_target_ = 0.0F;
-        }
-        const float limit = std::max(0.0F, total - 12.0F - bounds.h);
-        if (scrolls && view.focused_row >= 0 && static_cast<std::size_t>(view.focused_row) < view.rows.size())
+        std::optional<std::pair<float, float>> focused_span;
+        if (view.focused_row >= 0 && static_cast<std::size_t>(view.focused_row) < view.rows.size())
         {
             const auto focused = static_cast<std::size_t>(view.focused_row);
-            const float context = 48.0F;  // part of the next row stays visible
-            const float top = tops[focused] - context;
-            const float bottom = tops[focused] + pitch(view.rows[focused]) - 12.0F + context;
-            if (top < sheet_scroll_target_)
-                sheet_scroll_target_ = top;
-            else if (bottom > sheet_scroll_target_ + bounds.h)
-                sheet_scroll_target_ = bottom - bounds.h;
+            focused_span = std::pair{tops[focused], tops[focused] + pitch(view.rows[focused]) - 12.0F};
         }
-        if (scrolls)
-        {
-            sheet_scroll_target_ = std::clamp(sheet_scroll_target_, 0.0F, limit);
-            sheet_scroll_ = current_state_ && current_state_->reduced_motion ? sheet_scroll_target_
-                : sheet_scroll_ + (sheet_scroll_target_ - sheet_scroll_) * std::min(1.0F, frame_dt_ * 14.0F);
-            if (std::fabs(sheet_scroll_target_ - sheet_scroll_) < 0.5F)
-                sheet_scroll_ = sheet_scroll_target_;
-        }
-        const float scroll = scrolls ? sheet_scroll_ : 0.0F;
+        const float scroll = scrolls ? ease_sheet_scroll(view, total - 12.0F, focused_span, bounds.h) : 0.0F;
         // The clip reaches the panel's edges (the rows sit 40 px in) so a focused row's glow and
         // zoom are never cut; above and below it leaves room for the glow too.
         overlay_.push_clip({bounds.x - 40.0F, bounds.y - 32.0F, bounds.w + 80.0F, bounds.h + 64.0F});

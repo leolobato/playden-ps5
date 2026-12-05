@@ -20,6 +20,7 @@ struct RenderStats
 {
     std::uint32_t grid_focused_game_id = 0;
     std::string focused_control_key;
+    float focused_control_bottom = 0.0F;  // a storage sheet card's or row's bottom edge, when it has the focus
     std::size_t grid_drawn_cell_count = 0;
     std::size_t artwork_texture_count = 0;
     std::size_t live_artwork_texture_count = 0;
