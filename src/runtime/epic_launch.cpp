@@ -102,6 +102,14 @@ bool WriteAllFd(int fd, const char* data, std::size_t size) {
 
 }  // namespace
 
+bool EpicSignInGiven(std::string_view sign_in, bool player_program, bool game_instead, bool can_run_offline,
+                     bool ownership_token, const std::function<bool()>& uses_epic_services) {
+  if (sign_in == "on") return true;
+  if (sign_in == "off" || player_program) return false;
+  if (!game_instead || !can_run_offline || ownership_token) return true;
+  return !uses_epic_services || uses_epic_services();
+}
+
 const char* EpicLocaleForSteamLanguage(std::string_view steam_language) {
   if (steam_language == "arabic") return "ar";
   if (steam_language == "german") return "de";

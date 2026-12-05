@@ -124,6 +124,25 @@ std::vector<SettingDefinition> BuildCatalogue() {
                           "Invites are ignored: no notification, and the game is not told. Friends can still join a "
                           "lobby you open."}},
                         "ask", 1, ApplyMode::kGameClosed));
+  // An Epic game's program starts through epic-launch.exe (runtime/epic_launch.h), which adds Epic's sign-in arguments
+  // (-AUTH_LOGIN, -AUTH_PASSWORD, -epicapp, -EpicPortal), or on its own without them (EpicSignInGiven). Automatic gives
+  // them to Epic's own program, and to the game program Playden starts in place of a launcher (launch entry "game",
+  // #1442) only when it may sign in to Epic: Fallout Tactics' BOS.exe stops at its own error with them (#1451). Shown only
+  // for an Epic game (Simulation::game_settings_row_shown).
+  {
+    auto epic = Choice("epic_sign_in", "Epic sign-in", "Whether the game starts with the sign-in Epic's launcher gives it.",
+                       "-AUTH_PASSWORD · -epicapp", G::kStore,
+                       {{"auto", "Automatic",
+                         "Epic's own program gets it. A game program Playden starts instead of a launcher gets it only "
+                         "if it uses Epic's online services."},
+                        {"on", "Given", "Starts with your Epic sign-in, as Epic's launcher would."},
+                        {"off", "Not given",
+                         "Starts the program on its own. For a game that stops at its start with Epic's arguments. Epic's "
+                         "online features don't work."}},
+                       "auto");
+    epic.since = "0.13.0";
+    list.push_back(std::move(epic));
+  }
   // Display.
   list.push_back(Choice("resolution", "Resolution", "Size of the game's screen. Higher is sharper and slower.",
                         "", G::kDisplay,
@@ -3789,7 +3808,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
                : publisher ? std::string(kPublisherEntryId)
                       : out.launch_entries.empty() &&
                               (index >= fallback_from || (!game_program.empty() && launch.executable == game_program))
-                      ? std::string("game")
+                      ? std::string(kGameEntryId)
                       : "launch-" + std::to_string(++steam_entries);
     const auto slash = on_disk->rfind('/');
     entry.label = !launch.label.empty() ? launch.label
@@ -3829,7 +3848,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
 
 std::optional<std::string> ProgramInsteadOfSteamDefault(const GameRecipe& recipe, const LaunchEntry* current) {
   if (!current) current = recipe.launch_entries.empty() ? nullptr : &recipe.launch_entries.front();
-  if (!IsGeneratedRecipeId(recipe.id) || !current || current->id != "game") return std::nullopt;
+  if (!IsGeneratedRecipeId(recipe.id) || !current || current->id != kGameEntryId) return std::nullopt;
   return current->executable;
 }
 
@@ -5760,6 +5779,7 @@ CommunityRecipe BuildCommunityRecipe(const GameRecipe& recipe, const EffectiveSe
   auto& shared = out.recipe;
   out.game = game;
   out.game_name = std::move(game_name);
+  const bool epic_copy = (made_on.empty() ? game.store : made_on) == kRecipeStoreEpic;
   if (made_on != game.store) out.made_on = std::move(made_on);
   // The author picks the slug (and the title): the export leaves both empty.
   shared.id = CommunityRecipeIdFor(game, {});
@@ -5788,8 +5808,9 @@ CommunityRecipe BuildCommunityRecipe(const GameRecipe& recipe, const EffectiveSe
     const auto& row = settings.values.at(definition.id);
     // Steam library folder's own default differs by install (a new install starts on Steam's folder), so a chosen
     // Playden's folder is carried like any other choice.
+    // Epic sign-in only means something for the Epic copy: one a preset brought to another store's game stays out.
     if (fields.count(definition.id) || IsPersonalSettingRow(definition.id) || !row.available ||
-        row.source == ValueSource::kPlayden ||
+        row.source == ValueSource::kPlayden || (definition.id == "epic_sign_in" && !epic_copy) ||
         (row.value == definition.playden_default && definition.id != "steam_library_path"))
       continue;
     shared.defaults[definition.id] = row.value;
@@ -5822,6 +5843,7 @@ CommunityRecipe BuildSettingsOnlyRecipe(const CommunityRecipe& base, const Effec
   out.format_version = kCommunitySettingsOnlyFormat;
   out.game = game;
   out.game_name = std::move(game_name);
+  const bool epic_copy = (made_on.empty() ? game.store : made_on) == kRecipeStoreEpic;
   if (made_on != game.store) out.made_on = std::move(made_on);
   auto& shared = out.recipe;
   shared.id = CommunityRecipeIdFor(game, {});
@@ -5841,6 +5863,7 @@ CommunityRecipe BuildSettingsOnlyRecipe(const CommunityRecipe& base, const Effec
   // own rows are not shared. Steam features = Online is: some games only work with it.
   for (const auto& definition : SettingsCatalogue()) {
     if (IsProgramRow(definition.id) || definition.id == "graphics" || IsPersonalSettingRow(definition.id)) continue;
+    if (definition.id == "epic_sign_in" && !epic_copy) continue;
     const auto found_after = after.values.find(definition.id);
     const auto found_before = before.values.find(definition.id);
     if (found_after == after.values.end() || !found_after->second.available) continue;

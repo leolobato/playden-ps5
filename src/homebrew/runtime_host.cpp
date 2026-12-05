@@ -1184,6 +1184,8 @@ struct RuntimeHost::GameFiles {
   std::vector<std::string> programs;
   // Start through a launcher: the program that starts may start another of the folder (SteamStubStep).
   bool launcher_may_start = false;
+  // An Epic game's program starts through epic-launch.exe with Epic's sign-in (RuntimeHost::EpicSignIn).
+  bool epic_sign_in = false;
   // The INI values to apply: the recipe's, or for a game still on the recipe Playden generated, those of the recipe
   // Playden now ships for it (they touch only the game's own files, which the generated recipe doesn't name).
   const std::vector<rt::IniValue>* ini = nullptr;
@@ -2368,10 +2370,92 @@ void RuntimeHost::EpicRedistStep(const GameFiles& files, const std::string& inst
                                /*burn_bundles=*/true, progress));
 }
 
-void RuntimeHost::EpicLauncherTarget(const rt::RuntimeInstall& record, const std::string& setup_program,
-                                     rt::ProfileTarget* target) const {
+bool RuntimeHost::EpicSignIn(Composition& c, const rt::RuntimeInstall& record, const std::string& setup_program,
+                             const rt::EffectiveSettings* settings) {
+  if (GameOf(record).store != Store::kEpic || !setup_program.empty()) return false;
+  // One publication's profile and its config follow one answer, whenever the settings are read in between.
+  if (epic_sign_in_pin_ && epic_sign_in_pin_->active) {
+    const auto pinned = epic_sign_in_pin_->decided.find(record.runtime_number);
+    if (pinned != epic_sign_in_pin_->decided.end()) return pinned->second;
+  }
+  rt::EffectiveSettings read;
+  if (!settings) {
+    // Settings that can't be read leave the row at Automatic: publication reports them.
+    if (const auto* recipe = RecipeOf(c, record)) {
+      auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
+      const auto resolved = saved ? RecordPreset(c, &*saved) : std::nullopt;
+      static const std::map<std::string, std::string> none;
+      rt::SettingsError error;
+      if (rt::BuildEffectiveSettings(*recipe, resolved ? &*resolved : nullptr, saved ? saved->overrides : none,
+                                     TitleKit(c, record), &read, &error))
+        settings = &read;
+    }
+  }
+  std::string sign_in = "auto";
+  if (settings)
+    if (const auto row = settings->values.find("epic_sign_in"); row != settings->values.end() && row->second.available)
+      sign_in = row->second.value;
+  const auto root = HostPath(record.install_path);
+  const auto installed = installs::ReadInstallRecord((root / installs::kInstallRecordName).string());
+  // Without the install record, Epic's launcher is named: EpicLaunchStep says what is wrong.
+  const bool offline = installed && installed->epic && installed->epic->can_run_offline;
+  const bool token = !installed || !installed->epic || installed->epic->ownership_token;
+  auto program = record.launch_path;
+  std::replace(program.begin(), program.end(), '\\', '/');
+  // A recipe's entry may be called "game" too: a program Epic lists is Epic's own, whatever its entry.
+  bool listed = false;
+  if (installed)
+    for (auto launch : installed->launches) {
+      std::replace(launch.executable.begin(), launch.executable.end(), '\\', '/');
+      listed = listed || std::equal(launch.executable.begin(), launch.executable.end(), program.begin(), program.end(),
+                                    [](unsigned char a, unsigned char b) { return std::tolower(a) == std::tolower(b); });
+    }
+  // The answer holds while the program and the build stay the same: an update (a new manifest) reads it again.
+  const std::string manifest = installed && installed->epic ? installed->epic->manifest_sha1 : std::string();
+  const auto uses_epic_services = [&] {
+    const auto path = (root / program).string();
+    struct stat info {};
+    if (::stat(path.c_str(), &info) != 0) return true;
+    const auto seen = epic_services_seen_.find(path);
+    if (seen != epic_services_seen_.end() && seen->second.size == static_cast<std::uintmax_t>(info.st_size) &&
+        seen->second.changed == static_cast<std::int64_t>(info.st_mtime) && seen->second.manifest == manifest)
+      return seen->second.uses;
+    const bool uses = rt::UsesEpicServices(root.string(), program);
+    epic_services_seen_[path] = {static_cast<std::uintmax_t>(info.st_size), static_cast<std::int64_t>(info.st_mtime),
+                                 manifest, uses};
+    Log("epic launch app=" + std::to_string(record.runtime_number) + " program=" + program +
+        " epic_services=" + (uses ? "1" : "0"));
+    return uses;
+  };
+  const bool given = rt::EpicSignInGiven(sign_in, record.launch_entry_id == rt::kProgramEntryId,
+                                         record.launch_entry_id == rt::kGameEntryId && !listed, offline, token,
+                                         uses_epic_services);
+  if (epic_sign_in_pin_ && epic_sign_in_pin_->active) epic_sign_in_pin_->decided[record.runtime_number] = given;
+  return given;
+}
+
+// While a publication runs, EpicSignIn answers each game once (RuntimeHost::epic_sign_in_pin_).
+struct RuntimeHost::EpicSignInPinScope {
+  RuntimeHost& host;
+  bool outer;
+  explicit EpicSignInPinScope(RuntimeHost& owner) : host(owner) {
+    if (!host.epic_sign_in_pin_) host.epic_sign_in_pin_.emplace();
+    outer = !host.epic_sign_in_pin_->active;
+    host.epic_sign_in_pin_->active = true;
+  }
+  ~EpicSignInPinScope() {
+    if (!outer) return;
+    host.epic_sign_in_pin_->active = false;
+    host.epic_sign_in_pin_->decided.clear();
+  }
+  EpicSignInPinScope(const EpicSignInPinScope&) = delete;
+  EpicSignInPinScope& operator=(const EpicSignInPinScope&) = delete;
+};
+
+void RuntimeHost::EpicLauncherTarget(Composition& c, const rt::RuntimeInstall& record, const std::string& setup_program,
+                                     rt::ProfileTarget* target) {
   if (!target) return;
-  if (GameOf(record).store != Store::kEpic || !setup_program.empty() || record.launch_entry_id == rt::kProgramEntryId) {
+  if (!EpicSignIn(c, record, setup_program)) {
     target->epic_launcher_executable.clear();
     return;
   }
@@ -2382,10 +2466,13 @@ std::string RuntimeHost::EpicLaunchStep(const GameFiles& files, const rt::KitCap
                                         const std::string& setup_program) {
   const auto& record = files.record;
   if (GameOf(record).store != Store::kEpic) return {};
-  // A launcher, setup or alternate program starts without Epic's launcher, so it never gets Epic's arguments. The
-  // game's own launch config stays: the title keeps starting epic-launch.exe from Home until another publication
-  // commits, which may never happen if this one is refused.
-  if (!setup_program.empty() || record.launch_entry_id == rt::kProgramEntryId) {
+  // A launcher, setup or alternate program, and one set to start without Epic's sign-in (EpicSignIn), starts without
+  // Epic's launcher, so it never gets Epic's arguments. The game's own launch config stays: the title keeps starting
+  // epic-launch.exe from Home until another publication commits, which may never happen if this one is refused.
+  if (!files.epic_sign_in) {
+    if (setup_program.empty())
+      Log("epic launch app=" + std::to_string(record.runtime_number) + " entry=" + record.launch_entry_id +
+          " sign_in=0");
     (void)rt::RemoveEpicOwnershipToken(files.prefix);
     return {};
   }
@@ -3166,8 +3253,8 @@ bool RuntimeHost::FillGameFiles(Composition& c, GameFiles& files, bool run_throu
   // A launcher starts another program of the folder through the exec chain, past these steps: with Start through a
   // launcher (or a program run once in launcher mode) the SteamStub step also looks at the folder's other programs.
   const auto& through_launcher = files.settings.values.at("start_through_launcher");
-  const bool epic_primary_chain = GameOf(record).store == Store::kEpic && setup_program.empty() &&
-                                  record.launch_entry_id != rt::kProgramEntryId;
+  files.epic_sign_in = EpicSignIn(c, record, setup_program, &files.settings);
+  const bool epic_primary_chain = files.epic_sign_in;
   files.launcher_may_start = run_through_launcher || epic_primary_chain ||
                              (kit.launcher_mode && !record.setup_program.empty()) ||
                              (through_launcher.available && through_launcher.value == "on");
@@ -3725,6 +3812,7 @@ std::string RuntimeHost::FollowChosenLaunch(const rt::GameRecipe& recipe, const 
 // Recovery journals resume their saved request or frozen operation; nothing is
 // regenerated from newer settings.
 rt::PackageActionResult RuntimeHost::DrivePublication(Composition& c, const rt::RuntimeInstall& record) {
+  const EpicSignInPinScope epic_sign_in_pin(*this);
   auto failed = [](std::string code, std::string message) {
     return rt::PackageActionResult{rt::PackageActionState::kFailed, std::move(code), std::move(message)};
   };
@@ -3781,7 +3869,7 @@ rt::PackageActionResult RuntimeHost::DrivePublication(Composition& c, const rt::
   }
   // The program settled above decides this: a copy of another program on another drive doesn't count.
   input.target.published_root = UsbSearchRoot(c, current);
-  EpicLauncherTarget(current, {}, &input.target);
+  EpicLauncherTarget(c, current, {}, &input.target);
   // The first start may come from the PS5 Home screen, so the game's Steam files are set up now.
   if (const auto steamworks = ApplyPreparationSteps(c, current); !steamworks.empty()) return failed("steamworks", steamworks);
   if (!rt::BuildSettingsLaunchPlan(input, &plan, &reason)) {
@@ -3911,23 +3999,25 @@ std::string RuntimeHost::UsbSearchRoot(const Composition& c, const rt::RuntimeIn
   if (!platform::IsUsbSearchPath(root)) return {};
   // A title older than the kit reads this form if it is already published in it: a kit change doesn't pin it to a mount.
   if (!TitleKit(c, record).game_root_usb_search && rt::PublishedGameRoot(record, config_.host_namespace_prefix) != root) return {};
-  auto program = record.launch_path;
-  if (GameOf(record).store == Store::kEpic && record.setup_program.empty() &&
-      record.launch_entry_id != rt::kProgramEntryId) {
-    program = rt::kEpicLauncherRelativePath;
-  }
-  std::replace(program.begin(), program.end(), '\\', '/');
+  // An Epic game's profile names epic-launch.exe or the game's program (EpicSignIn, which this const check can't ask):
+  // both have to fit, and a copy of either on another drive counts.
+  std::vector<std::string> programs = {record.launch_path};
+  if (GameOf(record).store == Store::kEpic && record.setup_program.empty())
+    programs.push_back(rt::kEpicLauncherRelativePath);
+  for (auto& program : programs) std::replace(program.begin(), program.end(), '\\', '/');
   // The title puts the mount's number in, and the profile's limit is on the real paths too.
   const auto working = WorkingFolder(record.launch_working_directory, record.launch_path, record.launch_in_install_root);
-  if (("Z:" + record.install_path + "/" + program).size() >= PW_APP_PATH_CAPACITY ||
-      ("Z:" + record.install_path + "/" + working).size() >= PW_APP_PATH_CAPACITY)
-    return {};
+  for (const auto& program : programs)
+    if (("Z:" + record.install_path + "/" + program).size() >= PW_APP_PATH_CAPACITY) return {};
+  if (("Z:" + record.install_path + "/" + working).size() >= PW_APP_PATH_CAPACITY) return {};
   // A copy on another drive makes the title refuse the search: this drive's copy is named outright.
   for (int number = 0; number < platform::kUsbMounts; ++number) {
     const auto other = platform::OnUsbMount(record.install_path, number);
     if (other == record.install_path) continue;
-    struct stat info{};
-    if (lstat((HostPath(other) / program).c_str(), &info) == 0 && S_ISREG(info.st_mode)) return {};
+    for (const auto& program : programs) {
+      struct stat info{};
+      if (lstat((HostPath(other) / program).c_str(), &info) == 0 && S_ISREG(info.st_mode)) return {};
+    }
   }
   return root;
 }
@@ -4139,6 +4229,7 @@ std::string RuntimeHost::RepublishSettings(Composition& c, const rt::RuntimeInst
 std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeInstall& record, bool* published,
                                               bool steam_account_known, bool* prepare_again, std::string* code,
                                               bool force, bool defaults_published, const std::string& setup_program) {
+  const EpicSignInPinScope epic_sign_in_pin(*this);
   if (code) code->clear();
   // Refusals only a new preparation gets past (the title's recipe or settings can't be published again).
   const auto again = [prepare_again](std::string message) {
@@ -4268,9 +4359,27 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     const bool dispatching = published.find("env = PW_SYSCALL_DISPATCH=1\n") != std::string::npos;
     return dispatching != (record.store_drm == "denuvo");
   }();
+  // An Epic game whose published profile names epic-launch.exe when its program now starts on its own, or the other way
+  // round (Epic sign-in, EpicSignIn): a title published before Playden told the game program from Epic's (#1451).
+  const bool epic_candidate = [&] {
+    if (!usual || refresh_player_preset || GameOf(record).store != Store::kEpic || !c.kit) return false;
+    std::string published;
+    const auto path = HostPath(record.data_root) / "library/profiles" / (record.default_profile_id + ".profile");
+    if (const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC); fd >= 0) {
+      char chunk[4096];
+      for (ssize_t count; (count = ::read(fd, chunk, sizeof(chunk))) > 0;)
+        published.append(chunk, static_cast<std::size_t>(count));
+      close(fd);
+    }
+    if (published.empty()) return false;
+    std::string launcher = rt::kEpicLauncherRelativePath;
+    std::replace(launcher.begin(), launcher.end(), '/', '\\');
+    const bool names_launcher = published.find("\\" + launcher + "\n") != std::string::npos;
+    return names_launcher != EpicSignIn(c, record, {});
+  }();
   const bool refresh_recipe = usual && !refresh_player_preset && c.kit && applied && saved.revision == record.settings_revision &&
                               ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate)) ||
-                               drm_candidate);
+                               drm_candidate || epic_candidate);
   bool refresh_armed = false;
   bool refresh_steps_ran = false;
   // A refusal while switching is the switch not finishing: the game plays on with its applied recipe.
@@ -4378,7 +4487,7 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
   input.kit = kit;
   input.target = {next.default_profile_id, next.install_path, UsbSearchRoot(c, next), SteamLibraryFolder(input.kit, next)};
   PublisherHelperTarget(c, next, &input.target);
-  EpicLauncherTarget(next, setup_program, &input.target);
+  EpicLauncherTarget(c, next, setup_program, &input.target);
   input.runtime_dir = config_.runtime_dir;
   rt::SettingsLaunchPlan plan;
   std::string reason;
@@ -4418,7 +4527,8 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     if (refresh_recipe)
       Log("settings refresh app=" + std::to_string(record.runtime_number) + " publishes again: the profile from recipe " +
           record.recipe_id + " differs from the published one" + (publisher_candidate ? " (Ubisoft Connect)" : "") +
-          (drm_candidate ? " store_drm=" + record.store_drm : std::string()));
+          (drm_candidate ? " store_drm=" + record.store_drm : std::string()) +
+          (epic_candidate ? " (Epic sign-in)" : ""));
   }
   // Recorded before the program's profile is published, so a publication cut off part way still gets the saved
   // settings back.

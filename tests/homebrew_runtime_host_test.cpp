@@ -11612,6 +11612,139 @@ void EpicLaunchConfigFollowsThePublication() {
   host.Shutdown();
 }
 
+// The game program Playden starts in place of the program Epic lists (launch entry "game": here the one Epic's batch file
+// starts, #1442) was never meant to get Epic's sign-in: it starts on its own when the game runs offline, needs no
+// ownership token and shows no sign of Epic's online services (Fallout Tactics' BOS.exe stops at "Command Line Options"
+// with them, #1451). Epic's own program keeps them, and the Epic sign-in row decides either way.
+void EpicGameProgramStartsWithoutSignIn() {
+  using playden::GameId;
+  struct Case {
+    const char* name;
+    const char* listed;      // the program Epic lists
+    std::string game_extra;  // appended to Game.exe
+    bool eos_library;        // the SDK's library in the game folder
+    bool ownership_token;
+    const char* sign_in;  // the Epic sign-in row, or null for Automatic
+    bool given;
+    const char* entry;
+    bool picked = false;  // the player picked Game.exe in the Program row
+  };
+  const std::string wide_password = std::string("A\0U\0T\0H\0_\0P\0A\0S\0S\0W\0O\0R\0D\0", 26);
+  const std::vector<Case> cases = {
+      {"game program, nothing of Epic", "start.cmd", "", false, false, nullptr, false, "game"},
+      {"game program naming -epicapp", "start.cmd", "-epicapp=", false, false, nullptr, true, "game"},
+      {"game program naming AUTH_PASSWORD as UTF-16", "start.cmd", wide_password, false, false, nullptr, true, "game"},
+      {"EOS SDK in the game folder", "start.cmd", "", true, false, nullptr, true, "game"},
+      {"ownership token needed", "start.cmd", "", false, true, nullptr, true, "game"},
+      {"game program set to Given", "start.cmd", "", false, false, "on", true, "game"},
+      {"Epic's own program", "Game.exe", "", false, false, nullptr, true, "launch-1"},
+      {"Epic's own program set to Not given", "Game.exe", "", false, false, "off", false, "launch-1"},
+      {"a picked program", "start.cmd", "", false, false, nullptr, false, "program", true},
+      {"a picked program set to Given", "start.cmd", "", false, false, "on", true, "program", true},
+      // A recipe may call an entry "game": the program Epic lists is still Epic's own.
+      {"Epic's own program, the only one", "Game.exe", "", false, false, nullptr, true, "launch-1"},
+  };
+  for (const auto& test : cases) {
+    const auto epic = GameId::Epic("025bf6c6f8f54e9ba1853e2a81dfd896");
+    Fixture fixture;
+    GamesMove move;
+    auto kit = SyntheticKit(fixture.root / "kit");
+    kit.capabilities.push_back(playden::runtime::kKitLauncherMode);
+    unsigned uuids = 0;
+    auto config = MoveConfig(fixture, kit, &uuids, move);
+    auto saved = std::make_shared<GameSettingsRecord>();
+    auto saved_mutex = std::make_shared<std::mutex>();
+    saved->revision = 1;
+    if (test.sign_in) saved->overrides["epic_sign_in"] = test.sign_in;
+    if (test.picked) saved->overrides["launch_option"] = "program", saved->overrides["program"] = "Game.exe";
+    config.settings_record = [saved, saved_mutex](const GameId&) -> std::optional<GameSettingsRecord> {
+      std::lock_guard<std::mutex> lock(*saved_mutex);
+      return *saved;
+    };
+    const std::string console_root = "/data/playden-games/epic-025bf6c6f8f54e9ba1853e2a81dfd896";
+    const auto root = fixture.root / fs::path(console_root).relative_path();
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    Write(root / "Game.exe", pe + test.game_extra, 0644);
+    Write(root / "start.cmd", "@echo off\r\nstart \"\" Game.exe\r\n", 0644);
+    if (test.eos_library) Write(root / "Engine/Binaries/ThirdParty/EOSSDK/Win32/EOSSDK-Win32-Shipping.dll", "MZ", 0644);
+    playden::installs::EpicRecord record;
+    record.build_version = "1.0";
+    record.manifest_sha1 = std::string(40, 'a');
+    record.namespace_id = "tulip";
+    record.catalog_item_id = "025bf6c6f8f54e9ba1853e2a81dfd896";
+    record.app_name = "Tactics";
+    record.can_run_offline = true;
+    record.ownership_token = test.ownership_token;
+    Write(root / playden::installs::kInstallRecordName,
+          playden::installs::FormatEpicInstallRecord(epic, 4096, 2, "english", record, {{test.listed, "", "", "Tactics"}}),
+          0644);
+    CHECK(chmod(root.c_str(), 0777) == 0);
+
+    RuntimeHost host(config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    const auto number = *host.RuntimeNumberFor(epic);
+    RuntimePrepareRequest request{number, console_root, "internal", "Tactics (Epic)"};
+    request.game = epic;
+    request.launches = {{"", "Tactics", test.listed, "", ""}};
+    host.Prepare(request);
+    const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+      return !s.preparing_app && (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    if (ready.refusals.count(number)) std::fprintf(stderr, "%s: Prepare refused: %s\n", test.name, ready.refusals.at(number).c_str());
+    CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+    if (ready.installs.empty()) continue;
+    const auto data = fixture.root / "data/playden/games" / ready.installs[0].install_id;
+    std::string profile;
+    for (const auto& entry : fs::directory_iterator(data / "library/profiles"))
+      if (entry.path().extension() == ".profile") profile = Read(entry.path());
+    const bool names_launcher = profile.find("\\.playden-epic\\epic-launch.exe\n") != std::string::npos;
+    const bool names_game = profile.find("\\Game.exe\n") != std::string::npos;
+    const bool config_written = fs::exists(data / "library/prefixes/game/drive_c/playden/epic-launch.txt");
+    if (ready.installs[0].launch_entry_id != test.entry || names_launcher != test.given || names_game == test.given ||
+        config_written != test.given)
+      std::fprintf(stderr, "%s: entry=%s launcher=%d game=%d config=%d\n", test.name,
+                   ready.installs[0].launch_entry_id.c_str(), names_launcher, names_game, config_written);
+    CHECK(ready.installs[0].launch_entry_id == test.entry);
+    CHECK(names_launcher == test.given && names_game != test.given);
+    CHECK(config_written == test.given);
+    if (!test.given) CHECK(move.Logged("epic launch app=" + std::to_string(number) + " entry=" + test.entry + " sign_in=0"));
+    const auto prefix = data / "library/prefixes/game";
+    if (test.given) {
+      // epic-launch.exe starts the program the player or Playden chose.
+      const auto text = Read(prefix / "drive_c/playden/epic-launch.txt");
+      CHECK(text.find("\nexecutable_rel=Game.exe\n") != std::string::npos);
+    }
+    if (std::string(test.name) == "game program set to Given") {
+      // A title published before Playden told the game program from Epic's: the same settings revision, its profile
+      // naming epic-launch.exe. Apply settings publishes it again on its own, and the ownership token left from a run
+      // goes.
+      {
+        std::lock_guard<std::mutex> lock(*saved_mutex);
+        saved->overrides.erase("epic_sign_in");
+      }
+      Write(prefix / "drive_c/playden/epic.ovt", "token", 0600);
+      const auto before = host.Snapshot().maintenance_handled;
+      host.Maintain(number, RuntimeMaintenance::kApplySettings);
+      const auto applied = WaitFor(host, [before](const RuntimeSnapshot& s) { return s.maintenance_handled > before; }, 60);
+      if (!applied.maintenance.at(number).ok)
+        std::fprintf(stderr, "Apply: %s\n", applied.maintenance.at(number).message.c_str());
+      CHECK(applied.maintenance.at(number).ok);
+      std::string republished;
+      for (const auto& entry : fs::directory_iterator(data / "library/profiles"))
+        if (entry.path().extension() == ".profile") republished = Read(entry.path());
+      CHECK(republished.find("\\.playden-epic\\epic-launch.exe\n") == std::string::npos &&
+            republished.find("\\Game.exe\n") != std::string::npos);
+      CHECK(move.Logged("settings refresh app=" + std::to_string(number) + " publishes again: the profile from recipe " +
+                        ready.installs[0].recipe_id + " differs from the published one (Epic sign-in)"));
+      CHECK(!fs::exists(prefix / "drive_c/playden/epic.ovt"));
+    }
+    host.Shutdown();
+  }
+}
+
 // An Epic game updated while Ready (its install record names a new build, and the update left its files-changed
 // marker) is set up again before it next starts: the next preparation rewrites C:\playden\epic-launch.txt from the
 // new record (its deployment ID, and the program a new build names), and the marker goes.
@@ -14204,6 +14337,7 @@ int main(int argc, char** argv) {
   ImportedGameGetsFolderArt();
   GogScriptSetsIniAtEachStart();
   EpicLaunchConfigFollowsThePublication();
+  EpicGameProgramStartsWithoutSignIn();
   EpicUpdateRewritesLaunchConfig();
   PausedQueueHoldsGogPreparation();
   GogScriptSetsRegistryAtEachStart();

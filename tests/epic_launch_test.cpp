@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <string>
 
 using namespace playden;
@@ -441,6 +442,32 @@ void TestRenderProsperoProfileForEpic() {
   CHECK(launch_plan.registry[0].data.empty());
 }
 
+// Which programs get Epic's sign-in arguments (#1451): the game program started in place of Epic's (launch entry
+// "game") only when the game needs Epic online or the program may sign in; the Epic sign-in row decides either way.
+void TestEpicSignInGiven() {
+  int asked = 0;
+  const auto uses = [&](bool answer) {
+    return std::function<bool()>([&asked, answer] { ++asked; return answer; });
+  };
+  // Automatic: Epic's own program gets them, a program the player picked doesn't, neither reads the game's files.
+  CHECK(EpicSignInGiven("auto", false, false, true, false, uses(false)));
+  CHECK(!EpicSignInGiven("auto", true, false, true, false, uses(true)));
+  CHECK(asked == 0);
+  // The game program: only a game that runs offline without an ownership token can do without them.
+  CHECK(EpicSignInGiven("auto", false, true, false, false, uses(false)));
+  CHECK(EpicSignInGiven("auto", false, true, true, true, uses(false)));
+  CHECK(asked == 0);
+  CHECK(!EpicSignInGiven("auto", false, true, true, false, uses(false)) && asked == 1);
+  CHECK(EpicSignInGiven("auto", false, true, true, false, uses(true)) && asked == 2);
+  CHECK(EpicSignInGiven("auto", false, true, true, false, nullptr));
+  // The row: Given and Not given hold for every program.
+  CHECK(EpicSignInGiven("on", true, false, true, false, uses(false)));
+  CHECK(EpicSignInGiven("on", false, true, true, false, uses(false)));
+  CHECK(!EpicSignInGiven("off", false, false, false, true, uses(true)));
+  CHECK(!EpicSignInGiven("off", false, true, true, false, uses(true)));
+  CHECK(asked == 2);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -453,6 +480,7 @@ int main(int argc, char** argv) {
   TestElcSessionAndLargeJwtParity(scratch);
   TestStageAndBottleConfig(bundled_exe, scratch);
   TestRenderProsperoProfileForEpic();
+  TestEpicSignInGiven();
 
   std::puts("epic_launch: ok");
   return 0;

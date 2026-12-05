@@ -176,7 +176,7 @@ int main(int argc, char** argv) {
       if (definition.group != SettingGroup::kButtonMapping) ids.push_back(definition.id);
     const std::vector<std::string> expected = {
         "launch_option", "program", "start_through_launcher", "launcher_controller_preset", "extra_arguments",
-        "steam_features", "steam_sign_in", "game_invites",
+        "steam_features", "steam_sign_in", "game_invites", "epic_sign_in",
         "resolution", "refresh", "frame_limit", "framegen", "vsync", "performance_overlay", "overlay_detail", "scaling",
         "window_view",
         "controller", "controller_layout", "controller_preset", "touchpad_hold", "touchpad_hold_layout",
@@ -840,6 +840,16 @@ int main(int argc, char** argv) {
     CHECK(BuildCommunityRecipe(hl2, values, ref, "Half-Life 2").recipe.defaults.at("steam_library_path") == "playden");
     CHECK(BuildEffectiveSettings(talos, nullptr, {}, steam_kit, &values, &error));
     CHECK(BuildCommunityRecipe(talos, values, ref, "Half-Life 2").recipe.defaults.at("steam_library_path") == "steam");
+    // Epic sign-in only goes with a copy from Epic: a preset can bring it to another store's game, where it does
+    // nothing, and it would make the recipe need a newer Playden for no reason (#1451).
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {{"epic_sign_in", "off"}}, steam_kit, &values, &error));
+    CHECK(!BuildCommunityRecipe(hl2, values, ref, "Half-Life 2").recipe.defaults.count("epic_sign_in"));
+    CHECK(!BuildCommunityRecipe(hl2, values, ref, "Half-Life 2", "gog").recipe.defaults.count("epic_sign_in"));
+    CHECK(BuildCommunityRecipe(hl2, values, ref, "Half-Life 2", "epic").recipe.defaults.at("epic_sign_in") == "off");
+    CHECK(BuildCommunityRecipe(hl2, values, playden::GameRef{"epic", "025bf6c6f8f54e9ba1853e2a81dfd896"}, "Fallout Tactics")
+              .recipe.defaults.at("epic_sign_in") == "off");
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {}, steam_kit, &values, &error));
+    CHECK(!BuildCommunityRecipe(hl2, values, ref, "Half-Life 2", "epic").recipe.defaults.count("epic_sign_in"));
   }
   // Playden's tables of preset rows and buttons match the shipped input files.
   for (const auto& [name, buttons] : ControllerPresetButtons()) {

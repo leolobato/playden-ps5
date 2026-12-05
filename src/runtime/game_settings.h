@@ -36,6 +36,7 @@ namespace playden::runtime {
 enum class SettingGroup {
   kGame,
   kOnline,  // Online play (needs online-steam); without it these rows go under Compatibility › Steam
+  kStore,   // Another store's rows (Epic sign-in): under the Store heading after Steam's, whatever online-steam says
   kDisplay,
   kControls,
   kButtonMapping,
@@ -511,6 +512,9 @@ std::string HeldLayoutMode(std::string_view held_mode, std::string_view game_mod
 // The key layout_names uses for a layout: its mode, a line break, and its canonical text.
 std::string ControllerLayoutNameKey(std::string_view mode, std::string_view canonical_layout);
 
+// The launch entry of the game's own program, started in place of a store's launcher that only starts it (GameInsteadOf)
+// or of a store's program the console can't start (a batch file, #1442).
+inline constexpr const char* kGameEntryId = "game";
 // The launch entry id of a program the player chose from the game folder.
 inline constexpr const char* kProgramEntryId = "program";
 // The launch entry id of the program a publisher's pack names for the game.

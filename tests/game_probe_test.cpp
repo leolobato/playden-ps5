@@ -2285,6 +2285,40 @@ int main() {
   CHECK(DetectedLabel("godot,opengl,vulkan graphics=opengl") == "Godot \xC2\xB7 OpenGL");
   CHECK(DetectedLabel("unknown graphics=auto").empty() && DetectedLabel("").empty());
 
+  {  // Signs that a game's program may sign in to Epic (#1451): Fallout Tactics' BOS.exe has none.
+    const auto tactics = fresh();
+    WritePe(tactics / "Fallout Tactics English/BOS.exe", {false, {"KERNEL32.dll", "ddraw.dll"}});
+    WritePe(tactics / "Launcher.exe", {true, {"KERNEL32.dll"}});
+    CHECK(!UsesEpicServices(tactics.string(), "Fallout Tactics English/BOS.exe"));
+    // A program missing or unreadable counts as one that may: Epic's arguments stay.
+    CHECK(UsesEpicServices(tactics.string(), "Fallout Tactics English/Missing.exe"));
+    const auto with = [&](const std::string& bytes) {
+      const auto game = fresh();
+      WritePe(game / "Bin/Game.exe", {true, {"KERNEL32.dll", "d3d11.dll"}});
+      std::ofstream(game / "Bin/Game.exe", std::ios::binary | std::ios::app) << bytes;
+      return UsesEpicServices(game.string(), "Bin/Game.exe");
+    };
+    CHECK(with("-AUTH_PASSWORD=") && with("-EpicApp=") && with("EOSSDK-Win64-Shipping.dll"));
+    CHECK(with(std::string("A\0U\0T\0H\0_\0P\0A\0S\0S\0W\0O\0R\0D\0", 26)));
+    CHECK(with(std::string("e\0p\0i\0c\0a\0p\0p\0", 14)));
+    CHECK(!with("AUTH_LOGIN epic games"));
+    // The SDK's library anywhere in the folder, as Unreal and Unity keep it, but not past kEpicScanDepth folders.
+    const auto unreal = fresh();
+    WritePe(unreal / "Game/Binaries/Win64/Game-Win64-Shipping.exe", {true, {"KERNEL32.dll", "d3d12.dll"}});
+    fs::create_directories(unreal / "Engine/Binaries/ThirdParty/EOSSDK/Win64");
+    std::ofstream(unreal / "Engine/Binaries/ThirdParty/EOSSDK/Win64/EOSSDK-Win64-Shipping.dll") << "MZ";
+    CHECK(UsesEpicServices(unreal.string(), "Game/Binaries/Win64/Game-Win64-Shipping.exe"));
+    const auto deep = fresh();
+    WritePe(deep / "Game.exe", {true, {"KERNEL32.dll", "d3d11.dll"}});
+    fs::path folder = deep;
+    for (int depth = 0; depth <= kEpicScanDepth; ++depth) folder /= "d";
+    fs::create_directories(folder);
+    std::ofstream(folder / "eossdk-win32-shipping.dll") << "MZ";
+    CHECK(!UsesEpicServices(deep.string(), "Game.exe"));
+    fs::rename(folder / "eossdk-win32-shipping.dll", folder.parent_path() / "eossdk-win32-shipping.dll");
+    CHECK(UsesEpicServices(deep.string(), "Game.exe"));
+  }
+
   fs::remove_all(base);
   std::puts("game probe tests passed");
 }

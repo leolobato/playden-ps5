@@ -1186,8 +1186,30 @@ class RuntimeHost {
   std::optional<PendingEpicLaunch> pending_epic_launch_;
   std::string EpicLaunchStep(const GameFiles& files, const runtime::KitCapabilities& kit,
                              const std::string& setup_program);
-  void EpicLauncherTarget(const runtime::RuntimeInstall& record, const std::string& setup_program,
-                          runtime::ProfileTarget* target) const;
+  // An Epic game's program starts through epic-launch.exe, with Epic's sign-in arguments, or on its own
+  // (runtime::EpicSignInGiven); false for another store's game. settings: the game's effective settings when the caller
+  // has them, else read here. Every step that names the program asks this, so they agree.
+  bool EpicSignIn(Composition& composition, const runtime::RuntimeInstall& record, const std::string& setup_program,
+                  const runtime::EffectiveSettings* settings = nullptr);
+  // What UsesEpicServices found for a program, by its host path, while its size and change time stay the same: the
+  // steps of one preparation ask it several times, and it reads the whole program.
+  struct EpicServicesSeen {
+    std::uintmax_t size = 0;
+    std::int64_t changed = 0;
+    std::string manifest;  // the install record's manifest SHA-1 then
+    bool uses = true;
+  };
+  // EpicSignIn's answers while a publication runs (EpicSignInPinScope): its profile (EpicLauncherTarget) and its
+  // config (EpicLaunchStep) are decided once, even if the player changes the row in between.
+  struct EpicSignInPin {
+    bool active = false;
+    std::map<std::uint32_t, bool> decided;
+  };
+  std::optional<EpicSignInPin> epic_sign_in_pin_;  // worker thread only
+  struct EpicSignInPinScope;
+  std::map<std::string, EpicServicesSeen> epic_services_seen_;  // worker thread only
+  void EpicLauncherTarget(Composition& composition, const runtime::RuntimeInstall& record,
+                          const std::string& setup_program, runtime::ProfileTarget* target);
   // The Steam app ID the game's emulator uses.
   SteamworksAppView SteamworksAppFor(const GameFiles& files) const;
   // Whether the install's title runs the installed kit's runtime: its owner markers name this kit

@@ -82,6 +82,16 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
 // install_root with '/' separators, sorted case-insensitively. Bounded walk; skips symlinks and redistributable folders.
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root);
 
+// Whether a game's program may sign in to Epic (Epic Online Services), so it should get the arguments Epic's launcher
+// passes: the program names them (AUTH_PASSWORD, epicapp) or the SDK's library (EOSSDK-Win64-Shipping.dll), or the
+// SDK's library is in the game folder (kEpicScanDepth folders deep). A walk longer than kEpicScanFolders folders, or
+// a folder with more entries than are listed, counts as one, as does a program that can't be read or is larger than
+// kProbeScanBytes: true keeps Epic's arguments. executable is relative to
+// install_root, '/' separators.
+inline constexpr int kEpicScanDepth = 8;
+inline constexpr std::size_t kEpicScanFolders = 4096;
+bool UsesEpicServices(const std::string& install_root, const std::string& executable);
+
 // Whether a program itself draws with OpenGL and nothing else: of the graphics libraries, it imports only OpenGL's.
 // Unlike GameProbe::apis, the libraries beside it don't count, so a launcher next to the game's DLLs is not one.
 bool ProgramDrawsWithOpenGLOnly(const std::string& install_root, const std::string& executable);

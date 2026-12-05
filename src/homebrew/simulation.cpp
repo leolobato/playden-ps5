@@ -1003,7 +1003,7 @@ std::string action_label(const std::string& key) {
         {"my-preset-rename", "Rename…"}, {"my-preset-update", "Update from this game"}, {"my-preset-delete", "Delete…"},
         {"my-preset-delete-confirm", "Delete"}, {"clear-shader-cache", "Clear shader cache"},
         {"section-compatibility", "Compatibility"}, {"section-advanced", "Advanced"}, {"heading-game", "Game"},
-        {"heading-online", "Online"}, {"heading-display", "Display"}, {"heading-controls", "Controls"}, {"heading-templates-mine", "My templates \u00b7 made by you"}, {"heading-templates-builtin", "Built-in templates \u00b7 from Playden"}, {"heading-until-kit-update", "Until the runtime kit update"}, {"controller-reset-confirm", "Reset"}, {"heading-sound", "Sound"},
+        {"heading-display", "Display"}, {"heading-controls", "Controls"}, {"heading-templates-mine", "My templates \u00b7 made by you"}, {"heading-templates-builtin", "Built-in templates \u00b7 from Playden"}, {"heading-until-kit-update", "Until the runtime kit update"}, {"controller-reset-confirm", "Reset"}, {"heading-sound", "Sound"},
         {"heading-graphics", "Graphics"}, {"heading-steam", "Steam"}, {"heading-windows", "Windows"}, {"heading-sort", "Sort"}, {"heading-filter", "Filter"}, {"heading-store", "Store"},
         {"heading-compat", "Compatibility"}, {"compat-filter-any", "Any"}, {"compat-filter-works", "Works"},
         {"compat-filter-partial", "Partial"}, {"compat-filter-broken", "Broken"}, {"compat-filter-refused", "Refused"},
@@ -18889,16 +18889,15 @@ std::vector<std::string> Simulation::game_settings_list_actions() const {
     // Rows by topic under headings that only label them; Compatibility and Advanced start collapsed.
     actions.push_back("heading-game");
     rows(G::kGame);
-    // Another store's game may use Steamworks: the Steam app ID its emulator is given.
-    if (game.store != Store::kSteam) {
-        const auto program = std::find(actions.begin(), actions.end(), "setting-launch_option");
-        actions.insert(program == actions.end() ? actions.end() : program + 1, "steam-app-id");
-    }
-    // Online play right after Game, open, so a player finds it.
-    if (rt::OnlineSteamEnabled()) {
-        actions.push_back("heading-online");
-        rows(G::kOnline);
-    }
+    // Store right after Game, open, so a player finds online play: what the game gets from Steam and from its own
+    // store. Another store's game may use Steamworks: the Steam app ID its emulator is given comes first. Without
+    // online-steam, Steam's rows are under Compatibility › Steam (SheetGroup).
+    actions.push_back("heading-store");
+    const auto store_rows = actions.size();
+    if (game.store != Store::kSteam) actions.push_back("steam-app-id");
+    rows(G::kOnline);
+    rows(G::kStore);
+    if (actions.size() == store_rows) actions.pop_back();
     actions.push_back("heading-display");
     rows(G::kDisplay);
     // Controls: one row that opens the Controller panel (controller_panel_actions).
@@ -19180,6 +19179,8 @@ bool Simulation::game_settings_row_shown(const rt::SettingDefinition& definition
         rt::EffectiveSettings values;
         if (!EffectiveSettingsFor(game, &values) || values.values["steam_features"].value != "online") return false;
     }
+    // Epic sign-in only for an Epic game.
+    if (definition.id == "epic_sign_in" && game.store != Store::kEpic) return false;
     // Ubisoft Connect only for a game with its loader, or one the player or a recipe already set it for.
     if (definition.id == "ubisoft_connect" && !state_.publishers.choice.count(game)) {
         const auto record = state_.game_settings.find(game);

@@ -3470,6 +3470,12 @@ void rows_follow_store_traits(const std::filesystem::path& profile) {
     gog_account.display_name = "Synthetic GOG";
     gog_account.store = Store::kGog;
     live.UpdateAccount(gog_account);
+    AccountUpdate epic_account = gog_account;
+    epic_account.id = "0123456789abcdef0123456789abcdef";
+    epic_account.display_name = "Synthetic Epic";
+    epic_account.store = Store::kEpic;
+    live.UpdateAccount(epic_account);
+    const auto epic = playden::GameId{Store::kEpic, "025bf6c6f8f54e9ba1853e2a81dfd896"};
     const auto gog = playden::GameId::Gog(1000000001);
     const auto steam = SteamId(42);
     const auto local = playden::GameId::Local("6d1f3a52-0c55-4f3e-9b2a-5d1c7e0a9f11");
@@ -3481,11 +3487,13 @@ void rows_follow_store_traits(const std::filesystem::path& profile) {
     library(steam, "Steam game", Store::kSteam);
     library(gog, "GOG game", Store::kGog);
     library(local, "Imported game", Store::kLocal);
+    library(epic, "Epic game", Store::kEpic);
     live.UpdateVolumes({{"internal", "Console storage", true, 825'000'000'000ull, 512'000'000'000ull},
                         {"usb0", "USB drive", true, 1'000'000'000'000ull, 900'000'000'000ull}}, "internal");
-    live.UpdateInstalls({}, {{steam, 1024, "internal", true}, {gog, 1024, "internal", true}, {local, 1024, "internal", true}});
+    live.UpdateInstalls({}, {{steam, 1024, "internal", true}, {gog, 1024, "internal", true}, {local, 1024, "internal", true},
+                             {epic, 1024, "internal", true}});
     std::vector<LiveRuntimeGame> runtime_games;
-    for (const auto id : {steam, gog, local}) {
+    for (const auto id : {steam, gog, local, epic}) {
         LiveRuntimeGame runtime;
         runtime.game_id = id;
         runtime.status = "Ready";
@@ -3518,18 +3526,47 @@ void rows_follow_store_traits(const std::filesystem::path& profile) {
         activate(live, "game-maintenance");
         check(!has("game-move") && !has("manage-dlc"), "Move to… and Manage DLC… are on Game actions, not Maintenance");
     }
-    // Game settings: the GOG game's Steam app ID row follows Program, and it is saved as an imported game's is.
-    for (const auto id : {steam, gog, local}) {
+    // Game settings: the store rows are together under Store, after Game: a non-Steam game's Steam app ID first, Steam's
+    // rows, then an Epic game's Epic sign-in (#1451). The Steam app ID is saved as an imported game's is.
+    const bool online_before = playden::runtime::OnlineSteamEnabled();
+    playden::runtime::SetOnlineSteamEnabled(true);
+    for (const auto id : {steam, gog, local, epic}) {
         open_more(id);
         activate(live, "game-settings");
         if (!has("setting-launch_option")) activate(live, "change-settings");
         const auto rows = keys();
-        const auto program = std::find(rows.begin(), rows.end(), "setting-launch_option");
-        const auto app = std::find(rows.begin(), rows.end(), "steam-app-id");
-        check(program != rows.end(), "Game settings lists Program");
-        check(id == steam ? app == rows.end() : app == program + 1,
-              "a non-Steam game's Steam app ID row comes right after Program; a Steam game has none");
+        const auto at = [&](const char* key) { return std::find(rows.begin(), rows.end(), key) - rows.begin(); };
+        const auto end = static_cast<std::ptrdiff_t>(rows.size());
+        check(at("setting-launch_option") < at("heading-store") && at("heading-store") < at("heading-display") &&
+                  at("heading-display") != end,
+              "Store sits between Game and Display");
+        check(id == steam ? at("steam-app-id") == end : at("steam-app-id") == at("heading-store") + 1,
+              "a non-Steam game's Steam app ID row leads Store; a Steam game has none");
+        check(at("setting-steam_features") > at("heading-store") && at("setting-steam_features") < at("heading-display"),
+              "Steam features is under Store");
+        check(id == epic ? at("setting-epic_sign_in") + 1 == at("heading-display") &&
+                               at("setting-steam_sign_in") < at("setting-epic_sign_in")
+                         : at("setting-epic_sign_in") == end,
+              "only an Epic game has Epic sign-in, last under Store");
     }
+    // Without online-steam, Steam's rows go under Compatibility › Steam; Store keeps the other store's rows.
+    playden::runtime::SetOnlineSteamEnabled(false);
+    for (const auto id : {steam, epic}) {
+        open_more(id);
+        activate(live, "game-settings");
+        if (!has("setting-launch_option")) activate(live, "change-settings");
+        const auto rows = keys();
+        const auto at = [&](const char* key) { return std::find(rows.begin(), rows.end(), key) - rows.begin(); };
+        const auto end = static_cast<std::ptrdiff_t>(rows.size());
+        check(id == steam ? at("heading-store") == end
+                          : at("heading-store") + 1 == at("steam-app-id") && at("steam-app-id") + 1 == at("setting-epic_sign_in") &&
+                                at("setting-epic_sign_in") + 1 == at("heading-display"),
+              "without online-steam Store holds only the Steam app ID and Epic sign-in, and a Steam game has none");
+    }
+    playden::runtime::SetOnlineSteamEnabled(true);
+    open_more(local);
+    activate(live, "game-settings");
+    if (!has("setting-launch_option")) activate(live, "change-settings");
     activate(live, "steam-app-id");  // still on the imported game's sheet
     live.SubmitEditorText("620");
     check(live.state().game_settings.at(local).steam_app_id == 620, "the imported game's Steam app ID is saved");
@@ -3541,6 +3578,7 @@ void rows_follow_store_traits(const std::filesystem::path& profile) {
     live.SubmitEditorText("440");
     check(live.state().game_settings.at(gog).steam_app_id == 440 && !live.state().editor.active,
           "the GOG game's Steam app ID is saved in its settings");
+    playden::runtime::SetOnlineSteamEnabled(online_before);
     std::filesystem::remove(settings_file, ignored);
 }
 
@@ -4696,13 +4734,13 @@ void online_section_in_game_settings(const std::filesystem::path& fixtures, cons
         activate(simulation, "change-settings");
         const auto& keys = simulation.state().navigation.modals.back().action_keys;
         const auto at = [&](const char* key) { return std::find(keys.begin(), keys.end(), key) - keys.begin(); };
-        check(at("setting-extra_arguments") + 1 == at("heading-online") &&
-                  at("heading-online") + 1 == at("setting-steam_features") &&
+        check(at("setting-extra_arguments") + 1 == at("heading-store") &&
+                  at("heading-store") + 1 == at("setting-steam_features") &&
                   at("setting-steam_features") + 1 == at("setting-steam_sign_in") &&
                   at("setting-steam_sign_in") + 1 == at("heading-display"),
-              "OS Online sits between Game and Display, open");
-        check(find_row(simulation, "heading-online") && find_row(simulation, "heading-online")->title == "Online",
-              "OS the Online heading is named");
+              "OS Store sits between Game and Display, open");
+        check(find_row(simulation, "heading-store") && find_row(simulation, "heading-store")->title == "Store",
+              "OS the Store heading is named");
         check(find_row(simulation, "section-compatibility")->subtitle == "1 changed: Windows version",
               "OS collapsed Compatibility no longer counts Steam features");
         activate(simulation, "section-compatibility");
@@ -4721,7 +4759,7 @@ void online_section_in_game_settings(const std::filesystem::path& fixtures, cons
                                                               "summary-windows_version"},
               "OS without online-steam the summary lists Steam features under Compatibility");
         activate(simulation, "change-settings");
-        check(!find_row(simulation, "heading-online"), "OS without online-steam there is no Online section");
+        check(!find_row(simulation, "heading-store"), "OS without online-steam a Steam game has no Store section");
         check(find_row(simulation, "section-compatibility")->subtitle == "2 changed: Steam features, Windows version",
               "OS without online-steam collapsed Compatibility counts Steam features");
         activate(simulation, "section-compatibility");

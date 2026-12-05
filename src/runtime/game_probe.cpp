@@ -300,8 +300,12 @@ constexpr char kUnreal5Mark[] = "r\0.\0n\0a\0n\0i\0t\0e\0";
 // their entry point and wait 30 s for Steam to answer (DeathSpank, Aliens vs. Predator).
 constexpr std::string_view kSteamDrmIpcMark = "steam_drm_ipc";
 
+// What a program that signs in to Epic names, lower case as the scan sees it, as text and as UTF-16 (Unreal's TEXT()):
+// the arguments Epic's launcher passes (-AUTH_PASSWORD=<exchange code>, -epicapp=<app>) and the SDK's own library.
+constexpr std::string_view kEpicMarks[] = {"auth_password", "epicapp", "eossdk-win"};
+
 void ScanNames(const std::string& path, std::set<std::string>* apis, std::string* engine = nullptr,
-               bool* unreal5 = nullptr, bool* steam_drm_ipc = nullptr) {
+               bool* unreal5 = nullptr, bool* steam_drm_ipc = nullptr, bool* epic_marks = nullptr) {
   Program program(path);
   std::vector<std::string> needles;
   std::vector<const char*> found_as;
@@ -314,6 +318,14 @@ void ScanNames(const std::string& path, std::set<std::string>* apis, std::string
     found_as.push_back(api);
   }
   const std::string_view unreal5_mark(kUnreal5Mark, sizeof(kUnreal5Mark) - 1);
+  std::vector<std::string> epic_needles;
+  if (epic_marks)
+    for (const auto mark : kEpicMarks) {
+      epic_needles.emplace_back(mark);
+      std::string wide;
+      for (const char c : mark) wide += c, wide += '\0';
+      epic_needles.push_back(std::move(wide));
+    }
   constexpr std::size_t kChunk = 1 << 20;
   constexpr std::size_t kOverlap = 32;
   std::vector<unsigned char> buffer(kChunk + kOverlap);  // heap: console worker stacks are small
@@ -332,6 +344,9 @@ void ScanNames(const std::string& path, std::set<std::string>* apis, std::string
         if (text.find(mark) != std::string_view::npos) *engine = name;
     if (unreal5 && !*unreal5 && text.find(unreal5_mark) != std::string_view::npos) *unreal5 = true;
     if (steam_drm_ipc && !*steam_drm_ipc && text.find(kSteamDrmIpcMark) != std::string_view::npos) *steam_drm_ipc = true;
+    if (epic_marks && !*epic_marks)
+      for (const auto& needle : epic_needles)
+        if (text.find(needle) != std::string_view::npos) *epic_marks = true;
     offset += count;
     kept = std::min(kOverlap, size);
     std::memmove(buffer.data(), buffer.data() + size - kept, kept);
@@ -1258,6 +1273,37 @@ std::vector<std::string> FindSteamCegExecutables(const std::string& install_root
     }
   }
   return found;
+}
+
+bool UsesEpicServices(const std::string& install_root, const std::string& executable) {
+  if (install_root.empty() || executable.empty()) return true;
+  const fs::path root(install_root);
+  if (unsigned char head[2]; Program((root / executable).string()).ReadSome(0, head, sizeof(head)) == 0) return true;
+  // The scan reads kProbeScanBytes: a larger program may name Epic past it.
+  if (std::error_code error; fs::file_size(root / executable, error) > kProbeScanBytes || error) return true;
+  bool marks = false;
+  std::set<std::string> ignored_apis;
+  ScanNames((root / executable).string(), &ignored_apis, nullptr, nullptr, nullptr, &marks);
+  if (marks) return true;
+  // The SDK's library anywhere in the game: Unreal keeps it under Engine/Binaries/ThirdParty/EOSSDK, Unity under
+  // <game>_Data/Plugins. Folders deeper than kEpicScanDepth aren't read; a walk cut short counts as found.
+  std::vector<std::pair<std::string, int>> folders = {{"", 0}};
+  for (std::size_t next = 0; next < folders.size(); ++next) {
+    if (next >= kEpicScanFolders) return true;
+    const auto [folder, depth] = folders[next];
+    const auto entries = Entries(folder.empty() ? root : root / folder);
+    // Entries lists at most 4096 of a folder's entries: the SDK's library may be past them.
+    if (entries.size() >= 4096) return true;
+    for (const auto& [name, is_dir] : entries) {
+      const auto lower = Lower(name);
+      if (is_dir) {
+        if (depth < kEpicScanDepth) folders.emplace_back(folder.empty() ? name : folder + "/" + name, depth + 1);
+      } else if (lower == "eossdk-win32-shipping.dll" || lower == "eossdk-win64-shipping.dll") {
+        return true;
+      }
+    }
+  }
+  return false;
 }
 
 }  // namespace playden::runtime

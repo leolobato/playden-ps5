@@ -6,6 +6,7 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -37,6 +38,15 @@ struct EpicLaunchSpec {
   bool can_run_offline = true;
   bool ownership_token = false;
 };
+
+// Whether an Epic game's program starts through epic-launch.exe, which gives it Epic's sign-in arguments, or on its own
+// (as a setup program always does). sign_in is the Epic sign-in setting: "on" and "off" decide; "auto" (or anything
+// else) gives them to a program Epic lists, and never to one the player picked (player_program). The game program
+// Playden starts in place of a launcher (game_instead, launch entry "game") was never meant to get the launcher's
+// arguments: it gets them only when the game needs Epic online (can't run offline, or needs an ownership token) or the
+// program may sign in to Epic (uses_epic_services, asked only then: it reads the game's files).
+bool EpicSignInGiven(std::string_view sign_in, bool player_program, bool game_instead, bool can_run_offline,
+                     bool ownership_token, const std::function<bool()>& uses_epic_services);
 
 // prospero-win's limit on a chained program's arguments (PS5_CHAIN_ARGS_MAX), after its quoted executable.
 inline constexpr std::size_t kEpicChainArgumentsMax = 512;
