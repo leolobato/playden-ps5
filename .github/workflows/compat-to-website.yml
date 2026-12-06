@@ -1,0 +1,25 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Tells the website (leolobato/playden-website) that COMPATIBILITY.md changed on main. The website's "Refresh
+# compatibility data" workflow then updates the compatibility page's data and deploys the site.
+name: Refresh the website's compatibility page
+
+on:
+  push:
+    branches: [main]
+    paths: [COMPATIBILITY.md]
+
+permissions: {}
+
+jobs:
+  notify-website:
+    if: github.repository == 'leolobato/playden-ps5'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Start the website's workflow
+        run: gh workflow run compat-refresh.yml --repo leolobato/playden-website --ref main
+        env:
+          # A fine-grained token for leolobato/playden-website with only Actions: Read and write. It can start
+          # workflows but can't push code.
+          GH_TOKEN: ${{ secrets.WEBSITE_ACTIONS_TOKEN }}
