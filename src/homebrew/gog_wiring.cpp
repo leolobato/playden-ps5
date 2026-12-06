@@ -60,7 +60,8 @@ GogServices::GogServices(GogWiringConfig config) : config_(std::move(config)) {
       *session_, transport, config_.content_language,
       [install_logs](const std::string& line) { app::AppendLogLine(install_logs, "install.log", line); },
       config_.free_bytes);
-  owned_account_ = std::make_unique<stores::GogAccount>(*session_, *store_, gog_log);
+  owned_account_ = std::make_unique<stores::GogAccount>(*session_, *store_, gog_log,
+                                                        [cache = cache_.get()] { return cache->LastSavedAccount(); });
   account_ = owned_account_.get();
   owned_library_ = std::make_unique<stores::GogLibrarySource>(*session_, transport(), *cache_, config_.user_root, gog_log,
                                                               std::function<std::uint64_t()>{}, tags_.get());

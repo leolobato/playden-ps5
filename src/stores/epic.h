@@ -33,6 +33,9 @@ class EpicAccount final : public StoreAccount {
     std::function<std::int64_t()> now_seconds;
     // Test seam: sleeps up to `seconds` while watching `cancel`; returns false if canceled/stopped.
     std::function<bool(std::uint32_t seconds, const std::atomic<bool>& cancel)> wait_poll;
+    // On the worker: the account whose saved library was written last (0: none). A restore that can't read the
+    // saved sign-in names it, so that account's games stay listed (#1460).
+    std::function<std::uint64_t()> saved_account;
   };
 
   EpicAccount(epic::Session& session, epic::SessionStore& store);
@@ -81,6 +84,7 @@ class EpicAccount final : public StoreAccount {
   std::function<void(const std::string&)> log_;
   std::function<std::int64_t()> now_;
   std::function<bool(std::uint32_t, const std::atomic<bool>&)> wait_poll_;
+  std::function<std::uint64_t()> saved_account_;
 
   mutable std::mutex mutex_;
   std::condition_variable wake_;

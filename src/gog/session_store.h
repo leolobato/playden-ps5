@@ -34,7 +34,7 @@ enum class LoadStatus {
   kNone,         // nothing stored: signed out
   kOk,           // session holds the stored session
   kCorrupt,      // the file was unreadable as a session; it and its temporary files were removed
-  kUnavailable,  // the folder or the file is unsafe (a link, wrong mode or owner) or can't be read; nothing changed
+  kUnavailable,  // the folder or the file is unsafe (a link, another owner or type, a second link) or can't be read
 };
 
 struct LoadResult {
@@ -42,6 +42,8 @@ struct LoadResult {
   StoredSession session;      // kOk only
   bool storage_full = false;  // never set by Load (it writes nothing); kept for callers that share the field
   std::string reason;         // short, for the log: no path, token or account data
+  // The mode the session file had when Load set it back to 0600 (opened over FTP, #1460); 0: unchanged.
+  unsigned healed_mode = 0;
 };
 
 struct SaveResult {

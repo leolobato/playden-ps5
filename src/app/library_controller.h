@@ -25,6 +25,7 @@ class LibraryController {
   void Activate(Store store,std::uint64_t account_id,bool offline);
   // While a store's saved sign-in restores: that account's saved library, so its games have their names and art
   // before the store answers (#1440). The store stays inactive until Activate; a missing saved copy says nothing.
+  // Also after a restore that couldn't read the saved sign-in, for the account saved last (#1460).
   void Preload(Store store,std::uint64_t account_id);
   // The saved library Preload asked for is that account's.
   bool Preloaded(Store store,std::uint64_t account_id) const;

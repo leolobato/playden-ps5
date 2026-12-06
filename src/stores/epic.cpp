@@ -14,7 +14,7 @@ constexpr std::size_t kMaxEvents = 64;
 constexpr std::uint32_t kMaxBackoffSeconds = 30;
 constexpr char kExpiredMessage[] = "Epic sign-in expired. Sign in again.";
 constexpr char kTermsExpiredMessage[] = "Epic needs you to accept updated terms. Sign in again.";
-constexpr char kRestoreFailedMessage[] = "Playden couldn't read the saved Epic sign-in.";
+constexpr char kRestoreFailedMessage[] = "Epic sign-in couldn't be read. Sign in again.";
 constexpr char kSignOutFailedMessage[] = "Sign-out failed. Try again.";
 constexpr char kDeviceStartFailedMessage[] = "Playden couldn't reach Epic. Check the connection and try again.";
 constexpr char kDeviceCodeExpiredMessage[] = "The sign-in code expired. Choose New code for another one.";
@@ -49,7 +49,8 @@ EpicAccount::EpicAccount(epic::Session& session, epic::SessionStore& store, Opti
       store_(store),
       log_(std::move(options.log)),
       now_(std::move(options.now_seconds)),
-      wait_poll_(std::move(options.wait_poll)) {
+      wait_poll_(std::move(options.wait_poll)),
+      saved_account_(std::move(options.saved_account)) {
   if (!now_) {
     now_ = [] {
       return static_cast<std::int64_t>(
@@ -258,6 +259,10 @@ void EpicAccount::Restore(const Job& job) {
     event.account_key = key;
     Emit(std::move(event));
   });
+  // The saved sign-in couldn't be read: the account whose library was saved last keeps its games listed, as after an
+  // expiry. Looked up here, off the lock (it lists the library folder).
+  const std::uint64_t saved_account =
+      outcome.kind == epic::RestoreOutcome::Kind::kStorage && saved_account_ ? saved_account_() : 0;
   std::string line;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -304,6 +309,7 @@ void EpicAccount::Restore(const Job& job) {
         event.restoring = true;
         event.storage_full = outcome.storage_full;
         event.error = kRestoreFailedMessage;
+        event.account_key = saved_account;
         line = RequestLine("restore", job.request, RestoreName(outcome.kind));
         break;
       case epic::RestoreOutcome::Kind::kCanceled: return;

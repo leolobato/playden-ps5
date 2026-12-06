@@ -2,6 +2,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include "steam_id.h"
 using namespace playden;
 void Check(bool value,const char* message){if(!value){std::fprintf(stderr,"FAIL: %s\n",message);std::exit(1);}}
@@ -129,6 +131,31 @@ int main(){
  Check(steam_bytes.ok()&&steam_bytes.value()[6]==7,"a Steam library stays at schema seven");
  Check(gog.Clear(std::uint64_t{0x8000000000000001ULL}).ok()&&gog.Clear(std::uint64_t{0x8000000000000002ULL}).ok(),"clear GOG caches");
  Check(!storage.Read("library-gog-9223372036854775809.cache").ok(),"cleared GOG cache stays absent");
+ {
+  // The account whose saved library was written last names whose games to list when a sign-in can't be read (#1460).
+  char other_root[]="/tmp/playden-cache-last-XXXXXX";Check(mkdtemp(other_root),"temporary root for the last account");
+  Storage last_storage(other_root);LibraryCache epic(last_storage,"library-epic-"),steam(last_storage);
+  Check(epic.LastSavedAccount()==0,"no saved library: no account");
+  Check(epic.Save(std::uint64_t{111},original).ok()&&epic.Save(std::uint64_t{222},original).ok(),"save two Epic accounts");
+  Check(steam.Save("76561198000000001",original).ok(),"and a Steam one");
+  const auto touch=[&](const char* name,long seconds){
+   const std::string path=std::string(other_root)+"/"+name;
+   struct timespec times[2]={{seconds,0},{seconds,0}};
+   Check(utimensat(AT_FDCWD,path.c_str(),times,0)==0,"set a saved library's time");
+  };
+  touch("library-epic-111.cache",2000000000);touch("library-epic-222.cache",1900000000);
+  touch("library-76561198000000001.cache",2100000000);
+  Check(epic.LastSavedAccount()==111,"the newest Epic library names its account");
+  Check(steam.LastSavedAccount()==76561198000000001ULL,"another store's prefix isn't mistaken for Steam's");
+  Check(last_storage.WriteAtomic("library-epic-0333.cache",Bytes{'x'}).ok()&&last_storage.WriteAtomic("library-epic-x.cache",Bytes{'x'}).ok(),"write two other names");
+  touch("library-epic-0333.cache",2200000000);touch("library-epic-x.cache",2200000000);
+  Check(epic.LastSavedAccount()==111,"a name that isn't an account is skipped");
+  touch("library-epic-222.cache",2000000000);
+  Check(epic.LastSavedAccount()==222,"a tie goes to the larger account, whatever the listing order");
+  for(const char* name:{"library-epic-111.cache","library-epic-222.cache","library-76561198000000001.cache","library-epic-0333.cache","library-epic-x.cache"})
+   std::remove((std::string(other_root)+"/"+name).c_str());
+  rmdir(other_root);
+ }
  std::remove((std::string(root)+"/library-76561198000000001.cache").c_str());std::remove((std::string(root)+"/library-76561198000000002.cache").c_str());std::remove((std::string(root)+"/library-76561198000000003.cache").c_str());rmdir(root);
  puts("library_cache_test passed");
 }

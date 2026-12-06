@@ -11,7 +11,7 @@ namespace {
 
 constexpr std::size_t kMaxEvents = 64;
 constexpr char kExpiredMessage[] = "GOG sign-in expired. Sign in again.";
-constexpr char kRestoreFailedMessage[] = "Playden couldn't read the saved GOG sign-in.";
+constexpr char kRestoreFailedMessage[] = "GOG sign-in couldn't be read. Sign in again.";
 constexpr char kSignOutFailedMessage[] = "Sign-out failed. Try again.";
 
 const char* AnswerName(SignInAnswer::Kind kind) {
@@ -58,8 +58,9 @@ GogAccount::Ticket::~Ticket() {
   platform::ZeroizeSecret(answer.display_name);
 }
 
-GogAccount::GogAccount(gog::Session& session, gog::SessionStore& store, std::function<void(const std::string&)> log)
-    : session_(session), store_(store), log_(std::move(log)) {
+GogAccount::GogAccount(gog::Session& session, gog::SessionStore& store, std::function<void(const std::string&)> log,
+                       std::function<std::uint64_t()> saved_account)
+    : session_(session), store_(store), log_(std::move(log)), saved_account_(std::move(saved_account)) {
   session_.SetRevokedListener([this](std::uint64_t generation) { Revoked(generation); });
   worker_ = std::thread([this] { Run(); });
 }
@@ -272,6 +273,10 @@ void GogAccount::Restore(const Job& job) {
     event.account_key = key;
     Emit(std::move(event));
   });
+  // The saved sign-in couldn't be read: the account whose library was saved last keeps its games listed, as after an
+  // expiry. Looked up here, off the lock (it lists the library folder).
+  const std::uint64_t saved_account =
+      outcome.kind == gog::RestoreOutcome::Kind::kStorage && saved_account_ ? saved_account_() : 0;
   std::string line;
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -319,6 +324,7 @@ void GogAccount::Restore(const Job& job) {
         event.restoring = true;
         event.storage_full = outcome.storage_full;
         event.error = kRestoreFailedMessage;
+        event.account_key = saved_account;
         line = RequestLine("restore", job.request, RestoreName(outcome.kind));
         break;
       case gog::RestoreOutcome::Kind::kCanceled: return;

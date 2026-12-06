@@ -11,6 +11,7 @@
 #include <string>
 #include <thread>
 #include <vector>
+#include <sys/stat.h>
 
 using namespace playden;
 using namespace playden::stores;
@@ -115,6 +116,11 @@ int main(int argc, char** argv) {
   epic::Session::Options s_opts;
   s_opts.user_root = root.string();
   s_opts.now_seconds = [&] { return now_s.load(); };
+  std::vector<std::string> session_log;
+  s_opts.log = [&](const std::string& line) {
+    std::lock_guard<std::mutex> lk(mu);
+    session_log.push_back(line);
+  };
   epic::Session session(store, tx, s_opts);
 
   EpicAccount::Options a_opts;
@@ -126,6 +132,8 @@ int main(int argc, char** argv) {
     now_s.fetch_add(seconds);
     return true;
   };
+  std::atomic<std::uint64_t> saved_account{0};
+  a_opts.saved_account = [&] { return saved_account.load(); };
   EpicAccount account(session, store, a_opts);
 
   // 1. Challenge -> pending (5s) -> network (backoff 10s, then 20s) -> signed-in!
@@ -158,6 +166,22 @@ int main(int argc, char** argv) {
     CHECK(evs[1].account_key == epic::AccountKey(kAccountA));
   }
 
+  // 1c. The saved sign-in's mode was opened over FTP (#1460): set back to 0600, logged, and restored as usual.
+  {
+    const auto file = root / "epic" / "session";
+    CHECK(::chmod(file.c_str(), 0777) == 0);
+    const auto restore = account.RestoreSession();
+    const auto evs = WaitEvents(account, 2);
+    CHECK(evs[0].kind == AccountEventKind::kRestoring && evs[0].request_id == restore);
+    CHECK(evs[1].kind == AccountEventKind::kOffline && evs[1].request_id == restore);
+    struct stat info{};
+    CHECK(::stat(file.c_str(), &info) == 0 && (info.st_mode & 07777) == 0600);
+    std::lock_guard<std::mutex> lk(mu);
+    bool healed = false;
+    for (const auto& line : session_log) healed = healed || line.find("self-heal path=epic/session mode=0777 -> 0600") != std::string::npos;
+    CHECK(healed);
+  }
+
   // 2. Corrective-action prompt (updated terms).
   {
     std::lock_guard<std::mutex> lk(mu);
@@ -185,6 +209,20 @@ int main(int argc, char** argv) {
   const auto evs4 = WaitEvents(account, 1);
   CHECK(evs4[0].kind == AccountEventKind::kSignedOut);
   CHECK(!session.signed_in());
+
+  // 5. A saved sign-in that can't be read (a folder in its place): a restoring failure that says so and names the
+  // account whose library was saved last, so its games stay listed (#1460).
+  {
+    std::filesystem::remove_all(root / "epic" / "session");
+    std::filesystem::create_directories(root / "epic" / "session");
+    saved_account = 4242;
+    const auto restore = account.RestoreSession();
+    const auto evs = WaitEvents(account, 1);
+    CHECK(evs[0].kind == AccountEventKind::kFailure && evs[0].request_id == restore && evs[0].restoring);
+    CHECK(evs[0].error == "Epic sign-in couldn't be read. Sign in again.");
+    CHECK(evs[0].account_key == 4242);
+    std::filesystem::remove_all(root / "epic" / "session");
+  }
 
   account.Shutdown();
   std::filesystem::remove_all(root);

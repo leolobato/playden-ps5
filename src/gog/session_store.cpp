@@ -227,6 +227,18 @@ bool RemoveLeftoverFiles(const std::string& user_root) {
   return ok;
 }
 
+// The session file back to 0600, through a descriptor opened without following a link: only a regular file of this
+// user with one link (never someone else's file linked in). False when it is anything else or the change fails.
+bool HealSessionMode(const ManagedDirectory& folder) {
+  const int fd = folder.OpenRegularFile(kSessionFileName, true);
+  if (fd < 0) return false;
+  struct stat opened{};
+  const bool ok = ::fstat(fd, &opened) == 0 && S_ISREG(opened.st_mode) && opened.st_uid == ::geteuid() &&
+                  opened.st_nlink == 1 && ::fchmod(fd, 0600) == 0;
+  ::close(fd);
+  return ok;
+}
+
 }  // namespace
 
 void StoredSession::Wipe() {
@@ -310,9 +322,16 @@ LoadResult SessionStore::ReadLocked() {
   struct stat info{};
   if (!folder->InspectChild(kSessionFileName, &info))
     return errno == ENOENT ? Loaded(LoadStatus::kNone) : Loaded(LoadStatus::kUnavailable, "file_unsafe");
-  // Only what this store writes: a regular file of this user, 0600. A link was refused above and is never followed.
-  if (!S_ISREG(info.st_mode) || info.st_uid != ::geteuid() || (info.st_mode & 07777) != 0600)
+  // Only what this store writes: a regular file of this user. A symlink was refused above and is never followed.
+  // One link only: never someone else's file linked in.
+  if (!S_ISREG(info.st_mode) || info.st_uid != ::geteuid() || info.st_nlink != 1)
     return Loaded(LoadStatus::kUnavailable, "file_unsafe");
+  unsigned healed_mode = 0;
+  if ((info.st_mode & 07777) != 0600) {
+    // Its mode was changed (a chmod over FTP, #1460): set back to 0600, the sign-in is read as usual.
+    if (!HealSessionMode(*folder)) return Loaded(LoadStatus::kUnavailable, "file_unsafe");
+    healed_mode = static_cast<unsigned>(info.st_mode & 07777);
+  }
   if (info.st_size < 0 || static_cast<std::uint64_t>(info.st_size) > kMaxSessionFileBytes)
     return Loaded(LoadStatus::kCorrupt, "oversized");
   auto read = Storage(folder->path().string()).OpenTree().ReadDurable(kSessionFileName, kMaxSessionFileBytes);
@@ -323,7 +342,13 @@ LoadResult SessionStore::ReadLocked() {
   LoadResult result;
   const bool decoded = DecodeSession(read.value(), &result.session);
   ZeroizeSecret(read.value());
-  if (!decoded) return Loaded(LoadStatus::kCorrupt, "corrupt");
+  result.healed_mode = healed_mode;
+  if (!decoded) {
+    result.session.Wipe();
+    result.status = LoadStatus::kCorrupt;
+    result.reason = "corrupt";
+    return result;
+  }
   result.status = LoadStatus::kOk;
   return result;
 }

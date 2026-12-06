@@ -151,13 +151,64 @@ void TestCorruptionAndUnsafePaths() {
     CHECK(!Exists(root / "epic/session"));
   }
 
-  // Wrong mode (0644) is refused as kUnavailable when non-root.
-  if (::geteuid() != 0) {
+  // A session file whose mode was opened (a chmod over FTP, #1460) is set back to 0600 and read as usual.
+  for (const mode_t opened : {mode_t(0644), mode_t(0666), mode_t(0777)}) {
     const auto mode_root = FreshRoot();
     SessionStore writer(Options(mode_root));
     CHECK(writer.Save(SampleSession()).ok);
-    CHECK(::chmod((mode_root / "epic/session").c_str(), 0644) == 0);
+    CHECK(::chmod((mode_root / "epic/session").c_str(), opened) == 0);
     SessionStore reader(Options(mode_root));
+    const auto loaded = reader.Load();
+    CHECK(loaded.status == LoadStatus::kOk);
+    CHECK(loaded.session.refresh_token == kToken);
+    CHECK(loaded.healed_mode == opened);
+    CHECK(ModeOf(mode_root / "epic/session") == 0600);
+    // Already 0600: nothing to heal.
+    SessionStore again(Options(mode_root));
+    CHECK(again.Load().healed_mode == 0);
+  }
+
+  // A second link (someone else's name for the file) is still refused, and its mode left alone.
+  {
+    const auto link_root = FreshRoot();
+    SessionStore writer(Options(link_root));
+    CHECK(writer.Save(SampleSession()).ok);
+    CHECK(::chmod((link_root / "epic/session").c_str(), 0644) == 0);
+    CHECK(::link((link_root / "epic/session").c_str(), (link_root / "other").c_str()) == 0);
+    SessionStore reader(Options(link_root));
+    const auto loaded = reader.Load();
+    CHECK(loaded.status == LoadStatus::kUnavailable);
+    CHECK(loaded.reason == "file_unsafe");
+    CHECK(ModeOf(link_root / "epic/session") == 0644);
+  }
+
+  // A second link is refused at 0600 too.
+  {
+    const auto link_root = FreshRoot();
+    SessionStore writer(Options(link_root));
+    CHECK(writer.Save(SampleSession()).ok);
+    CHECK(::link((link_root / "epic/session").c_str(), (link_root / "other").c_str()) == 0);
+    SessionStore reader(Options(link_root));
+    CHECK(reader.Load().status == LoadStatus::kUnavailable);
+  }
+
+  // A healed file that doesn't decode still says it was healed (the restore logs it), and is removed as corrupt.
+  {
+    const auto bad_root = FreshRoot();
+    fs::create_directories(bad_root / "epic");
+    CHECK(::chmod((bad_root / "epic").c_str(), 0777) == 0);
+    WriteRaw(bad_root / "epic/session", Bytes{'b', 'a', 'd', '\n'}, 0666);
+    SessionStore reader(Options(bad_root));
+    const auto loaded = reader.Load();
+    CHECK(loaded.status == LoadStatus::kCorrupt && loaded.healed_mode == 0666);
+  }
+
+  // A folder in place of the file is refused.
+  {
+    const auto type_root = FreshRoot();
+    fs::create_directories(type_root / "epic/session");
+    CHECK(::chmod((type_root / "epic").c_str(), 0777) == 0);
+    SessionStore reader(Options(type_root));
     CHECK(reader.Load().status == LoadStatus::kUnavailable);
   }
 
@@ -165,12 +216,14 @@ void TestCorruptionAndUnsafePaths() {
   const auto sym_root = FreshRoot();
   fs::create_directories(sym_root / "epic");
   CHECK(::chmod((sym_root / "epic").c_str(), 0777) == 0);
-  WriteRaw(sym_root / "outside", EncodeSession(SampleSession()), 0600);
+  WriteRaw(sym_root / "outside", EncodeSession(SampleSession()), 0644);
   CHECK(::symlink((sym_root / "outside").c_str(), (sym_root / "epic/session").c_str()) == 0);
   {
     SessionStore store(Options(sym_root));
     CHECK(store.Load().status == LoadStatus::kUnavailable);
     CHECK(!store.Save(SampleSession()).ok);
+    // The link's target is never chmodded.
+    CHECK(ModeOf(sym_root / "outside") == 0644);
   }
 }
 

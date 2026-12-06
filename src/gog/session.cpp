@@ -118,6 +118,11 @@ RestoreOutcome Session::Restore(const std::atomic<bool>& cancel,
     generation = generation_;
   }
   auto loaded = store_.Load();
+  if (loaded.healed_mode != 0) {
+    char modes[48];
+    std::snprintf(modes, sizeof modes, " mode=%04o -> 0600", loaded.healed_mode);
+    lines.Add(std::string("self-heal path=gog/session") + modes);
+  }
   switch (loaded.status) {
     case LoadStatus::kNone:
       lines.Add(Line("restore", "none"));

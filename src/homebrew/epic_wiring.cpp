@@ -49,6 +49,7 @@ EpicServices::EpicServices(EpicWiringConfig config) : config_(std::move(config))
   account_opts.log = epic_log;
   account_opts.now_seconds = config_.now_seconds;
   account_opts.wait_poll = config_.wait_poll;
+  account_opts.saved_account = [cache = cache_.get()] { return cache->LastSavedAccount(); };
   owned_account_ = std::make_unique<stores::EpicAccount>(*session_, *store_, std::move(account_opts));
   account_ = owned_account_.get();
 

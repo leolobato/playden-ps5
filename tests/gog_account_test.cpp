@@ -225,7 +225,40 @@ void TestRestore() {
     const auto events = f.Events(1);
     CHECK(events[0].kind == AccountEventKind::kFailure && events[0].request_id == request);
     CHECK(events[0].restoring && !events[0].storage_full);
-    CHECK(events[0].error == "Playden couldn't read the saved GOG sign-in.");
+    CHECK(events[0].error == "GOG sign-in couldn't be read. Sign in again.");
+    // No saved library to name: no account.
+    CHECK(events[0].account_key == 0);
+  }
+  {  // A file of another type: a restoring failure that names the account whose library was saved last (#1460).
+    const auto root = FreshRoot();
+    gog::SessionStore store{Options(root)};
+    Stub stub;
+    gog::Session session{store, stub.Transport(), [] { return std::int64_t{100000}; }, LogLine};
+    GogAccount account{session, store, LogLine, [] { return std::uint64_t{4242}; }};
+    fs::create_directories(root / "gog" / "session");
+    const auto request = account.RestoreSession();
+    std::vector<AccountEvent> events;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (events.empty() && std::chrono::steady_clock::now() < deadline) {
+      for (auto& event : account.PumpEvents(16)) events.push_back(std::move(event));
+      if (events.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(events.size() == 1);
+    CHECK(events[0].kind == AccountEventKind::kFailure && events[0].request_id == request && events[0].restoring);
+    CHECK(events[0].account_key == 4242);
+    account.Shutdown();
+  }
+  {  // A saved sign-in whose mode was opened over FTP (#1460): set back to 0600 and restored as usual.
+    Fixture f;
+    SaveSession(f.root, RefreshText(1));
+    CHECK(::chmod(SessionFile(f.root).c_str(), 0666) == 0);
+    f.stub.Script(Endpoint::kToken, Tokens(2));
+    const auto request = f.account.RestoreSession();
+    auto events = f.Events(2);
+    CheckRestoringEvent(events[0], request);
+    CHECK(events[1].kind == AccountEventKind::kSignedIn && events[1].request_id == request);
+    struct stat info{};
+    CHECK(::stat(SessionFile(f.root).c_str(), &info) == 0 && (info.st_mode & 07777) == 0600);
   }
   {  // A canceled restore answers nothing and installs nothing: only its saved account, named before GOG was asked.
     Fixture f;

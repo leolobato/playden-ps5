@@ -1,5 +1,7 @@
 #include "library/cache.h"
 #include <algorithm>
+#include <cerrno>
+#include <cstdlib>
 #include <limits>
 #include <unordered_set>
 
@@ -141,6 +143,27 @@ Result<LibrarySnapshot> LibraryCache::Load(const std::string& account) const {
     return Result<LibrarySnapshot>::Success(std::move(snapshot));
 }
 
+std::uint64_t LibraryCache::LastSavedAccount() const {
+    const auto listed=storage_.ListFiles();
+    if(!listed.ok())return 0;
+    const std::string suffix=".cache";
+    std::uint64_t newest=0;
+    std::int64_t newest_time=0;
+    for(const auto& file:listed.value()){
+        const auto& name=file.name;
+        if(name.size()<=file_prefix_.size()+suffix.size()||name.compare(0,file_prefix_.size(),file_prefix_)!=0||
+           name.compare(name.size()-suffix.size(),suffix.size(),suffix)!=0)continue;
+        const auto account=name.substr(file_prefix_.size(),name.size()-file_prefix_.size()-suffix.size());
+        if(!ValidAccount(account))continue;
+        errno=0;
+        char* end=nullptr;
+        const auto value=std::strtoull(account.c_str(),&end,10);
+        if(errno!=0||!end||*end!='\0'||value==0)continue;
+        // Ties go to the larger number, whatever order the folder lists them in.
+        if(newest==0||file.modified_ns>newest_time||(file.modified_ns==newest_time&&value>newest)){newest=value;newest_time=file.modified_ns;}
+    }
+    return newest;
+}
 Result<LibrarySnapshot> LibraryCache::Load(std::uint64_t account) const {
     if(!account)return Result<LibrarySnapshot>::Failure(StorageError::kInvalidData,"Invalid cache account identifier.");
     return Load(std::to_string(account));

@@ -4751,6 +4751,14 @@ void Simulation::UpdateAccount(AccountUpdate update) {
                 if (&modal == &state_.navigation.modals.back()) state_.navigation.focus_key = modal.action_keys.front();
             }
         }
+        if (update.authentication == AuthState::Failed && update.restoring && before != AuthState::Failed) {
+            // Its saved sign-in couldn't be read at startup: a notification says so, rather than looking signed out
+            // (#1460). Its installed games stay listed; the Account row keeps the error.
+            const std::string name(Traits(update.store).name);
+            push_notice({std::string(Traits(update.store).key) + "-restore", name + " isn't signed in", "", false,
+                         kLiveNoticeSeconds * 2, true,
+                         account.error.empty() ? "Sign in to " + name + " from Settings." : account.error, false});
+        }
         if (update.authentication == AuthState::SignedOut && before == AuthState::SigningOut) {
             // The player signed out: its saved library went with it. An expiry keeps everything.
             account.last_sync = 0;
@@ -5725,9 +5733,10 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
     if (update.source == Store::kSteam) state_.library_offline = update.stale;
     auto& account = state_.account(update.source);
     account.cache_available = update.cache_available;
-    // Another store's expired sign-in keeps its message while its saved library loads, shows or turns out missing:
-    // signing in again is what the player has to do.
-    if (update.source == Store::kSteam || account.authentication != AuthState::Expired)
+    // Another store's expired sign-in, or one that couldn't be read (#1460), keeps its message while its saved library
+    // loads, shows or turns out missing: signing in again is what the player has to do.
+    if (update.source == Store::kSteam ||
+        (account.authentication != AuthState::Expired && account.authentication != AuthState::Failed))
         account.error = std::move(update.error);
     if (update.retrieved_at) account.last_sync = *update.retrieved_at;
     // Launches that stopped before this store's library arrived are told now, by name. A library that

@@ -3835,8 +3835,11 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
     }
     case Kind::kFailure: {
       // A restore that failed after its saved library was shown: the games stay, as after an expiry, but no load runs
-      // for the account.
+      // for the account. One that couldn't read the saved sign-in names the account saved last: its saved library is
+      // shown, with the store left inactive, so installed games stay listed (#1460) and store actions wait for a
+      // sign-in.
       if (library_ && event.restoring) library_->Reset(store);
+      if (library_ && event.restoring && event.account_key) library_->Preload(store, event.account_key);
       const auto& shown = model_.state().account(store);
       AccountUpdate update;
       // A failed sign-out leaves the account signed in, with the reason.

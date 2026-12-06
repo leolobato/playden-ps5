@@ -40,7 +40,10 @@ struct SignInAnswer {
 // the outcome only.
 class GogAccount final : public StoreAccount {
  public:
-  GogAccount(gog::Session& session, gog::SessionStore& store, std::function<void(const std::string&)> log = {});
+  // saved_account, on the worker: the account whose saved library was written last (0: none). A restore that can't
+  // read the saved sign-in names it, so that account's games stay listed (#1460).
+  GogAccount(gog::Session& session, gog::SessionStore& store, std::function<void(const std::string&)> log = {},
+             std::function<std::uint64_t()> saved_account = {});
   ~GogAccount() override;
   GogAccount(const GogAccount&) = delete;
   GogAccount& operator=(const GogAccount&) = delete;
@@ -108,6 +111,7 @@ class GogAccount final : public StoreAccount {
   gog::Session& session_;
   gog::SessionStore& store_;
   std::function<void(const std::string&)> log_;
+  std::function<std::uint64_t()> saved_account_;
 
   mutable std::mutex mutex_;
   std::condition_variable wake_;     // the worker: a job or stopping

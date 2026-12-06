@@ -57,6 +57,8 @@ struct LoadResult {
   StoredSession session;
   bool storage_full = false;
   std::string reason;
+  // The mode the session file had when Load set it back to 0600 (opened over FTP, #1460); 0: unchanged.
+  unsigned healed_mode = 0;
 };
 
 struct SaveResult {

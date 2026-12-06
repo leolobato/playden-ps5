@@ -1583,6 +1583,52 @@ void OtherStoreRestoreShowsTheSavedLibrary() {
     assert(stores.gog_library->cached_loads == 0 && !stores.Has(gog_game));
   }
 }
+// A store's saved sign-in that can't be read (#1460) names the account whose library was saved last: its saved library
+// shows, so its installed games stay listed, with the store left inactive (nothing is asked of GOG), and a notification
+// says the sign-in couldn't be read instead of a silent sign-out. With no saved account nothing loads.
+void OtherStoreFailedRestoreKeepsTheGames() {
+  const auto gog_game = GameId::Gog(1000000001);
+  const auto noticed = [](const Simulation& model) {
+    return std::any_of(model.state().notices.begin(), model.state().notices.end(), [](const Notice& notice) {
+      return notice.id == "gog-restore" && notice.message == "GOG isn't signed in" &&
+             notice.detail == "GOG sign-in couldn't be read. Sign in again.";
+    });
+  };
+  {
+    TwoStores stores;
+    auto& model = stores.model;
+    Wait(*stores.controller, [&] { return model.state().account().authentication == AuthState::SignedIn; });
+    auto failed = GogEvent(stores::AccountEventKind::kFailure, stores.gog->last_request);
+    failed.restoring = true;
+    failed.error = "GOG sign-in couldn't be read. Sign in again.";
+    failed.account_key = kGogKey;
+    stores.gog->Push(failed);
+    Wait(*stores.controller, [&] { return stores.Has(gog_game) && !model.state().library_loading; });
+    assert(model.state().account(Store::kGog).authentication == AuthState::Failed);
+    assert(model.state().account(Store::kGog).error == failed.error);
+    assert(stores.gog_library->cached_loads == 1 && stores.gog_library->refreshes == 0);
+    assert(stores.gog_library->last_account == kGogKey);
+    assert(noticed(model));
+    // A library refresh doesn't ask GOG: no sign-in to ask with.
+    model.RequestServiceAction({ServiceAction::RefreshLibrary, Store::kGog});
+    TickFor(*stores.controller, 20ms);
+    assert(stores.gog_library->refreshes == 0 && stores.Has(gog_game));
+    stores.CheckLog();
+  }
+  {
+    // No saved library: nothing loads, the notification still says why.
+    TwoStores stores;
+    auto& model = stores.model;
+    auto failed = GogEvent(stores::AccountEventKind::kFailure, stores.gog->last_request);
+    failed.restoring = true;
+    failed.error = "GOG sign-in couldn't be read. Sign in again.";
+    stores.gog->Push(failed);
+    Wait(*stores.controller, [&] { return model.state().account(Store::kGog).authentication == AuthState::Failed; });
+    TickFor(*stores.controller, 10ms);
+    assert(stores.gog_library->cached_loads == 0 && !stores.Has(gog_game));
+    assert(noticed(model));
+  }
+}
 // Steam's saved library shows while its saved sign-in restores (#1440): a finished Steam download has its name in
 // the Queue before Steam answers, and the sign-in that follows keeps those games instead of clearing them.
 void SteamRestoreShowsTheSavedLibrary() {
@@ -1649,4 +1695,4 @@ void SteamRestoreShowsTheSavedLibrary() {
     assert(!has(model) && library_backend.calls==0 && !model.state().library_offline);
   }
 }
-int main() { SteamRestoreShowsTheSavedLibrary(); OtherStoreRestoreShowsTheSavedLibrary(); GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }
+int main() { SteamRestoreShowsTheSavedLibrary(); OtherStoreRestoreShowsTheSavedLibrary(); OtherStoreFailedRestoreKeepsTheGames(); GogSignInFromTheTv(); GogSignInExpires(); GogSignInUnavailable(); GogSignOutClearsTheLibrary(); RefreshWithoutSteamRefreshesGog(); OtherStoreDetailsReachTheModel(); OtherStorePageAskedAgainAfterItsLibrary(); OtherStorePageAsksNothingAfterBack(); SteamSignOutKeepsOtherStoresLaunches(); OtherStoreAccountRestoresBesideSteam(); OtherStoreSignOutLeavesSteam(); OtherStoreExpiryKeepsTheScreen(); SteamPersonaFollowsThePreference(); StaySignedInOffKeepsTheTokenInMemory(); TitleNamesCarryTheirStore(); NoSteamSessionWithOtherGamesOpensHome(); FailedRestoreWithOtherGamesOpensHome(); OtherRestoreFailuresWithOtherGamesOpenHome(); SteamSignOutKeepsOtherGames(); PasswordSignInWithGuardCode(); PasswordFailuresAndCancel(); SlowLicenseCheckShowsAfterAFewSeconds(); CanceledStorageRetryKeepsSavedSessionIntent(); RevokedSessionCleanupRetriesAfterStorageRecovery(); StorageFailureKeepsVisibleAccount(); StorageFailureRetriesSavedSession(); ChallengeAndCancel(); AuthenticationRestoreAndSignOut(); FailedClearDoesNotSwitch(); SignInAgainKeepsTheAccount(); ExitHonorsClearWithoutStartingNewQr(); StorageFailureAndRevocation(); ConnectedLibraryAndOfflineRestart(); LicenseChangesRefreshTheLibrary(); OfflineRefreshFromTheLibraryReconnects(); ShutdownClearsLibraryBeforeSession(); RepeatedClearPreservesFirstIntent(); }

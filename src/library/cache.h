@@ -13,6 +13,9 @@ public:
     Result<LibrarySnapshot> Load(std::uint64_t account_id) const override;
     Result<void> Save(std::uint64_t account_id, const LibrarySnapshot& snapshot) const override;
     Result<void> Clear(std::uint64_t account_id) const override;
+    // The account whose saved library was written last (0: none saved). Names which account's games to list when the
+    // saved sign-in can't be read (#1460).
+    std::uint64_t LastSavedAccount() const;
     // Kept for existing callers that already hold the canonical decimal ID.
     Result<LibrarySnapshot> Load(const std::string& account_id) const;
     Result<void> Save(const std::string& account_id, const LibrarySnapshot& snapshot) const;

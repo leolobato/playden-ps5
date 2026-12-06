@@ -285,15 +285,44 @@ void Refusals() {
     CHECK(ModeOf(root / "gog") == 0755);
     CHECK(ModeOf(root / "gog/session") == 0600);
   }
-  // A session file of another mode is refused and kept.
+  // A session file whose mode was opened (a chmod over FTP, #1460) is set back to 0600 and read as usual.
+  for (const mode_t opened : {mode_t(0644), mode_t(0666), mode_t(0777)}) {
+    const auto root = FreshRoot();
+    fs::create_directory(root / "gog");
+    CHECK(::chmod((root / "gog").c_str(), 0777) == 0);
+    WriteRaw(root / "gog/session", gog::EncodeSession(Session()), opened);
+    SessionStore store(Options(root));
+    const auto loaded = store.Load();
+    CHECK(loaded.status == LoadStatus::kOk);
+    CHECK(loaded.session.refresh_token == kToken);
+    CHECK(loaded.healed_mode == opened);
+    CHECK(ModeOf(root / "gog/session") == 0600);
+    SessionStore again(Options(root));
+    CHECK(again.Load().healed_mode == 0);
+  }
+  // A second link is refused at 0600 too.
+  {
+    const auto root = FreshRoot();
+    fs::create_directory(root / "gog");
+    CHECK(::chmod((root / "gog").c_str(), 0700) == 0);
+    WriteRaw(root / "gog/session", gog::EncodeSession(Session()), 0600);
+    CHECK(::link((root / "gog/session").c_str(), (root / "other").c_str()) == 0);
+    SessionStore store(Options(root));
+    CHECK(store.Load().status == LoadStatus::kUnavailable);
+  }
+  // One with a second link is still refused, kept, and its mode left alone.
   {
     const auto root = FreshRoot();
     fs::create_directory(root / "gog");
     CHECK(::chmod((root / "gog").c_str(), 0700) == 0);
     WriteRaw(root / "gog/session", gog::EncodeSession(Session()), 0644);
+    CHECK(::link((root / "gog/session").c_str(), (root / "other").c_str()) == 0);
     SessionStore store(Options(root));
-    CHECK(store.Load().status == LoadStatus::kUnavailable);
+    const auto loaded = store.Load();
+    CHECK(loaded.status == LoadStatus::kUnavailable);
+    CHECK(loaded.reason == "file_unsafe");
     CHECK(Exists(root / "gog/session"));
+    CHECK(ModeOf(root / "gog/session") == 0644);
   }
   // A user root that isn't absolute and normalized is refused.
   {

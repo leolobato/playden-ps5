@@ -22,7 +22,8 @@ struct AccountEvent {
   // The account worker's own session generation, for the log.
   std::uint64_t generation = 0;
   // Names the account's files (a hash), never the store's user ID; 0 when signed out. kExpired: the account whose
-  // saved library may still be shown, or 0. kRestoring: the saved sign-in's account.
+  // saved library may still be shown, or 0. kRestoring: the saved sign-in's account. kFailure while restoring: the
+  // account whose library was saved last, whose games stay listed (#1460), or 0.
   std::uint64_t account_key = 0;
   std::string display_name;        // shown in Settings, never logged
   std::string user_id;             // only for log redaction; never reaches the model or a log
