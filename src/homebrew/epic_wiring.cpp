@@ -1,4 +1,4 @@
-// epic_wiring.cpp - Epic Games Store in the Mac and PS5 apps, behind the epic-store line.
+// epic_wiring.cpp - Epic Games Store in the Mac and PS5 apps, behind the epic_store feature.
 // Copyright (c) 2026 Playden contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "homebrew/epic_wiring.hpp"

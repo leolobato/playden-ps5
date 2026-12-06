@@ -99,9 +99,9 @@ against the list's sizes and SHA-256s; the nightly carries its own kit pin, as a
 downloads its own kit from there when the console lacks it. For a console test, `updates.json` and its zips can go in
 `dev/update-local/` like a release.
 The `epic-store` line turns on the Epic Games Store: the Epic sign-in (at start and in Settings › Accounts), the Epic
-games in the Library with their filter and collections, and their installs and updates. It is on by default in nightlies and
-local dev builds; releases need the line. Without it Playden starts no Epic service and loads no saved Epic
-library (`MakeEpicServices` returns none).
+games in the Library with their filter and collections, and their installs and updates. It is on in every build since
+0.13.0; the line is still accepted. When `epic_store` is false Playden starts no Epic service and loads no saved
+Epic library (`MakeEpicServices` returns none).
 
 `FAKE77031` is allocated to Playden. Do not use it for another application.
 

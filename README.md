@@ -55,6 +55,8 @@ private Windows environment and its own tile on the PS5 Home screen.
   own. See [Online play](#online-play-experimental).
 - **GOG games (experimental).** Sign in to GOG from your phone, and your GOG games join the Library next to your
   Steam games. They install, update and play like Steam games. See [GOG store](docs/gog-store.md).
+- **Epic Games Store games (experimental).** Sign in to Epic from your phone, and your Epic Windows games join the
+  Library. They install, update and play like Steam games.
 - **Rockstar games (experimental).** Grand Theft Auto IV and Grand Theft Auto V Legacy run through Rockstar's launcher
   after you sign in to your Rockstar Games account in Settings › Accounts › Publishers. They need Steam features =
   Offline emulation. Other Rockstar games don't work yet.
@@ -68,7 +70,6 @@ See the [compatibility list](COMPATIBILITY.md) for the games we have tested.
 ### Planned
 
 - Steam game updates
-- Other stores (Epic)
 - Support for more game launchers (EA, Ubisoft) and more Rockstar games
 - Community recipes in the preset chooser
 

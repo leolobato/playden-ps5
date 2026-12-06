@@ -1,5 +1,5 @@
 #pragma once
-// epic_wiring.hpp - Epic Games Store in the Mac and PS5 apps, behind features.txt's epic-store line: the shared
+// epic_wiring.hpp - Epic Games Store in the Mac and PS5 apps, behind the epic_store feature (features.txt): the shared
 // session store, the token owner, the account worker, the saved library, the library source and the details source.
 // Copyright (c) 2026 Playden contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
@@ -36,7 +36,7 @@ namespace playden::homebrew {
 class Simulation;
 
 struct EpicWiringConfig {
-  bool enabled = false;        // features.txt's epic-store line
+  bool enabled = false;        // the epic_store feature
   bool stay_signed_in = true;  // "Stay signed in" as saved at startup
   bool fetch_remote_config = true;
   std::string user_root;       // absolute, no link: <user root>/epic holds session, client-config and catalog
@@ -102,7 +102,7 @@ class EpicServices {
 std::unique_ptr<EpicServices> MakeEpicServices(EpicWiringConfig config);
 
 // Settings › Stay signed in changed. With Epic's services running (services non-null) the account moves its session.
-// Without them (no epic-store line) a session saved while Epic was on is deleted at once when stay is false, so it
+// Without them (epic_store off) a session saved while Epic was on is deleted at once when stay is false, so it
 // can't outlive the setting until the next start.
 void ApplyEpicStaySignedIn(EpicServices* services, bool stay, const std::string& user_root,
                            const std::string& log_directory);
