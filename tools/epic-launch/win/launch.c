@@ -80,6 +80,7 @@ IMPORT BOOL WINAPI WinHttpSetTimeouts(HINTERNET, int, int, int, int);
 #define FILE_SHARE_READ 1ul
 #define FILE_SHARE_WRITE 2ul
 #define FILE_SHARE_DELETE 4ul
+#define CREATE_NEW 1ul
 #define CREATE_ALWAYS 2ul
 #define OPEN_EXISTING 3ul
 #define INVALID_HANDLE ((HANDLE)(intptr_t)-1)
@@ -351,7 +352,8 @@ static int WriteAtomicFile(const WCHAR* path, const void* bytes, size_t size) {
   tmp[slash + sizeof(suffix) - 1] = 0;
 
   DeleteFileW(tmp);
-  HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+  /* A new file only: one left behind (by another user, or opened to everyone) never receives a credential. */
+  HANDLE h = CreateFileW(tmp, GENERIC_WRITE, 0, 0, CREATE_NEW, 0, 0);
   if (h == INVALID_HANDLE) {
     LogStep("atomic_write open_err=", GetLastError(), 0, 0);
     return 0;
@@ -514,8 +516,9 @@ void Entry(void) {
   g_log = CreateFileW(L"C:\\playden\\epic-launch.log", GENERIC_WRITE, FILE_SHARE_READ, 0, CREATE_ALWAYS, 0, 0);
   LogText("epic-launch start");
 
-  /* Clean up any previous ownership token before doing anything else. */
+  /* Clean up any previous ownership token (and the temporary file a cut-short write leaves) before anything else. */
   DeleteFileW(L"C:\\playden\\epic.ovt");
+  DeleteFileW(L"C:\\playden\\.session.tmp");
 
   size_t n = 0;
   DWORD io_err = 0;
@@ -793,12 +796,17 @@ retry_launch:
                               g_io_buf, 262144, &n, &status);
     ElcWipe(g_hdr_buf, sizeof(g_hdr_buf));
     ElcWipe(g_form_buf, sizeof(g_form_buf));
-    if (!ovt_ok || status != 200 || n == 0 || !WriteAtomicFile(L"C:\\playden\\epic.ovt", g_io_buf, n)) {
+    const int fetched = ovt_ok && status == 200 && n > 0;
+    if (!fetched || !WriteAtomicFile(L"C:\\playden\\epic.ovt", g_io_buf, n)) {
+      /* The status and size only: the body is the token, or Epic's error naming the account. HttpsRequest sets the
+       * status before it reads the body, so a read that failed still shows what Epic answered. */
+      LogStep(fetched ? "ovt_write_failed bytes=" : "ovt_failed status=", fetched ? n : status, "ok=", ovt_ok);
       ElcWipe(g_io_buf, 262144);
       ElcWipe(exchange_code, sizeof(exchange_code));
       ElcWipeRefresh(&g_refresh);
       ElcWipeSession(&g_session);
-      TitleNotify("Epic needs to be online to start this game.");
+      TitleNotify(fetched ? "Playden couldn't save this game's Epic ownership token. Try again in a moment."
+                          : "Epic needs to be online to start this game.");
       if (g_log != INVALID_HANDLE) CloseHandle(g_log);
       ExitProcess(0);
     }
@@ -815,14 +823,17 @@ retry_launch:
   ElcWipe(&g_client, sizeof(g_client));
 
   if (cmd_len == 0) {
+    if (ovt_win_path) DeleteFileW(L"C:\\playden\\epic.ovt");
     LogText("cmdline_format failed=1");
     TitleNotify("This game's launch arguments are too long.");
     if (g_log != INVALID_HANDLE) CloseHandle(g_log);
     ExitProcess(1);
   }
 
-  SpawnChainedGame(&g_cfg, g_cmd_buf);
+  const int spawned = SpawnChainedGame(&g_cfg, g_cmd_buf);
   ElcWipe(g_cmd_buf, sizeof(g_cmd_buf));
+  /* No game will read the token: it goes now rather than waiting for Playden's next start. */
+  if (!spawned && ovt_win_path) DeleteFileW(L"C:\\playden\\epic.ovt");
   LogText("epic-launch exit");
   if (g_log != INVALID_HANDLE) CloseHandle(g_log);
   ExitProcess(0);

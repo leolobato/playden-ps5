@@ -277,15 +277,17 @@ void TestStageAndBottleConfig(const fs::path& bundled_exe, const fs::path& scrat
     CHECK(!RenderEpicLaunchConfig(edge, &edge_text, &reason));
   }
 
-  // Touch epic.ovt and verify RemoveEpicOwnershipToken & RemoveEpicLaunchFiles clean up properly.
-  {
-    FILE* fp = std::fopen((prefix / "drive_c/playden/epic.ovt").c_str(), "wb");
+  // Touch epic.ovt (and the temporary file a cut-short write leaves) and verify RemoveEpicOwnershipToken &
+  // RemoveEpicLaunchFiles clean up properly.
+  for (const char* name : {"epic.ovt", ".session.tmp"}) {
+    FILE* fp = std::fopen((prefix / "drive_c/playden" / name).c_str(), "wb");
     CHECK(fp != nullptr);
     std::fwrite("ovt", 1, 3, fp);
     std::fclose(fp);
   }
   CHECK(RemoveEpicOwnershipToken(prefix));
   CHECK(!fs::exists(prefix / "drive_c/playden/epic.ovt"));
+  CHECK(!fs::exists(prefix / "drive_c/playden/.session.tmp"));
   CHECK(fs::exists(cfg_path));
   CHECK(RemoveEpicLaunchFiles(prefix));
   CHECK(!fs::exists(cfg_path));

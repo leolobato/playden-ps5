@@ -47,6 +47,7 @@
 #include "steam/secret.h"
 #include "runtime/writable_folders.h"
 #include "runtime/title_parameters.h"
+#include "platform/data_roots.h"
 #include "platform/managed_file_lock.h"
 #include "steam/backend/cloud_mapping.h"
 #include "steam/backend/json.h"
@@ -7769,6 +7770,10 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
     std::uint32_t runtime_number, const std::string& name, const std::string& operation_id) {
   const auto kept = bottle.parent_path() / (install_id + kKeptSuffix);
   DropOnlineSession(bottle);
+  // An Epic ownership token left by a start that never finished is an entitlement: never kept, and never opened to
+  // everyone with the rest of the bottle.
+  if (!rt::RemoveEpicOwnershipToken(bottle / "library/prefixes/game"))
+    Log("epic ownership token " + bottle.filename().string() + " could not be removed from the kept bottle");
   std::error_code error;
   struct stat info{};
   const bool restored = lstat((bottle / kRestoredMarker).c_str(), &info) == 0;
@@ -7851,6 +7856,9 @@ void RuntimeHost::OpenKeptBottle(const std::filesystem::path& folder, const std:
   options.private_paths = {};
   options.open_private_folders = true;
   for (const auto& path : rt::PrivateProfilePaths()) options.private_paths.push_back(profile / path);
+  options.keep_file = [](const std::filesystem::path& relative) {
+    return platform::data_roots::IsSecretFile(relative.filename().string());
+  };
   const auto opened = rt::OpenTreeToEveryone(folder, options);
   if (!opened.ok || opened.skipped || opened.truncated)
     Log("kept bottle not fully opened path=" + folder.string() + " changed=" + std::to_string(opened.changed) +

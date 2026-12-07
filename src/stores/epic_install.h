@@ -45,8 +45,6 @@ class EpicInstallRunner final : public installs::InstallRunner {
  public:
   static constexpr const char* kWaitingForSignIn = "Downloads paused · Sign in to Epic";
   static constexpr const char* kWaitingForEpic = "Waiting to reach Epic. It tries again by itself.";
-  static constexpr const char* kOwnershipTokenUnsupported =
-      "Epic games that use an ownership token aren't supported yet.";
   static constexpr const char* kPartnerLauncherUnsupported =
       "Requires a third-party launcher that Playden can't run.";
   static constexpr const char* kChunkUnavailable = "Epic's download for this game is incomplete. Try again later.";
@@ -56,7 +54,6 @@ class EpicInstallRunner final : public installs::InstallRunner {
   struct Tuning {
     int parallel = epic::kDefaultParallel;
     epic::ChunkPause pause;
-    bool allow_ownership_token = false;
   };
 
   EpicInstallRunner(epic::Session& session, std::function<epic::Transport()> make_transport,

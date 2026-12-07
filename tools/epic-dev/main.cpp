@@ -440,7 +440,7 @@ int Owned(const std::string& data, const std::string& ca) {
     std::string exe = "-";
     std::string prereq = "-";  // the manifest's prerequisite installer (Phase 3 T1)
     std::map<std::string, std::uint64_t> tag_bytes;  // install tag -> bytes of the files carrying it (Phase 5)
-    if (!hidden && !item.requires_ownership_token) {
+    if (!hidden) {
       auto loc = epic::FetchManifestLocation(transport, config, a.namespace_id, a.catalog_item_id, a.app_name,
                                              tokens.access_token, cancel);
       if (loc.status == epic::ApiStatus::kOk) {

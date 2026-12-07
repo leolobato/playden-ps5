@@ -8,7 +8,7 @@
 // An installed game (SetInstalled) whose record has `epic`: update.newer when the build Epic names now (its build
 // version or its manifest's SHA-1) differs from the record's; builds are compared as opaque strings. update.target is
 // epic::UpdateTarget of that build. No update when the game is not installed, its record has no `epic`, or it isn't
-// installable now (an ownership-token game is refused as its install is).
+// installable now.
 //
 // CheckInstalled asks again for installed games, behind every page's request, and CheckProgress counts them as
 // GogDetailsSource's check does: asked when the worker takes one, answered when Pump hands its answer out, failed when
@@ -58,8 +58,6 @@ class EpicDetailsSource final : public DetailsSource {
   static constexpr const char* kNoWindowsReason = "Epic has no Windows version of this game to install.";
   static constexpr const char* kPartnerLauncherReason =
       "This Epic game uses a separate launcher and can't be installed here.";
-  static constexpr const char* kOwnershipTokenUnsupportedReason =
-      "Epic games that use an ownership token aren't supported yet.";
   static constexpr std::size_t kMaximumPending = 64;
   static constexpr std::size_t kMaximumEvents = 64;
   static constexpr std::size_t kWorkerStackBytes = 1024 * 1024;

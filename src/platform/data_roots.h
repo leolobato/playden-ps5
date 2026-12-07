@@ -81,6 +81,7 @@ inline const std::vector<std::string>& SecretFileNames() {
       "account-token",    // community recipes account (user/community-recipes/)
       "session",          // GOG and Epic sign-ins (user/gog/, user/epic/)
       "client-config",    // Epic client override cache (user/epic/)
+      "epic.ovt",         // an Epic ownership token, while its game starts (a bottle's drive_c/playden/)
       // Publisher sign-ins (user/state/), runtime::PublisherAccountFileName
       "publisher-account-rockstar.v1",
       // Parked publishers: no build signs in to them now, but a file from a test build stays owner-only.

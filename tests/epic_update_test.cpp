@@ -13,7 +13,7 @@
 // - the result: changed and new files in place, unchanged files never downloaded, deleted files gone, a changed
 //   launch executable in the record, the files-changed marker, no work folder left;
 // - without an installed plan the files on disk are compared instead (a file the player changed is staged);
-// - Discard deletes a canceled staging; ownership-token games are refused as their installs are.
+// - Discard deletes a canceled staging; ownership-token games update as other games do.
 
 #include "epic/catalog_cache.h"
 #include "epic/chunk.h"
@@ -897,30 +897,29 @@ int main(int argc, char** argv) {
     fs::remove_all(big);
   }
 
-  // 8. An ownership-token game's update is refused as its install is, before anything is made or fetched.
+  // 8. An ownership-token game updates as other games do, and its record still says it needs the token.
   {
     const fs::path token_game = games / "token";
     {
       std::lock_guard<std::mutex> lk(stub.mu);
       stub.build = one;
+      stub.ownership_token = true;
     }
     CHECK(runner.Install(id, token_game.string(), {}, no_cancel, {}, {}).ok);
-    auto record = Record(token_game);
-    CHECK(record && record->epic);
-    auto epic_record = *record->epic;
-    epic_record.ownership_token = true;
-    std::vector<installs::RecordedLaunch> launches = record->launches;
-    WriteAll(token_game / installs::kInstallRecordName,
-             installs::FormatEpicInstallRecord(id, record->install_bytes, 6, record->language,
-                                               epic_record, launches));
+    CHECK(Record(token_game) && Record(token_game)->epic && Record(token_game)->epic->ownership_token);
     {
       std::lock_guard<std::mutex> lk(stub.mu);
       stub.build = two;
-      stub.gets.clear();
     }
-    const auto refused = runner.Update(id, token_game.string(), {}, no_cancel, {}, {}, always);
-    CHECK(!refused.ok && refused.failure == stores::EpicInstallRunner::kOwnershipTokenUnsupported);
-    CHECK(!fs::exists(token_game / ".playden-update") && stub.gets.empty());
+    CHECK(runner.Update(id, token_game.string(), {}, no_cancel, {}, {}, always).ok);
+    CheckFiles(token_game, two);
+    const auto updated = Record(token_game);
+    CHECK(updated && updated->epic && updated->epic->ownership_token && updated->epic->build_version == "2.0.0");
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.ownership_token = false;
+    }
+    fs::remove_all(token_game);
   }
 
   // 9. Through the install service: an update job runs the runner's Update and the game is listed as updated.

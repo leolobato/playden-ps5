@@ -460,10 +460,6 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     token.Wipe();
     return not_installable(kPartnerLauncherReason, "partner_launcher");
   }
-  if (catalog->requires_ownership_token) {
-    token.Wipe();
-    return not_installable(kOwnershipTokenUnsupportedReason, "ownership_token_unsupported");
-  }
 
   auto cfg = session_.config();
   auto loc = epic::FetchManifestLocation(transport_, cfg, asset.namespace_id, asset.catalog_item_id, asset.app_name,

@@ -14,13 +14,15 @@
 namespace playden::runtime {
 
 // Pinned SHA-256 of runtime/epic-launch/epic-launch.exe (tools/epic-launch/build.sh prints it).
-inline constexpr const char* kEpicLaunchSha256 = "652c305f4a13d5bb34ec34ef6f122adbf84dd5d0a67534afa8f23dd144c7be9c";
+inline constexpr const char* kEpicLaunchSha256 = "cf81f1fca8fe91421101ddbed3a4a795d9a0bbdf18f2bf644663266083fcd609";
 
 // Relative path of the staged launcher inside an Epic game folder, as RenderProsperoProfile names it.
 inline constexpr const char* kEpicLauncherRelativePath = ".playden-epic/epic-launch.exe";
 
 inline constexpr const char* kEpicLaunchConfigFile = "epic-launch.txt";
 inline constexpr const char* kEpicOwnershipTokenFile = "epic.ovt";
+// epic-launch.exe writes the token through this file beside it (WriteAtomicFile): a run cut short can leave it.
+inline constexpr const char* kEpicOwnershipTokenTemporary = ".session.tmp";
 
 struct EpicLaunchSpec {
   std::string executable_rel;         // relative to game root ('/' or '\' separated)
@@ -84,7 +86,8 @@ bool DropStagedEpicLaunchConfig(const std::filesystem::path& prefix);
 // Removes epic-launch.txt (and any stale epic.ovt) from <prefix>/drive_c/playden. True when none remains.
 bool RemoveEpicLaunchFiles(const std::filesystem::path& prefix);
 
-// Removes any single-use <prefix>/drive_c/playden/epic.ovt left after a game run. True when none remains.
+// Removes any single-use <prefix>/drive_c/playden/epic.ovt (and its temporary file) left after a game run. True when
+// none remains.
 bool RemoveEpicOwnershipToken(const std::filesystem::path& prefix);
 
 // Verifies `source_exe` against `expected_sha256`, stages it at `<game_root>/.playden-epic/epic-launch.exe`, and

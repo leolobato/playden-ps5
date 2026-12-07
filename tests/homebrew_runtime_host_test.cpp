@@ -5883,6 +5883,9 @@ void RemovesTitleKeepingSaves() {
     CHECK(!fixture.registered && *remover_calls == 2);
     // Valve's Steam client's saved sign-in (an Online game) does not stay in a bottle kept without its game.
     Write(bottle / client_token, "\"MachineUserConfigStore\"\n", 0600);
+    // Nor does an Epic ownership token left by a start cut short, or its temporary file.
+    Write(bottle / "library/prefixes/game/drive_c/playden/epic.ovt", "entitlement", 0600);
+    Write(bottle / "library/prefixes/game/drive_c/playden/.session.tmp", "entitlement", 0600);
     // The runtime kit's Windows folder (about 480 MB on the console) is not kept with the saves (#1450): the next
     // install makes it again, and brings back only the Windows user folders. Nor does it count in the kept size.
     const auto windows = fs::path("library/prefixes/game/drive_c/windows");
@@ -5894,6 +5897,8 @@ void RemovesTitleKeepingSaves() {
     CHECK(!removed.removal_failures.count(220) && removed.installs.empty());
     CHECK(*remover_calls == 2);  // the console no longer listed the title: never sent again
     CHECK(!fs::exists(bottle) && Read(kept / save) == "player-save" && !fs::exists(kept / client_token));
+    CHECK(!fs::exists(kept / "library/prefixes/game/drive_c/playden/epic.ovt"));
+    CHECK(!fs::exists(kept / "library/prefixes/game/drive_c/playden/.session.tmp"));
     CHECK(removed.kept_bottles.size() == 1 && removed.kept_bottles[0].runtime_number == 220);
     CHECK(removed.kept_bottles[0].name == "Half-Life 2" && removed.kept_bottles[0].kept_at == 1760000000);
     CHECK(removed.kept_bottles[0].bytes > 0 && removed.kept_bottles[0].bytes < system_file.size());

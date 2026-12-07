@@ -192,7 +192,8 @@ int main(int argc, char** argv) {
       return Json(200,
                   R"({"22222222222222222222222222222222":{"id":"22222222222222222222222222222222","namespace":"ns2","title":"Maneater","description":"Eat, explore and evolve.","categories":[{"path":"games"}],"customAttributes":{"OwnershipToken":{"value":"true"}}}})");
     }
-    if (req.url.find("/launcher/api/public/assets/v2/platform/Windows/namespace/ns1/") != std::string::npos) {
+    if (req.url.find("/launcher/api/public/assets/v2/platform/Windows/namespace/ns1/") != std::string::npos ||
+        req.url.find("/launcher/api/public/assets/v2/platform/Windows/namespace/ns2/") != std::string::npos) {
       return Json(200, std::string(R"({"elements":[{"appName":"Game1App","buildVersion":"1.2.3","hash":")") +
                            manifest_sha1 +
                            R"(","manifests":[{"uri":"https://epicgames-download1.akamaized.net/Builds/test.manifest","queryParams":[{"name":"f_token","value":"secret"}]}]}]})");
@@ -288,7 +289,7 @@ int main(int argc, char** argv) {
   CHECK(offline.collections == complete.collections);
 
   // Details: Game1 computes unique-chunk download (1024) vs file install (8192) and strips leading '/';
-  // Game2Ovt reports ownership-token "not supported yet"!
+  // Game2Ovt needs an ownership token at each start and installs like any other game.
   {
     std::lock_guard<std::mutex> lk(mu);
     outage = false;
@@ -326,8 +327,8 @@ int main(int argc, char** argv) {
 
   details.RequestFirst(GameId{Store::kEpic, kGame2Ovt}, 1);
   const auto d2 = WaitDetails(details);
-  CHECK(d2.available && !d2.windows_installable);
-  CHECK(d2.reason.find("not supported") != std::string::npos || d2.reason.find("aren't supported") != std::string::npos);
+  CHECK(d2.available && d2.windows_installable && d2.reason.empty());
+  CHECK(d2.download_bytes == 1024u && d2.install_bytes == 8192u);
 
   details.Shutdown();
 

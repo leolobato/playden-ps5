@@ -70,8 +70,6 @@ class EpicInstaller {
     std::string seed_list;        // optional .playden-files path to preserve case on updates
     bool use_selected_tags = false;
     std::vector<std::string> selected_tags;
-    // Phase 6 enables ownership-token games; Phase 3 keeps this false so install refuses before downloading.
-    bool allow_ownership_token = false;
     // Stage an update of the game installed at `root` (see the top of this file) instead of installing.
     bool update = false;
   };
@@ -95,7 +93,6 @@ class EpicInstaller {
       kNoBuild,
       kNotOwned,
       kPartnerLauncher,
-      kOwnershipTokenUnsupported,
       kChunkUnavailable,  // a chunk every CDN says is missing, or still refused after the links were refreshed
     };
     Error error = Error::kProtocol;

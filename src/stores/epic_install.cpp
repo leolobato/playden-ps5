@@ -55,7 +55,6 @@ const char* InstallerFailure(Error error) {
     case Error::kNoBuild: return "Epic has no Windows version of this game to install.";
     case Error::kNotOwned: return "Epic says this account doesn't own this game.";
     case Error::kPartnerLauncher: return EpicInstallRunner::kPartnerLauncherUnsupported;
-    case Error::kOwnershipTokenUnsupported: return EpicInstallRunner::kOwnershipTokenUnsupported;
     case Error::kChunkUnavailable: return EpicInstallRunner::kChunkUnavailable;
     case Error::kNone:
     case Error::kCanceled:
@@ -77,7 +76,6 @@ const char* ErrorName(Error error) {
     case Error::kNoBuild: return "no_build";
     case Error::kNotOwned: return "not_owned";
     case Error::kPartnerLauncher: return "partner_launcher";
-    case Error::kOwnershipTokenUnsupported: return "ownership_token";
     case Error::kChunkUnavailable: return "chunk_unavailable";
   }
   return "protocol";
@@ -337,7 +335,6 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
   epic::EpicInstaller::Target target;
   target.catalog_item_id = id.value;
   target.root = root;
-  target.allow_ownership_token = tuning_.allow_ownership_token;
 
   auto installer = MakeInstaller();
   const auto outcome = installer.Run(
@@ -440,11 +437,6 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
     result.failure = kCantUpdate;
     return result;
   }
-  if (record->epic->ownership_token && !tuning_.allow_ownership_token) {
-    Log(game + " step=plan result=ownership_token_unsupported");
-    result.failure = kOwnershipTokenUnsupported;
-    return result;
-  }
   std::string language = record->language;
   if (language.empty()) language = "english";
 
@@ -487,7 +479,6 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
     target.catalog_item_id = id.value;
     target.root = root;
     target.update = true;
-    target.allow_ownership_token = tuning_.allow_ownership_token;
     auto installer = MakeInstaller();
     const auto outcome = installer.Run(target, cancel, [&](const epic::EpicInstaller::Progress& p) {
       if (!downloading.exchange(true) && step) step(InstallStep::kDownloading);

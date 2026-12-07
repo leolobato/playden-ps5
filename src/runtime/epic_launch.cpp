@@ -295,11 +295,12 @@ bool DropStagedEpicLaunchConfig(const std::filesystem::path& prefix) {
 
 bool RemoveEpicLaunchFiles(const std::filesystem::path& prefix) {
   return RemoveBottleFiles(prefix,
-                           {kEpicLaunchConfigFile, kConfigTemporaryName, kConfigStagedName, kEpicOwnershipTokenFile});
+                           {kEpicLaunchConfigFile, kConfigTemporaryName, kConfigStagedName, kEpicOwnershipTokenFile,
+                            kEpicOwnershipTokenTemporary});
 }
 
 bool RemoveEpicOwnershipToken(const std::filesystem::path& prefix) {
-  return RemoveBottleFiles(prefix, {kEpicOwnershipTokenFile});
+  return RemoveBottleFiles(prefix, {kEpicOwnershipTokenFile, kEpicOwnershipTokenTemporary});
 }
 
 bool StageEpicLauncher(const std::filesystem::path& source_exe, const std::filesystem::path& game_root,

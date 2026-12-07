@@ -2,7 +2,8 @@
 // End-to-end tests for EpicInstaller and EpicInstallRunner (host and PLAYDEN_PLATFORM_PS5=1 _native_policy):
 // - Multi-chunk, shared-chunk, zlib-compressed, uncompressed, AES-256 encrypted, and 0-byte file assembly
 // - Secret-free .playden-epic/plan & clean install.log (zero CDN query tokens or AES keys persisted/logged)
-// - Refusal of bad manifest SHA-1, bad chunk SHA-1, and ownership-token / partner-launcher titles before download
+// - Refusal of bad manifest SHA-1, bad chunk SHA-1, and partner-launcher titles before download; ownership-token
+//   titles install, and their record says they need the token
 // - Resume after cancel AND simulated power loss before journal commit (torn journal line + half-written file)
 // - Live buildVersion / manifest SHA-1 change mid-download -> clean re-plan
 // - CDN failover (primary 503 -> secondary 200) and CDN 403 expired link refresh mid-download
@@ -428,13 +429,22 @@ int main(int argc, char** argv) {
   tuning.pause = [](std::uint32_t, const std::atomic<bool>&) {};
   runner.SetTuning(tuning);
 
-  // 1. Ownership-token and partner-launcher games are refused BEFORE downloading any chunk!
+  // 1. An ownership-token game installs, and its record says it needs the token (and Epic online) at each start.
   {
-    stub.chunk_gets = 0;
     const auto ovt_res =
         runner.Install(GameId::Epic(kOvtCatalogId), (vol_internal / "ovt").string(), {}, no_cancel, {}, {});
-    CHECK(!ovt_res.ok && ovt_res.failure == stores::EpicInstallRunner::kOwnershipTokenUnsupported);
-    CHECK(stub.chunk_gets == 0);
+    CHECK(ovt_res.ok);
+    const auto ovt_rec =
+        installs::ReadInstallRecord((vol_internal / "ovt" / installs::kInstallRecordName).string());
+    CHECK(ovt_rec && ovt_rec->epic);
+    CHECK(ovt_rec->epic->ownership_token && !ovt_rec->epic->can_run_offline);
+    CHECK(ovt_rec->epic->catalog_item_id == kOvtCatalogId && ovt_rec->epic->namespace_id == "ds_ns");
+    fs::remove_all(vol_internal / "ovt");
+  }
+
+  // Partner-launcher games are refused BEFORE downloading any chunk!
+  {
+    stub.chunk_gets = 0;
 
     const auto partner_res =
         runner.Install(GameId::Epic(kPartnerCatalogId), (vol_internal / "ea").string(), {}, no_cancel, {}, {});

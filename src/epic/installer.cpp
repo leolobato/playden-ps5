@@ -991,12 +991,6 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       log("epic %s step=plan result=partner_launcher", job_kind);
       return;
     }
-    if (catalog.requires_ownership_token && !target.allow_ownership_token) {
-      tok.Wipe();
-      out.error = Error::kOwnershipTokenUnsupported;
-      log("epic %s step=plan result=ownership_token_unsupported", job_kind);
-      return;
-    }
 
     // 3. Fetch fresh ManifestLocation (CDN base URLs + in-memory chunk encryption keys).
     ManifestLocation location;
