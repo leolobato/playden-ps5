@@ -5,6 +5,9 @@
 // Plans once into .playden-epic/plan (secret-free), fetches each unique referenced chunk once across bounded workers,
 // writes slices into target files, verifies whole-file SHA-1 + byte size before committing to .playden-download/epic-journal,
 // and refreshes ManifestLocation on CDN 401/403 link expiry. Never persists or logs CDN tokens or AES keys.
+// The journal also names each slice written, with its SHA-1: a resume keeps the slices of a file left half written that
+// still read back as written, and fetches only the rest (#1469). It reads the saved plan and journal before Epic is
+// asked anything, so its first progress already counts what it keeps.
 //
 // With Target::update it stages an update of the game installed at <root> instead (stores/epic_update.h puts it in
 // place), and never changes the installed game:
@@ -133,6 +136,11 @@ class EpicInstaller {
 
   Outcome Run(const Target& target, const std::atomic<bool>& cancel,
               const std::function<void(const Progress&)>& progress = {});
+
+  // What resuming `target` would keep, by its saved plan and journal alone (no network, no read-back of the kept parts):
+  // what the Queue shows while the session is still being restored. Nothing when there is no plan of this game, or an
+  // update with no staged list yet. Run checks the parts on the drive and reports again.
+  static std::optional<Progress> SavedProgress(const Target& target);
 
  private:
   Hooks hooks_;

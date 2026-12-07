@@ -4,6 +4,8 @@
 #include "epic/path_rules.h"
 
 #include <charconv>
+#include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstring>
 #include <fcntl.h>
@@ -406,27 +408,112 @@ bool AppendVerifiedFileJournal(std::FILE* journal_fp, int journal_fd, std::size_
   return ::fsync(journal_fd) == 0;
 }
 
-std::vector<bool> ReadVerifiedFileJournal(const std::string& journal_path, const std::vector<PlanEntry>& entries) {
-  std::vector<bool> done(entries.size(), false);
-  HeapLineReader reader(journal_path);
-  if (!reader.open()) return done;
+bool AppendPartJournal(std::FILE* journal_fp, std::size_t file_index, std::size_t part_index, const Sha1Digest& slice_sha1) {
+  if (!journal_fp) return false;
+  char line[96];
+  const int n = std::snprintf(line, sizeof(line), "p\t%zu\t%zu\t%s\n", file_index, part_index, DigestHex(slice_sha1).c_str());
+  if (n <= 0 || static_cast<std::size_t>(n) >= sizeof(line)) return false;
+  if (std::fwrite(line, 1, static_cast<std::size_t>(n), journal_fp) != static_cast<std::size_t>(n)) return false;
+  return std::fflush(journal_fp) == 0;
+}
 
+bool AppendDroppedFileJournal(std::FILE* journal_fp, int journal_fd, std::size_t file_index) {
+  if (!journal_fp || journal_fd < 0) return false;
+  const std::string line = "x\t" + std::to_string(file_index) + "\n";
+  if (std::fwrite(line.data(), 1, line.size(), journal_fp) != line.size()) return false;
+  if (std::fflush(journal_fp) != 0) return false;
+  return ::fsync(journal_fd) == 0;
+}
+
+ResumeJournal ReadResumeJournal(const std::string& journal_path, const std::vector<PlanEntry>& entries) {
+  ResumeJournal out;
+  out.verified.assign(entries.size(), false);
+  HeapLineReader reader(journal_path);
+  if (!reader.open()) return out;
+
+  // A file's parts leave the list when its `f` or `x` line comes, so it holds only the files being written at once
+  // (one flat list, 28 bytes a part: no tree, no second copy).
+  auto& parts = out.parts;
+  const auto drop_file = [&parts](std::uint32_t file) {
+    parts.erase(std::remove_if(parts.begin(), parts.end(), [file](const auto& p) { return p.first.file == file; }),
+                parts.end());
+  };
   std::string line;
   bool complete = false;
   while (reader.Next(&line, &complete)) {
     if (!complete) break;  // Ignore a torn last line from an interrupted write / power loss.
     const auto f = SplitTabs(line);
-    if (f.size() != 4 || f[0] != "f") continue;
-    std::uint64_t idx = 0, sz = 0;
-    Sha1Digest sha1{};
-    if (!ParseU64(f[1], &idx) || idx >= entries.size() || !ParseU64(f[2], &sz) || !ParseSha1Digest(f[3], &sha1))
-      continue;
+    std::uint64_t idx = 0;
+    if (f.size() < 2 || !ParseU64(f[1], &idx) || idx >= entries.size() || entries[idx].directory) continue;
     const auto& entry = entries[static_cast<std::size_t>(idx)];
-    if (!entry.directory && entry.size == sz && entry.sha1 == sha1) {
-      done[static_cast<std::size_t>(idx)] = true;
+    const auto file = static_cast<std::uint32_t>(idx);
+    if (f[0] == "f" && f.size() == 4) {
+      std::uint64_t sz = 0;
+      Sha1Digest sha1{};
+      if (!ParseU64(f[2], &sz) || !ParseSha1Digest(f[3], &sha1)) continue;
+      if (entry.size == sz && entry.sha1 == sha1) {
+        out.verified[file] = true;
+        drop_file(file);
+      }
+    } else if (f[0] == "p" && f.size() == 4) {
+      std::uint64_t part = 0;
+      Sha1Digest sha1{};
+      if (out.verified[file] || !ParseU64(f[2], &part) || part >= entry.parts.size() || !ParseSha1Digest(f[3], &sha1))
+        continue;
+      parts.emplace_back(ResumeJournal::PartKey{file, static_cast<std::uint32_t>(part)}, sha1);
+    } else if (f[0] == "x" && f.size() == 2) {
+      // Written again from the start: an earlier `f` no longer holds either.
+      out.verified[file] = false;
+      drop_file(file);
     }
   }
-  return done;
+  // One entry per part, the last line winning (a part is written once per run; stable_sort keeps the lines' order).
+  std::stable_sort(parts.begin(), parts.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+  std::size_t kept = 0;
+  for (std::size_t i = 0; i < parts.size(); ++i) {
+    if (i + 1 < parts.size() && !(parts[i].first < parts[i + 1].first)) continue;
+    parts[kept++] = parts[i];
+  }
+  parts.resize(kept);
+  parts.shrink_to_fit();
+  return out;
+}
+
+bool TrimTornJournalTail(const std::string& journal_path) {
+  const int fd = ::open(journal_path.c_str(), O_RDWR | O_NOFOLLOW | O_CLOEXEC);
+  if (fd < 0) return errno == ENOENT;
+  struct stat st {};
+  if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+    ::close(fd);
+    return false;
+  }
+  off_t end = st.st_size;
+  char buf[4096];
+  bool ok = true;
+  while (end > 0) {
+    const off_t from = end > static_cast<off_t>(sizeof(buf)) ? end - static_cast<off_t>(sizeof(buf)) : 0;
+    const ssize_t n = ::pread(fd, buf, static_cast<std::size_t>(end - from), from);
+    if (n < 0 && errno == EINTR) continue;
+    if (n != end - from) {
+      ok = false;
+      break;
+    }
+    const void* nl = nullptr;
+    for (ssize_t i = n; i > 0; --i) {
+      if (buf[i - 1] == '\n') {
+        nl = buf + i - 1;
+        break;
+      }
+    }
+    if (nl) {
+      end = from + (static_cast<const char*>(nl) - buf) + 1;
+      break;
+    }
+    end = from;
+  }
+  if (ok && end != st.st_size) ok = ::ftruncate(fd, end) == 0 && ::fsync(fd) == 0;
+  ::close(fd);
+  return ok;
 }
 
 }  // namespace playden::epic

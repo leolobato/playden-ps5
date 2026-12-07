@@ -38,6 +38,7 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
@@ -243,6 +244,102 @@ SyntheticBuild MakeSyntheticBuild(const std::string& version, std::uint8_t seed_
   return b;
 }
 
+// A build whose Content/big.pak is made of seven chunks (#1469): six whole 4000-byte chunks, then the first 1000 bytes of
+// a seventh, whose other 3000 bytes are Bin/Game.exe. Uncompressed, so a slice is easy to find on the drive.
+struct BigBuild {
+  SyntheticBuild build;
+  std::vector<std::string> big_chunk_paths;  // the six chunks only big.pak uses
+  std::string shared_chunk_path;             // the seventh
+  std::vector<Sha1Digest> part_sha1;         // big.pak's seven slices
+};
+
+BigBuild MakeBigBuild(const std::string& version) {
+  BigBuild out;
+  SyntheticBuild& b = out.build;
+  b.build_version = version;
+  b.secret_guid_hex = Guid{0xdeadbeefu, 0x11223344u, 0x55667788u, 0x99aabbccu}.ToUpperHex();
+  struct Chunk {
+    Guid guid;
+    std::string plain;
+    ChunkInfo info;
+    Bytes raw;
+  };
+  std::vector<Chunk> chunks;
+  for (std::uint32_t i = 0; i < 7; ++i) {
+    Chunk c;
+    c.guid = Guid{0xb1000000u + i, 0x01020304u, 0x05060708u, 0x090a0b0cu};
+    c.plain = MakePatternBytes(4000, static_cast<std::uint8_t>(40 + i));
+    CHECK(EncodeTestChunk(c.guid, c.plain.data(), c.plain.size(), 500ull + i, /*compress=*/false, nullptr, nullptr,
+                          &c.raw));
+    c.info.guid = c.guid;
+    c.info.rolling_hash = 500ull + i;
+    c.info.sha1 = Sha1Of(c.plain.data(), c.plain.size());
+    c.info.group_number = JsonChunkGroupNumber(c.guid);
+    c.info.window_size = 4000;
+    c.info.file_size = c.raw.size();
+    const std::string rel = ChunkRelativePath(c.info, 13);
+    b.chunks_by_rel_path[rel] = c.raw;
+    if (i < 6) out.big_chunk_paths.push_back(rel);
+    else out.shared_chunk_path = rel;
+    chunks.push_back(std::move(c));
+  }
+  std::string big;
+  for (std::size_t i = 0; i < 6; ++i) {
+    big += chunks[i].plain;
+    out.part_sha1.push_back(chunks[i].info.sha1);
+  }
+  big += chunks[6].plain.substr(0, 1000);
+  out.part_sha1.push_back(Sha1Of(chunks[6].plain.data(), 1000));
+  const std::string exe = chunks[6].plain.substr(1000);
+  b.expected_files["Content/big.pak"] = big;
+  b.expected_files["Bin/Game.exe"] = exe;
+  const Sha1Digest big_sha = Sha1Of(big.data(), big.size());
+  const Sha1Digest exe_sha = Sha1Of(exe.data(), exe.size());
+
+  const auto part = [](const Guid& g, std::uint64_t offset, std::uint64_t size) {
+    return "{\"Guid\": \"" + g.ToUpperHex() + "\", \"Offset\": \"" + U64ToUeBlob(offset) + "\", \"Size\": \"" +
+           U64ToUeBlob(size) + "\"}";
+  };
+  std::string big_parts;
+  for (std::size_t i = 0; i < 6; ++i) big_parts += part(chunks[i].guid, 0, 4000) + ", ";
+  big_parts += part(chunks[6].guid, 0, 1000);
+  const auto list = [&chunks](const std::function<std::string(const Chunk&)>& value) {
+    std::string text;
+    for (const auto& c : chunks) {
+      if (!text.empty()) text += ", ";
+      text += "\"" + c.guid.ToUpperHex() + "\": \"" + value(c) + "\"";
+    }
+    return "{" + text + "}";
+  };
+  b.manifest_bytes =
+      "{\n"
+      "  \"ManifestFileVersion\": \"013000000000\",\n"
+      "  \"bIsFileData\": false,\n"
+      "  \"AppID\": \"000000000000\",\n"
+      "  \"AppNameString\": \"HorizonChaseTurbo\",\n"
+      "  \"BuildVersionString\": \"" + version + "\",\n"
+      "  \"LaunchExeString\": \"bin\\\\game.exe\",\n"
+      "  \"LaunchCommand\": \"\",\n"
+      "  \"FileManifestList\": [\n"
+      "    {\"Filename\": \"Content/big.pak\", \"FileHash\": \"" + ToUeBlob(big_sha.data(), 20) +
+      "\", \"FileChunkParts\": [" + big_parts + "]},\n"
+      "    {\"Filename\": \"Bin/Game.exe\", \"FileHash\": \"" + ToUeBlob(exe_sha.data(), 20) +
+      "\", \"FileChunkParts\": [" + part(chunks[6].guid, 1000, 3000) + "]}\n"
+      "  ],\n"
+      "  \"ChunkHashList\": " + list([](const Chunk& c) { return U64ToUeBlob(c.info.rolling_hash, 8); }) + ",\n"
+      "  \"ChunkShaList\": " + list([](const Chunk& c) { return HexLower(c.info.sha1.data(), 20); }) + ",\n"
+      "  \"DataGroupList\": " + list([](const Chunk& c) {
+        char t[4];
+        std::snprintf(t, sizeof(t), "%03u", static_cast<unsigned>(c.info.group_number));
+        return std::string(t, 3);
+      }) + ",\n"
+      "  \"ChunkFilesizeList\": " + list([](const Chunk& c) { return U64ToUeBlob(c.raw.size(), 8); }) + ",\n"
+      "  \"ChunkWindowSizeList\": " + list([](const Chunk&) { return U64ToUeBlob(4000, 4); }) + "\n"
+      "}\n";
+  b.manifest_sha1 = Sha1HexOf(b.manifest_bytes.data(), b.manifest_bytes.size());
+  return out;
+}
+
 steam::HttpResponse MakeResp(long status, std::string_view body) {
   steam::HttpResponse r;
   r.error = steam::HttpError::kNone;
@@ -282,6 +379,7 @@ struct StubState {
   bool corrupt_all_chunks = false;
   bool network_down = false;
   int chunk_gets = 0;
+  std::map<std::string, int> chunk_gets_by_path;
   int location_gets = 0;
   int cancel_after_chunk_gets = 0;
   std::atomic<bool>* cancel_to_trigger = nullptr;
@@ -356,6 +454,7 @@ Transport MakeStubTransport(StubState& st) {
       for (const auto& [rel, raw] : st.active_build.chunks_by_rel_path) {
         if (req.url.find(rel) != std::string::npos) {
           ++st.chunk_gets;
+          ++st.chunk_gets_by_path[rel];
           if (st.cancel_after_chunk_gets > 0 && st.chunk_gets >= st.cancel_after_chunk_gets && st.cancel_to_trigger) {
             st.cancel_to_trigger->store(true);
           }
@@ -375,6 +474,39 @@ void AssertNoSecretsInText(const std::string& text) {
   CHECK(text.find(kSecretAesHex) == std::string::npos);
   CHECK(text.find("eg1~") == std::string::npos);
   CHECK(text.find("f_token") == std::string::npos);
+}
+
+// The index of the plan entry at `path` (folders and files count, in the plan's order).
+std::size_t PlanEntryIndex(const fs::path& plan, const std::string& path) {
+  const std::string text = ReadAllBytes(plan);
+  std::size_t index = 0;
+  std::size_t at = 0;
+  while (at < text.size()) {
+    const auto end = text.find('\n', at);
+    const std::string line = text.substr(at, end == std::string::npos ? std::string::npos : end - at);
+    at = end == std::string::npos ? text.size() : end + 1;
+    if (line.rfind("D\t", 0) != 0 && line.rfind("F\t", 0) != 0) continue;
+    if (line.substr(2, line.find('\t', 2) - 2) == path) return index;
+    ++index;
+  }
+  CHECK(false);
+  return 0;
+}
+
+// The parts of file `index` the journal's `p` lines name.
+std::set<std::size_t> JournalParts(const fs::path& journal, std::size_t index) {
+  const std::string text = ReadAllBytes(journal);
+  const std::string prefix = "p\t" + std::to_string(index) + "\t";
+  std::set<std::size_t> parts;
+  std::size_t at = 0;
+  while (at < text.size()) {
+    const auto end = text.find('\n', at);
+    if (end == std::string::npos) break;
+    const std::string line = text.substr(at, end - at);
+    at = end + 1;
+    if (line.rfind(prefix, 0) == 0) parts.insert(std::stoul(line.substr(prefix.size())));
+  }
+  return parts;
 }
 
 }  // namespace
@@ -428,6 +560,55 @@ int main(int argc, char** argv) {
   tuning.parallel = 2;
   tuning.pause = [](std::uint32_t, const std::atomic<bool>&) {};
   runner.SetTuning(tuning);
+
+  // 0. The download journal (#1469): an `x` line undoes an earlier `f` and `p` lines; a part's last line wins; a torn
+  //    last line counts for nothing and is cut off before a run appends.
+  {
+    const fs::path jdir = scratch / "journal-unit";
+    fs::create_directories(jdir);
+    std::vector<PlanEntry> entries(3);
+    entries[0].directory = true;
+    entries[0].path = "Dir";
+    for (std::size_t i = 1; i < 3; ++i) {
+      entries[i].path = "Dir/f" + std::to_string(i);
+      entries[i].size = 100;
+      entries[i].sha1 = Sha1Of("x", 1);
+      entries[i].parts.resize(4);
+    }
+    const std::string sha = HexLower(Sha1Of("x", 1).data(), 20);
+    const std::string other = HexLower(Sha1Of("y", 1).data(), 20);
+    const fs::path journal = jdir / "journal";
+    {
+      FILE* fp = std::fopen(journal.c_str(), "wb");
+      CHECK(fp != nullptr);
+      const std::string text = "f\t1\t100\t" + sha + "\n" +      // file 1 verified...
+                               "x\t1\n" +                        // ...then written again
+                               "p\t1\t0\t" + sha + "\n" +        // a part of the new copy
+                               "p\t2\t1\t" + other + "\n" +      // file 2: part 1, then again with another digest
+                               "p\t2\t1\t" + sha + "\n" +
+                               "p\t2\t9\t" + sha + "\n" +        // no such part
+                               "p\t0\t0\t" + sha + "\n" +        // a folder
+                               "p\t2\t2\t" + sha.substr(0, 10);  // torn
+      std::fwrite(text.data(), 1, text.size(), fp);
+      std::fclose(fp);
+    }
+    const auto read = ReadResumeJournal(journal.string(), entries);
+    CHECK(!read.verified[1] && !read.verified[2]);
+    CHECK(read.parts.size() == 2);
+    CHECK(read.parts[0].first.file == 1 && read.parts[0].first.part == 0);
+    CHECK(read.parts[1].first.file == 2 && read.parts[1].first.part == 1 && read.parts[1].second == Sha1Of("x", 1));
+    CHECK(TrimTornJournalTail(journal.string()));
+    const std::string trimmed = ReadAllBytes(journal);
+    CHECK(!trimmed.empty() && trimmed.back() == '\n' && trimmed.find(sha.substr(0, 10) + "\n") == std::string::npos);
+    {
+      FILE* fp = std::fopen(journal.c_str(), "wb");
+      std::fwrite("p\t1\t0", 1, 5, fp);
+      std::fclose(fp);
+    }
+    CHECK(TrimTornJournalTail(journal.string()) && fs::file_size(journal) == 0);
+    CHECK(TrimTornJournalTail((jdir / "missing").string()));
+    fs::remove_all(jdir);
+  }
 
   // 1. An ownership-token game installs, and its record says it needs the token (and Epic online) at each start.
   {
@@ -778,6 +959,217 @@ int main(int argc, char** argv) {
     CHECK(rec->launches[0].executable == "Bin/Game.exe");
     CHECK(rec->launches[0].working_directory == "Bin");
     CHECK(rec->launches[0].arguments == "-epic -portal");
+  }
+
+  // 4b. A download stopped in the middle of a file keeps the parts of it already written (#1469): the resume checks
+  //     each on the drive, fetches only the rest, and says from the first moment what it kept.
+  {
+    const SyntheticBuild saved_build = stub.active_build;
+    const BigBuild big = MakeBigBuild("3.0.0");
+    stub.active_build = big.build;
+    stores::EpicInstallRunner::Tuning serial = tuning;
+    serial.parallel = 1;
+    runner.SetTuning(serial);
+    const auto big_gets = [&] {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      int n = 0;
+      for (const auto& rel : big.big_chunk_paths) n += stub.chunk_gets_by_path[rel];
+      return n;
+    };
+    const auto clear_logs = [&] {
+      std::lock_guard<std::mutex> lk(log_mu);
+      install_logs.clear();
+    };
+    const auto logs = [&] {
+      std::lock_guard<std::mutex> lk(log_mu);
+      return install_logs;
+    };
+    // Starts a download in `dir` and stops it after three chunks; the parts of big.pak its journal names.
+    const auto stop_after_three = [&](const fs::path& dir) {
+      std::atomic<bool> cancel_mid{false};
+      {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        stub.chunk_gets = 0;
+        stub.cancel_after_chunk_gets = 3;
+        stub.cancel_to_trigger = &cancel_mid;
+      }
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, cancel_mid, {}, {}).canceled);
+      {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        stub.cancel_after_chunk_gets = 0;
+        stub.cancel_to_trigger = nullptr;
+        stub.chunk_gets_by_path.clear();
+      }
+      const auto index = PlanEntryIndex(dir / ".playden-epic/plan", "Content/big.pak");
+      const auto parts = JournalParts(dir / ".playden-download/epic-journal", index);
+      CHECK(!parts.empty() && parts.size() < 7);
+      CHECK(!fs::exists(dir / ".playden-install.json"));
+      return std::make_pair(index, parts);
+    };
+    const auto check_files = [&](const fs::path& dir) {
+      for (const auto& [rel, expected_bytes] : big.build.expected_files) CHECK(ReadAllBytes(dir / rel) == expected_bytes);
+    };
+    const auto whole_parts = [](const std::set<std::size_t>& parts) {
+      return static_cast<int>(std::count_if(parts.begin(), parts.end(), [](std::size_t p) { return p < 6; }));
+    };
+    const auto kept_bytes = [](const std::set<std::size_t>& parts) {
+      std::uint64_t n = 0;
+      for (const auto p : parts) n += p < 6 ? 4000 : 1000;
+      return n;
+    };
+
+    // Kept: only the chunks not written yet are fetched, and the Queue's first numbers (before Epic is asked for the
+    // download's links) already count the kept parts.
+    {
+      const fs::path dir = vol_internal / "resume-parts";
+      const auto [index, parts] = stop_after_three(dir);
+      (void)index;
+      int locations_before = 0;
+      {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        locations_before = stub.location_gets;
+      }
+      int locations_at_first = -1;
+      std::uint64_t first_done = 0, first_total = 0, first_held = 0;
+      const auto progress = [&](std::uint64_t done, std::uint64_t total, std::uint64_t held) {
+        if (locations_at_first >= 0) return;
+        std::lock_guard<std::mutex> lk(stub.mu);
+        locations_at_first = stub.location_gets;
+        first_done = done;
+        first_total = total;
+        first_held = held;
+      };
+      clear_logs();
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, no_cancel, progress, {}).ok);
+      CHECK(locations_at_first == locations_before);
+      CHECK(first_total > 0 && first_done > 0 && first_done < first_total);
+      CHECK(first_held == kept_bytes(parts));
+      CHECK(big_gets() == 6 - whole_parts(parts));
+      const std::string want = "step=resume kept=" + std::to_string(kept_bytes(parts)) + " kept_files=0 kept_parts=" +
+                               std::to_string(parts.size()) + " dropped=0 dropped_parts=0";
+      CHECK(logs().find(want) != std::string::npos);
+      check_files(dir);
+      CHECK(runner.Remove(dir.string()).empty());
+    }
+
+    // A kept part whose bytes changed on the drive is fetched again, and a torn last line counts for nothing.
+    {
+      const fs::path dir = vol_internal / "resume-damaged";
+      const auto [index, parts] = stop_after_three(dir);
+      const std::size_t damaged = *parts.begin();
+      {
+        FILE* fp = std::fopen((dir / "Content/big.pak").c_str(), "r+b");
+        CHECK(fp != nullptr);
+        CHECK(std::fseek(fp, static_cast<long>(damaged * 4000 + 10), SEEK_SET) == 0);
+        std::fputc(0x5a ^ ReadAllBytes(dir / "Content/big.pak")[damaged * 4000 + 10], fp);
+        std::fclose(fp);
+        FILE* jfp = std::fopen((dir / ".playden-download/epic-journal").c_str(), "ab");
+        CHECK(jfp != nullptr);
+        const std::string torn = "p\t" + std::to_string(index) + "\t";
+        std::fwrite(torn.data(), 1, torn.size(), jfp);
+        std::fclose(jfp);
+      }
+      // Before the session is ready the Queue gets the journal's word (no read-back): the damaged part still counts.
+      {
+        epic::EpicInstaller::Target saved;
+        saved.catalog_item_id = kCatalogId;
+        saved.root = dir.string();
+        const auto estimate = epic::EpicInstaller::SavedProgress(saved);
+        CHECK(estimate && estimate->held == kept_bytes(parts) && estimate->done > 0 && estimate->done < estimate->total);
+      }
+      clear_logs();
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, no_cancel, {}, {}).ok);
+      CHECK(big_gets() == 6 - whole_parts(parts) + (damaged < 6 ? 1 : 0));
+      CHECK(logs().find("kept_parts=" + std::to_string(parts.size() - 1)) != std::string::npos);
+      CHECK(logs().find("dropped_parts=1") != std::string::npos);
+      CHECK(logs().find("result=redo") == std::string::npos);
+      check_files(dir);
+      CHECK(runner.Remove(dir.string()).empty());
+    }
+
+    // Every part written but no `f` line (Playden closed before the file's check): checked, nothing fetched for it.
+    {
+      const fs::path dir = vol_internal / "resume-all-kept";
+      const auto [index, parts] = stop_after_three(dir);
+      (void)parts;
+      {
+        FILE* fp = std::fopen((dir / "Content/big.pak").c_str(), "wb");
+        CHECK(fp != nullptr);
+        const auto& bytes = big.build.expected_files.at("Content/big.pak");
+        std::fwrite(bytes.data(), 1, bytes.size(), fp);
+        std::fclose(fp);
+        FILE* jfp = std::fopen((dir / ".playden-download/epic-journal").c_str(), "ab");
+        CHECK(jfp != nullptr);
+        for (std::size_t p = 0; p < 7; ++p) {
+          const std::string line = "p\t" + std::to_string(index) + "\t" + std::to_string(p) + "\t" +
+                                   HexLower(big.part_sha1[p].data(), 20) + "\n";
+          std::fwrite(line.data(), 1, line.size(), jfp);
+        }
+        std::fclose(jfp);
+      }
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, no_cancel, {}, {}).ok);
+      CHECK(big_gets() == 0);
+      check_files(dir);
+      CHECK(runner.Remove(dir.string()).empty());
+    }
+
+    // A copy cut shorter than its journaled parts keeps none of them: they are fetched again.
+    {
+      const fs::path dir = vol_internal / "resume-short";
+      const auto [index, parts] = stop_after_three(dir);
+      (void)index;
+      fs::resize_file(dir / "Content/big.pak", 0);
+      clear_logs();
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, no_cancel, {}, {}).ok);
+      CHECK(big_gets() == 6);
+      CHECK(logs().find("kept_parts=0 dropped=0 dropped_parts=" + std::to_string(parts.size())) != std::string::npos);
+      check_files(dir);
+      CHECK(runner.Remove(dir.string()).empty());
+    }
+
+    // A file written in full whose copy changed since (cut short) is written again, and an `x` line says so before
+    // anything else is written: if Playden closes again, its old `f` line can't pass a half-written copy.
+    {
+      const fs::path dir = vol_internal / "resume-stale-f";
+      const auto [index, parts] = stop_after_three(dir);
+      (void)index;
+      (void)parts;
+      const auto exe_index = PlanEntryIndex(dir / ".playden-epic/plan", "Bin/Game.exe");
+      const std::string& exe = big.build.expected_files.at("Bin/Game.exe");
+      {
+        FILE* fp = std::fopen((dir / ".playden-download/epic-journal").c_str(), "ab");
+        CHECK(fp != nullptr);
+        const std::string line = "f\t" + std::to_string(exe_index) + "\t" + std::to_string(exe.size()) + "\t" +
+                                 HexLower(Sha1Of(exe.data(), exe.size()).data(), 20) + "\n";
+        std::fwrite(line.data(), 1, line.size(), fp);
+        std::fclose(fp);
+        FILE* dfp = std::fopen((dir / "Bin/Game.exe").c_str(), "wb");
+        CHECK(dfp != nullptr);
+        std::fwrite(exe.data(), 1, 10, dfp);
+        std::fclose(dfp);
+      }
+      std::atomic<bool> cancel_again{false};
+      {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        stub.chunk_gets = 0;
+        stub.cancel_after_chunk_gets = 1;
+        stub.cancel_to_trigger = &cancel_again;
+      }
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, cancel_again, {}, {}).canceled);
+      {
+        std::lock_guard<std::mutex> lk(stub.mu);
+        stub.cancel_after_chunk_gets = 0;
+        stub.cancel_to_trigger = nullptr;
+      }
+      const std::string journal = ReadAllBytes(dir / ".playden-download/epic-journal");
+      CHECK(journal.find("x\t" + std::to_string(exe_index) + "\n") != std::string::npos);
+      CHECK(runner.Install(GameId::Epic(kCatalogId), dir.string(), {}, no_cancel, {}, {}).ok);
+      check_files(dir);
+      CHECK(runner.Remove(dir.string()).empty());
+    }
+
+    stub.active_build = saved_build;
+    runner.SetTuning(tuning);
   }
 
   // 5. Live buildVersion change mid-download -> detects build change on resume, cleans old partial files, installs new!

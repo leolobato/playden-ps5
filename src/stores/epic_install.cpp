@@ -326,6 +326,13 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
     const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress) {
   Result result;
   const std::string game = "epic install game=" + ToKey(id);
+  // A resumed download shows what it kept at once, while the session may still be restoring (#1469).
+  if (progress) {
+    epic::EpicInstaller::Target saved;
+    saved.catalog_item_id = id.value;
+    saved.root = root;
+    if (const auto p = epic::EpicInstaller::SavedProgress(saved)) progress(p->done, p->total, p->held);
+  }
   if (!SessionReady(cancel, game, &result)) return result;
 
   std::string steam_language = options.language;
@@ -450,6 +457,14 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
   if (EpicUpdateStaged(root)) {
     Log(game + " step=stage result=ready");
   } else {
+    // A resumed staging shows what it kept at once, while the session may still be restoring (#1469).
+    if (progress) {
+      epic::EpicInstaller::Target saved;
+      saved.catalog_item_id = id.value;
+      saved.root = root;
+      saved.update = true;
+      if (const auto p = epic::EpicInstaller::SavedProgress(saved)) progress(p->done, p->total, p->held);
+    }
     if (!SessionReady(cancel, game, &result)) return result;
     if ((::mkdir(work.c_str(), 0777) != 0 && errno != EEXIST) || !IsRealFolder(work)) {
       Log(game + " step=plan result=storage");

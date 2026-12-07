@@ -18,6 +18,7 @@
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
 #include <condition_variable>
 #include <cstdarg>
 #include <cstdio>
@@ -646,11 +647,12 @@ class TargetFilePool {
     return true;
   }
 
-  void ResetPrepared(std::size_t file_index) {
+  // The next open of the file truncates it, unless `keep` (a resume keeps parts already in it).
+  void ResetPrepared(std::size_t file_index, bool keep) {
     int fd = -1;
     {
       std::lock_guard<std::mutex> lock(mu_);
-      prepared_[file_index] = false;
+      prepared_[file_index] = keep;
       const auto it = open_fds_.find(file_index);
       if (it != open_fds_.end()) {
         fd = it->second;
@@ -728,6 +730,7 @@ class TargetFilePool {
 
 struct ChunkSliceUse {
   std::size_t file_index = 0;
+  std::uint32_t part_index = 0;
   std::uint64_t file_offset = 0;
   std::uint32_t slice_offset = 0;
   std::uint32_t slice_size = 0;
@@ -836,6 +839,196 @@ bool BuildPlanEntriesFromManifest(const Manifest& manifest, const std::vector<st
   return true;
 }
 
+// What a resume keeps of an earlier run of the same plan (#1469): the files written in full, and the parts of the files
+// that were being written, each checked on the drive against the SHA-1 its journal line gives.
+struct ResumeState {
+  std::vector<bool> wanted;    // the files this job writes (an update: the staged ones); folders count as wanted
+  std::vector<bool> verified;  // folders and files not wanted count as verified: nothing to download
+  // Per file not yet verified: one flag per part, set for the parts kept. Only files with a kept part are here.
+  std::map<std::size_t, std::vector<bool>> kept;
+  // Files an `f` line names whose copy no longer has their size: written again from the start, after an `x` line.
+  std::vector<std::size_t> invalidated;
+  std::uint64_t verified_bytes = 0;  // the wanted files written in full
+  std::size_t verified_files = 0;
+  std::uint64_t kept_bytes = 0;  // the kept parts' slices
+  std::size_t kept_parts = 0;
+  std::size_t dropped_parts = 0;   // journaled, but no longer on the drive as written
+  std::uint64_t dropped_bytes = 0;  // bytes the unfinished files hold on the drive beyond the kept parts
+  long long check_ms = 0;
+};
+
+// Whether the slice the part names is on the drive (fd, a regular file of `file_size` bytes) with SHA-1 `expected`.
+bool SliceOnDrive(int fd, std::uint64_t file_size, const PlanPart& part, const Sha1Digest& expected, std::uint8_t* buf) {
+  if (part.file_offset > file_size || part.slice_size > file_size - part.file_offset) return false;
+  // A slice that is the whole chunk is the chunk's own SHA-1: a line naming another digest isn't this plan's.
+  if (part.slice_offset == 0 && part.slice_size == part.window_size && expected != part.chunk_sha1) return false;
+  Sha1 hasher;
+  std::uint64_t at = part.file_offset;
+  std::uint64_t left = part.slice_size;
+  while (left > 0) {
+    const std::size_t want = static_cast<std::size_t>(std::min<std::uint64_t>(left, kVerifyBufferBytes));
+    const ssize_t n = ::pread(fd, buf, want, static_cast<off_t>(at));
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+    hasher.Update(buf, static_cast<std::size_t>(n));
+    at += static_cast<std::uint64_t>(n);
+    left -= static_cast<std::uint64_t>(n);
+  }
+  return hasher.FinalBytes() == expected;
+}
+
+// A file written in full must still have its size on the drive (lstat): one that doesn't is written again. Run again
+// right before the download, as the drive can change while Epic is asked for the links (FTP, another tool).
+void RecheckVerified(const std::string& write_root, const std::vector<PlanEntry>& entries, ResumeState* st) {
+  st->verified_bytes = 0;
+  st->verified_files = 0;
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    if (entries[i].directory || !st->wanted[i] || !st->verified[i]) continue;
+    struct stat info {};
+    const std::string full = Join(write_root, entries[i].path);
+    if (::lstat(full.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size < 0 ||
+        static_cast<std::uint64_t>(info.st_size) != entries[i].size) {
+      st->verified[i] = false;
+      st->invalidated.push_back(i);
+      continue;
+    }
+    st->verified_bytes += entries[i].size;
+    ++st->verified_files;
+  }
+}
+
+// Reads the journal and checks what it names against the drive: a verified file must still have its size, and a kept
+// part must still hold the bytes its line hashed. Reads back only the parts of unfinished files (the files that were
+// being written), never the finished ones. Without `read_back` the parts are taken on the journal's word: an estimate
+// for the Queue before the session is ready, never what a download keeps. False when canceled.
+bool LoadResume(const std::string& journal_path, const std::string& write_root, const std::vector<PlanEntry>& entries,
+                std::vector<bool> wanted, bool update, bool read_back, const std::atomic<bool>& cancel,
+                ResumeState* out) {
+  const auto start = std::chrono::steady_clock::now();
+  ResumeJournal journal = ReadResumeJournal(journal_path, entries);
+  ResumeState st;
+  st.wanted = std::move(wanted);
+  st.verified = std::move(journal.verified);
+  RecheckVerified(write_root, entries, &st);
+  // Folders, and an update's unchanged files: nothing to download.
+  for (std::size_t i = 0; i < entries.size(); ++i)
+    if (entries[i].directory || !st.wanted[i]) st.verified[i] = true;
+  std::unique_ptr<std::uint8_t[]> buf;
+  for (std::size_t at = 0; at < journal.parts.size();) {
+    const std::size_t fi = journal.parts[at].first.file;
+    std::size_t end = at;
+    while (end < journal.parts.size() && journal.parts[end].first.file == fi) ++end;
+    const auto& entry = entries[fi];
+    if (st.verified[fi]) {
+      at = end;
+      continue;
+    }
+    if (cancel.load()) return false;
+    int fd = -1;
+    struct stat info {};
+    bool usable = !read_back;
+    if (read_back) {
+      fd = ::open(Join(write_root, entry.path).c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+      // A copy longer than the file is written again from the start: what lies past its end would stay.
+      usable = fd >= 0 && ::fstat(fd, &info) == 0 && S_ISREG(info.st_mode) && info.st_size >= 0 &&
+               static_cast<std::uint64_t>(info.st_size) <= entry.size;
+      if (usable && !buf) buf.reset(new std::uint8_t[kVerifyBufferBytes]);
+    }
+    std::vector<bool> flags;
+    for (std::size_t k = at; k < end; ++k) {
+      const PlanPart& part = entry.parts[journal.parts[k].first.part];
+      if (usable && (!read_back || SliceOnDrive(fd, static_cast<std::uint64_t>(info.st_size), part,
+                                                journal.parts[k].second, buf.get()))) {
+        if (flags.empty()) flags.assign(entry.parts.size(), false);
+        flags[journal.parts[k].first.part] = true;
+        st.kept_bytes += part.slice_size;
+        ++st.kept_parts;
+      } else {
+        ++st.dropped_parts;
+      }
+      if (cancel.load()) {
+        if (fd >= 0) ::close(fd);
+        return false;
+      }
+    }
+    if (fd >= 0) ::close(fd);
+    if (!flags.empty()) st.kept.emplace(fi, std::move(flags));
+    at = end;
+  }
+  journal = ResumeJournal{};
+  for (std::size_t i = 0; read_back && i < entries.size(); ++i) {
+    if (entries[i].directory || st.verified[i]) continue;
+    // What the unfinished copy holds on the drive (a copy can be sparse: its blocks, not its length), less what is kept.
+    struct stat info {};
+    if (::lstat(Join(write_root, entries[i].path).c_str(), &info) != 0 || !S_ISREG(info.st_mode) || info.st_size <= 0)
+      continue;
+    const std::uint64_t on_disk = std::min<std::uint64_t>(
+        {static_cast<std::uint64_t>(info.st_size), static_cast<std::uint64_t>(info.st_blocks) * 512u, entries[i].size});
+    std::uint64_t kept = 0;
+    if (const auto it = st.kept.find(i); it != st.kept.end())
+      for (std::size_t pi = 0; pi < it->second.size(); ++pi)
+        if (it->second[pi]) kept += entries[i].parts[pi].slice_size;
+    st.dropped_bytes += on_disk - std::min(on_disk, kept);
+  }
+  st.check_ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+  *out = std::move(st);
+  return true;
+}
+
+// The bytes the job holds on the drive now: the wanted files written in full and the kept parts.
+std::uint64_t HeldBytes(const std::vector<PlanEntry>& entries, const ResumeState& st, const std::vector<bool>& verified,
+                        const std::vector<bool>& wanted, bool update) {
+  std::uint64_t held = 0;
+  for (std::size_t i = 0; i < entries.size(); ++i)
+    if (!entries[i].directory && verified[i] && (!update || wanted[i])) held += entries[i].size;
+  for (const auto& [fi, flags] : st.kept)
+    if (!verified[fi])
+      for (std::size_t pi = 0; pi < flags.size(); ++pi)
+        if (flags[pi]) held += entries[fi].parts[pi].slice_size;
+  return held;
+}
+
+bool PartKept(const ResumeState& st, std::size_t file, std::size_t part) {
+  const auto it = st.kept.find(file);
+  return it != st.kept.end() && it->second[part];
+}
+
+// The download bytes still to fetch: each chunk once, when a slice of it is in a file not verified and isn't kept.
+std::uint64_t NeedDownloadBytes(const std::vector<PlanEntry>& entries, const ResumeState& st) {
+  std::unordered_set<Guid, GuidHash> counted;
+  std::uint64_t need = 0;
+  for (std::size_t fi = 0; fi < entries.size(); ++fi) {
+    if (entries[fi].directory || st.verified[fi]) continue;
+    for (std::size_t pi = 0; pi < entries[fi].parts.size(); ++pi) {
+      const auto& part = entries[fi].parts[pi];
+      if (!PartKept(st, fi, pi) && counted.insert(part.chunk_guid).second) need += part.compressed_size;
+    }
+  }
+  return need;
+}
+
+// An update's files to download: those its staged list names, with the download bytes of their chunks (each once).
+bool ReadStagedWanted(const std::string& staged_path, const std::vector<PlanEntry>& entries, std::vector<bool>* wanted,
+                      std::uint64_t* download_bytes, std::uint64_t* staged_files, std::uint64_t* staged_bytes) {
+  std::vector<std::string> staged_lines;
+  if (!ReadLines(staged_path, &staged_lines)) return false;
+  std::unordered_set<std::string> staged(std::make_move_iterator(staged_lines.begin()),
+                                         std::make_move_iterator(staged_lines.end()));
+  staged_lines = {};
+  std::unordered_set<Guid, GuidHash> counted;
+  wanted->assign(entries.size(), false);
+  *download_bytes = *staged_files = *staged_bytes = 0;
+  for (std::size_t i = 0; i < entries.size(); ++i) {
+    (*wanted)[i] = !entries[i].directory && staged.count(entries[i].path) > 0;
+    if (!(*wanted)[i]) continue;
+    ++*staged_files;
+    *staged_bytes += entries[i].size;
+    for (const auto& part : entries[i].parts)
+      if (counted.insert(part.chunk_guid).second) *download_bytes += part.compressed_size;
+  }
+  return true;
+}
+
 void MeasurePlanTotals(const std::vector<PlanEntry>& entries, std::uint64_t* out_install, std::uint64_t* out_download,
                        std::size_t* out_files) {
   std::uint64_t install = 0;
@@ -858,6 +1051,33 @@ void MeasurePlanTotals(const std::vector<PlanEntry>& entries, std::uint64_t* out
 }  // namespace
 
 EpicInstaller::EpicInstaller(Hooks hooks) : hooks_(std::move(hooks)) {}
+
+std::optional<EpicInstaller::Progress> EpicInstaller::SavedProgress(const Target& target) {
+  if (!IsEpicValue(target.catalog_item_id) || !ValidRoot(target.root)) return std::nullopt;
+  const PlanLayout layout = target.update ? UpdateLayout(target.root) : InstallLayout(target.root);
+  const std::string work = Join(target.root, kUpdateDirName);
+  const std::string write_root = target.update ? Join(work, kUpdateStagingName) : target.root;
+  if (!IsRegularFile(layout.plan)) return std::nullopt;
+  PlanHeader header;
+  std::vector<PlanEntry> entries;
+  if (!ReadPlan(layout.plan, &header, &entries) || header.catalog_item_id != target.catalog_item_id)
+    return std::nullopt;
+  std::vector<bool> wanted(entries.size(), true);
+  std::uint64_t total = header.total_download_bytes;
+  if (target.update) {
+    std::uint64_t files = 0, bytes = 0;
+    const std::string staged_path = Join(work, kUpdateStagedName);
+    if (!IsRegularFile(staged_path) || !ReadStagedWanted(staged_path, entries, &wanted, &total, &files, &bytes))
+      return std::nullopt;
+  }
+  const std::atomic<bool> no_cancel{false};
+  ResumeState resume;
+  if (!LoadResume(layout.journal, write_root, entries, std::move(wanted), target.update, /*read_back=*/false, no_cancel,
+                  &resume))
+    return std::nullopt;
+  const std::uint64_t need = NeedDownloadBytes(entries, resume);
+  return Progress{total >= need ? total - need : 0, total, resume.verified_bytes + resume.kept_bytes};
+}
 
 EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomic<bool>& cancel,
                                           const std::function<void(const Progress&)>& progress) {
@@ -897,6 +1117,53 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       // <root>/.playden-download first so RemoveManagedInstall always recognizes partial installs.
       out.error = WriteErrorFromErrno(errno);
       return;
+    }
+
+    // A resume's saved plan and journal are read before Epic is asked anything, so the Queue shows what an earlier run
+    // kept from the first moment instead of nothing until the links and the manifest come (#1469). Step 4 takes the
+    // plan only if Epic still names its build; otherwise what is read here goes.
+    PlanHeader saved_header;
+    std::vector<PlanEntry> saved_entries;
+    bool saved_plan_exists = false;
+    bool saved_plan_read = false;
+    std::optional<ResumeState> early_resume;
+    bool reported_early = false;
+    // What was reported early goes from the drive with the plan: the Queue's space reservation mustn't count it.
+    const auto retract_early = [&] {
+      early_resume.reset();
+      if (reported_early && progress) progress(Progress{0, 0, 0});
+      reported_early = false;
+    };
+    {
+      struct stat pst {};
+      if (::lstat(layout.plan.c_str(), &pst) == 0) {
+        saved_plan_exists = true;
+        saved_plan_read = ReadPlan(layout.plan, &saved_header, &saved_entries);
+      }
+    }
+    if (saved_plan_read && saved_header.catalog_item_id == target.catalog_item_id) {
+      std::vector<bool> wanted(saved_entries.size(), true);
+      std::uint64_t total = saved_header.total_download_bytes;
+      std::uint64_t staged_files = 0, staged_bytes = 0;
+      // An update knows its files once its staged list is written; before that it has nothing to resume.
+      const std::string staged_path = Join(work, kUpdateStagedName);
+      const bool known = !update || (IsRegularFile(staged_path) &&
+                                     ReadStagedWanted(staged_path, saved_entries, &wanted, &total, &staged_files,
+                                                      &staged_bytes));
+      if (known) {
+        ResumeState resume;
+        if (!LoadResume(layout.journal, write_root, saved_entries, std::move(wanted), update, /*read_back=*/true, cancel,
+                        &resume)) {
+          out.error = Error::kCanceled;
+          return;
+        }
+        if (progress) {
+          const std::uint64_t need = NeedDownloadBytes(saved_entries, resume);
+          progress(Progress{total >= need ? total - need : 0, total, resume.verified_bytes + resume.kept_bytes});
+          reported_early = true;
+        }
+        early_resume = std::move(resume);
+      }
     }
 
     Transport planner_transport = hooks_.make_transport();
@@ -1027,9 +1294,10 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     std::vector<PlanEntry> entries;
     bool have_reusable_plan = false;
     {
-      struct stat pst {};
-      if (::lstat(layout.plan.c_str(), &pst) == 0) {
-        const bool plan_read = ReadPlan(layout.plan, &header, &entries);
+      if (saved_plan_exists) {
+        const bool plan_read = saved_plan_read;
+        header = std::move(saved_header);
+        entries = std::move(saved_entries);
         if (plan_read && header.catalog_item_id == asset.catalog_item_id) {
           if (header.manifest_sha1 == location.sha1 && header.build_version == location.build_version) {
             have_reusable_plan = true;
@@ -1042,6 +1310,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
             (void)::unlink(layout.plan.c_str());
             header = PlanHeader{};
             entries.clear();
+            retract_early();
           }
         } else {
           if (update) DropStagedUpdate(work, layout);
@@ -1058,6 +1327,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
           (void)::unlink(layout.plan.c_str());
           header = PlanHeader{};
           entries.clear();
+          retract_early();
         }
       }
     }
@@ -1121,6 +1391,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       header.catalog_item_id = asset.catalog_item_id;
 
       (void)::unlink(layout.journal.c_str());
+      retract_early();
       if (!WriteFileListAtomically(layout.file_list, entries, {".playden-epic/epic-launch.exe"}) ||
           !WritePlanAtomically(layout, header, entries)) {
         out.error = WriteErrorFromErrno(errno);
@@ -1213,23 +1484,10 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
             static_cast<unsigned long long>(out.removed_files), static_cast<unsigned long long>(out.hashed_files),
             installed.from_plan() ? 1 : 0);
       }
-      std::vector<std::string> staged_lines;
-      if (!ReadLines(staged_path, &staged_lines)) {
+      if (!ReadStagedWanted(staged_path, entries, &wanted, &out.download_bytes, &out.staged_files,
+                            &out.staged_bytes)) {
         out.error = Error::kStorage;
         return;
-      }
-      std::unordered_set<std::string> staged(std::make_move_iterator(staged_lines.begin()),
-                                             std::make_move_iterator(staged_lines.end()));
-      staged_lines = {};
-      std::unordered_set<Guid, GuidHash> counted;
-      out.download_bytes = 0;
-      for (std::size_t i = 0; i < entries.size(); ++i) {
-        wanted[i] = !entries[i].directory && staged.count(entries[i].path) > 0;
-        if (!wanted[i]) continue;
-        ++out.staged_files;
-        out.staged_bytes += entries[i].size;
-        for (const auto& part : entries[i].parts)
-          if (counted.insert(part.chunk_guid).second) out.download_bytes += part.compressed_size;
       }
     }
 
@@ -1249,24 +1507,28 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       log("epic %s step=plan heap=%zu entries=%zu parts=%zu", job_kind, *plan_heap, entries.size(), parts);
     }
 
-    // 5. Read verified-file journal and confirm each verified file is still intact on disk by lstat size.
-    std::vector<bool> verified = ReadVerifiedFileJournal(layout.journal, entries);
-    for (std::size_t i = 0; i < entries.size(); ++i) {
-      // Folders, and an update's unchanged files: nothing to download.
-      if (entries[i].directory || !wanted[i]) {
-        verified[i] = true;
-        continue;
-      }
-      if (!verified[i]) continue;
-      struct stat st {};
-      const std::string full = Join(write_root, entries[i].path);
-      if (::lstat(full.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
-          static_cast<std::uint64_t>(st.st_size) != entries[i].size) {
-        verified[i] = false;
-      }
+    // 5. What an earlier run of this plan kept: the files written in full (still their size on the drive), and the
+    // checked parts of the files it was writing (read before Epic was asked anything, when the plan was there).
+    ResumeState resume;
+    if (early_resume && early_resume->wanted == wanted) {
+      resume = std::move(*early_resume);
+      // The drive may have changed while Epic was asked for the links: a file written in full must still be.
+      RecheckVerified(write_root, entries, &resume);
+    } else if (!LoadResume(layout.journal, write_root, entries, wanted, update, /*read_back=*/true, cancel, &resume)) {
+      out.error = Error::kCanceled;
+      return;
+    }
+    early_resume.reset();
+    resume.wanted = {};
+    std::vector<bool>& verified = resume.verified;
+    if (have_reusable_plan) {
+      log("epic %s step=resume kept=%llu kept_files=%zu kept_parts=%zu dropped=%llu dropped_parts=%zu check_ms=%lld",
+          job_kind, static_cast<unsigned long long>(resume.verified_bytes + resume.kept_bytes), resume.verified_files,
+          resume.kept_parts, static_cast<unsigned long long>(resume.dropped_bytes), resume.dropped_parts,
+          resume.check_ms);
     }
 
-    std::uint64_t held_install_bytes = 0;
+    std::uint64_t held_install_bytes = resume.kept_bytes;  // the kept parts of files not finished yet, and below the rest
     std::uint64_t held_when_done = 0;  // every file this job writes, once written
     std::uint64_t remaining_install_bytes = 0;
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -1277,9 +1539,9 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
         if (!update || wanted[i]) held_install_bytes += entries[i].size;
         continue;
       }
-      // A partly written copy is truncated and rewritten in place, so the space it already takes counts as free:
-      // only the rest of the file is new space. Slices are written at their offsets, so a copy can be sparse: count
-      // the blocks it holds, not its length.
+      // A partly written copy is written in place (from its kept parts, or truncated when it has none), so the space it
+      // already takes counts as free: only the rest of the file is new space. Slices are written at their offsets, so a
+      // copy can be sparse: count the blocks it holds, not its length.
       std::uint64_t on_disk = 0;
       struct stat st {};
       if (::lstat(Join(write_root, entries[i].path).c_str(), &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0 &&
@@ -1312,7 +1574,11 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       }
     }
 
-    // Open append-only verified-file journal.
+    // Open the append-only journal, without a torn last line (it would swallow the first line this run appends).
+    if (!TrimTornJournalTail(layout.journal)) {
+      out.error = Error::kStorage;
+      return;
+    }
     struct stat jst {};
     if (::lstat(layout.journal.c_str(), &jst) == 0 && !S_ISREG(jst.st_mode)) {
       out.error = Error::kStorage;
@@ -1336,6 +1602,14 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
         if (fp) std::fclose(fp);
       }
     } journal_guard{journal_fp};
+    // A file whose copy changed after its `f` line is written again: its `f` line must not certify the new copy.
+    for (const std::size_t fi : resume.invalidated) {
+      if (!AppendDroppedFileJournal(journal_fp, journal_fd, fi)) {
+        out.error = WriteErrorFromErrno(errno);
+        return;
+      }
+    }
+    resume.invalidated = {};
 
     // Finish 0-byte unverified files immediately.
     for (std::size_t i = 0; i < entries.size(); ++i) {
@@ -1433,6 +1707,39 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     TargetFilePool file_pool(write_root, entries);
 
     for (int pass = 0; pass < 2; ++pass) {
+      // A file with every part kept but no `f` line (Playden closed between its last slice and its check) is checked
+      // now: no slice of it would come to finish it. One that fails is written again from the start.
+      for (auto it = resume.kept.begin(); it != resume.kept.end();) {
+        const std::size_t fi = it->first;
+        if (!verified[fi] && std::find(it->second.begin(), it->second.end(), false) != it->second.end()) {
+          ++it;
+          continue;
+        }
+        if (!verified[fi]) {
+          // On the drive before its `f` line, as a file finished by a download is.
+          Error sync_err = Error::kNone;
+          if (!file_pool.SyncAndCloseFile(fi, &sync_err)) {
+            out.error = sync_err;
+            return;
+          }
+          if (VerifyFinishedFile(Join(write_root, entries[fi].path), entries[fi].size, entries[fi].sha1)) {
+            if (!AppendVerifiedFileJournal(journal_fp, journal_fd, fi, entries[fi].size, entries[fi].sha1)) {
+              out.error = WriteErrorFromErrno(errno);
+              return;
+            }
+            verified[fi] = true;
+          } else {
+            if (!AppendDroppedFileJournal(journal_fp, journal_fd, fi)) {
+              out.error = WriteErrorFromErrno(errno);
+              return;
+            }
+            ++out.stats.redone_files;
+            log("epic %s step=verify result=redo_kept file=%zu", job_kind, fi);
+          }
+        }
+        it = resume.kept.erase(it);
+      }
+
       // Build unique-chunk work queue for all currently unverified files.
       std::unordered_map<Guid, std::size_t, GuidHash> work_by_guid;
       std::vector<ChunkWorkItem> work_items;
@@ -1441,9 +1748,12 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
 
       for (std::size_t fi = 0; fi < entries.size(); ++fi) {
         if (entries[fi].directory || verified[fi]) continue;
-        file_pool.ResetPrepared(fi);
-        remaining_parts[fi] = entries[fi].parts.size();
+        // A file with kept parts is written in place; any other is truncated first.
+        const auto kept = resume.kept.find(fi);
+        file_pool.ResetPrepared(fi, kept != resume.kept.end());
         for (std::size_t pi = 0; pi < entries[fi].parts.size(); ++pi) {
+          if (kept != resume.kept.end() && kept->second[pi]) continue;
+          ++remaining_parts[fi];
           const auto& p = entries[fi].parts[pi];
           auto it = work_by_guid.find(p.chunk_guid);
           if (it == work_by_guid.end()) {
@@ -1451,12 +1761,12 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
             item.entry_index = static_cast<std::uint32_t>(fi);
             item.part_index = static_cast<std::uint32_t>(pi);
             item.first_file_index = fi;
-            item.uses.push_back(ChunkSliceUse{fi, p.file_offset, p.slice_offset, p.slice_size});
+            item.uses.push_back(ChunkSliceUse{fi, static_cast<std::uint32_t>(pi), p.file_offset, p.slice_offset, p.slice_size});
             work_by_guid.emplace(p.chunk_guid, work_items.size());
             work_items.push_back(std::move(item));
             need_download_bytes += p.compressed_size;
           } else {
-            work_items[it->second].uses.push_back(ChunkSliceUse{fi, p.file_offset, p.slice_offset, p.slice_size});
+            work_items[it->second].uses.push_back(ChunkSliceUse{fi, static_cast<std::uint32_t>(pi), p.file_offset, p.slice_offset, p.slice_size});
           }
         }
       }
@@ -1466,9 +1776,9 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       const std::uint64_t already_done_download =
           out.download_bytes >= need_download_bytes ? (out.download_bytes - need_download_bytes) : 0;
 
-      if (progress && pass == 0) {
-        progress(Progress{already_done_download, out.download_bytes, held_install_bytes});
-      }
+      // Each pass: a redo truncates the files it writes again, so they no longer hold their kept parts.
+      held_install_bytes = HeldBytes(entries, resume, verified, wanted, update);
+      if (progress) progress(Progress{already_done_download, out.download_bytes, held_install_bytes});
       if (work_items.empty()) {
         out.error = Error::kNone;
         break;
@@ -1596,8 +1906,21 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
               record_error(werr);
               return;
             }
+            // The slice's journal line carries its SHA-1, for a resume to check it on the drive before keeping it: a
+            // slice that is the whole chunk has the chunk's, already checked.
+            const PlanPart& written = entries[use.file_index].parts[use.part_index];
+            const Sha1Digest slice_sha1 =
+                use.slice_offset == 0 && use.slice_size == written.window_size && fetched.plain.size() == written.window_size
+                    ? written.chunk_sha1
+                    : Sha1Of(fetched.plain.data() + use.slice_offset, use.slice_size);
             {
               std::lock_guard<std::mutex> lock(state_mu);
+              if (!AppendPartJournal(journal_fp, use.file_index, use.part_index, slice_sha1)) {
+                if (pass_error == Error::kNone) pass_error = WriteErrorFromErrno(errno);
+                stop_workers.store(true);
+                platform::ZeroizeSecret(fetched.plain);
+                return;
+              }
               if (remaining_parts[use.file_index] > 0 && --remaining_parts[use.file_index] == 0) {
                 finished_now.push_back(use.file_index);
               }
@@ -1616,6 +1939,12 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
             if (!VerifyFinishedFile(full, entries[fi].size, entries[fi].sha1)) {
               std::lock_guard<std::mutex> lock(state_mu);
               corrupt_files.push_back(fi);
+              // Written again from the start, in this run's redo or the next run: its parts no longer count.
+              if (!AppendDroppedFileJournal(journal_fp, journal_fd, fi)) {
+                if (pass_error == Error::kNone) pass_error = WriteErrorFromErrno(errno);
+                stop_workers.store(true);
+                return;
+              }
               continue;
             }
             {
@@ -1679,6 +2008,8 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
         log("epic %s step=verify result=corrupt files=%zu", job_kind, corrupt_files.size());
         return;
       }
+      // The redo writes each corrupt file from the start (its `x` line is written): its kept parts no longer count.
+      for (const std::size_t fi : corrupt_files) resume.kept.erase(fi);
       out.stats.redone_files += static_cast<int>(corrupt_files.size());
       log("epic %s step=verify result=redo files=%zu", job_kind, corrupt_files.size());
     }

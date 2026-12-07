@@ -16,6 +16,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace playden::epic {
@@ -117,10 +118,33 @@ bool SyncParentDir(const std::string& file_path);
 bool WriteFileListAtomically(const std::string& file_list_path, const std::vector<PlanEntry>& entries,
                              const std::vector<std::string>& extra_files = {});
 
-// Append-only verified-file journal (`f\t<file_index>\t<size>\t<sha1_hex>\n`). Torn trailing lines without '\n' are
-// ignored on read.
+// Append-only download journal, keyed by the plan's indexes (a new plan unlinks it). Torn trailing lines without '\n'
+// are ignored on read. Three kinds of line:
+// - `f\t<file_index>\t<size>\t<sha1_hex>`: the file is written in full and its SHA-1 checked (fsynced);
+// - `p\t<file_index>\t<part_index>\t<sha1_hex>`: one part's slice is written, with the slice's SHA-1, so a resume can
+//   check it on the drive before keeping it (#1469). Flushed, not fsynced: the file's SHA-1 is still checked at the end;
+// - `x\t<file_index>`: the file is written again from the start (it failed its SHA-1, or its copy changed after its
+//   `f` line): its earlier `f` and `p` lines no longer count.
 bool AppendVerifiedFileJournal(std::FILE* journal_fp, int journal_fd, std::size_t file_index, std::uint64_t size,
                                const Sha1Digest& sha1);
-std::vector<bool> ReadVerifiedFileJournal(const std::string& journal_path, const std::vector<PlanEntry>& entries);
+bool AppendPartJournal(std::FILE* journal_fp, std::size_t file_index, std::size_t part_index, const Sha1Digest& slice_sha1);
+bool AppendDroppedFileJournal(std::FILE* journal_fp, int journal_fd, std::size_t file_index);
+
+struct ResumeJournal {
+  std::vector<bool> verified;  // per plan entry: an `f` line names it
+  // The `p` lines of files with no `f` line, sorted by (file index, part index), one per part, the last line winning.
+  // Kept only for files not yet verified, so it holds the parts of the files that were being written, not one entry per
+  // part of the game.
+  struct PartKey {
+    std::uint32_t file = 0;
+    std::uint32_t part = 0;
+    bool operator<(const PartKey& o) const { return file != o.file ? file < o.file : part < o.part; }
+  };
+  std::vector<std::pair<PartKey, Sha1Digest>> parts;  // sorted by key, one per key
+};
+ResumeJournal ReadResumeJournal(const std::string& journal_path, const std::vector<PlanEntry>& entries);
+// Cuts a torn last line (no '\n') off the journal before a run appends to it, so it doesn't join the next line.
+// True when the journal is whole now or isn't there.
+bool TrimTornJournalTail(const std::string& journal_path);
 
 }  // namespace playden::epic
