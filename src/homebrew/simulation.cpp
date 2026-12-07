@@ -12005,7 +12005,7 @@ void Simulation::rebuild_view() {
             // Titles made before their runtime kit could share its files each carry a copy (#1001): one press, once.
             auto& share = add("settings-share-runtime", RowKind::Action,
                               state_.sharing_runtime ? "Sharing runtime kit files…" : "Share runtime kit files", "share-runtime");
-            share.subtitle = "PS5 titles made before their runtime kit could share its files carry their own copy; they can share one instead";
+            share.subtitle = "Older PS5 titles each carry their own copy of the runtime kit's files; they can share one";
             share.enabled = !state_.sharing_runtime;
             if (!state_.sharing_runtime)
                 share.value = std::to_string(state_.runtime_copies) + (state_.runtime_copies == 1 ? " game" : " games") +
