@@ -298,6 +298,28 @@ int main() {
     refused("\"ok_field\": \"ok\"", "\"ok_field\": \"a.b\"");
     refused("\"ok_field\": \"ok\"", "\"retry\": 3");                               // an unknown setting
     refused("\"every_hours\": 20,", "");                                           // every_hours is required
+
+    // POST form refresh (static form values + form_fields read from the sign-in) and token charset.
+    const std::string kFormRefresh = R"("refresh": {
+      "url": "https://accounts.example.test/connect/token",
+      "form": { "grant_type": "refresh_token", "client_id": "EXAMPLE_CLIENT" },
+      "form_fields": { "refresh_token": "refresh_token" },
+      "fields": ["token", "refresh_token"],
+      "expired_statuses": [400, 401],
+      "every_hours": 24,
+      "before_launch_minutes": 60
+    },)";
+    PublisherStageManifest form_manifest;
+    CHECK(ParsePublisherStageManifest(Replace(with(kFormRefresh), "\"charset\": \"base64\"", "\"charset\": \"token\""),
+                                      &form_manifest, &reason));
+    CHECK(form_manifest.account.stage_charset == StageCharset::kToken);
+    CHECK(form_manifest.refresh && form_manifest.refresh->form.size() == 2 &&
+          form_manifest.refresh->form_fields.size() == 1 &&
+          form_manifest.refresh->form_fields[0] == std::make_pair(std::string("refresh_token"), std::string("refresh_token")));
+    CHECK(!Parses(Replace(kManifest, "\"charset\": \"base64\"", "\"charset\": \"hex\"")));
+    CHECK(!Parses(with(Replace(kFormRefresh, "\"refresh_token\": \"refresh_token\"", "\"grant_type\": \"refresh_token\""))));  // duplicate key
+    CHECK(!Parses(with(Replace(kFormRefresh, "\"refresh_token\": \"refresh_token\"", "\"refresh_token\": \"a.b.c\""))));
+    CHECK(!Parses(with(Replace(kFormRefresh, "\"EXAMPLE_CLIENT\"", "\"bad\\nvalue\""))));
   }
   // No titles: no ${title.<key>} is defined everywhere.
   CHECK(!Parses(Replace(Replace(kManifest, "\"4000\": { \"arch\": \"x86\", \"args\": \"-one -two=4000\" },\n    \"4001\": { \"arch\": \"x64\", \"args\": \"\" }", ""),
@@ -418,6 +440,20 @@ int main() {
     CHECK(!Parses(Replace(open_manifest, kHash3, kHash1), &reason));
     CHECK(reason.find("twice") != std::string::npos);
     CHECK(!Parses(Replace(open_manifest, R"("format": "nsis")", R"("format": "nsis", "sha256": "x")")));
+  }
+  {
+    // DLL overrides: pack-level (optional arch) and per-title.
+    const std::string with_overrides = Replace(
+        Replace(kManifest, "\"credential_file\":",
+                R"("dll_overrides": [ { "value": "winhttp=n,b", "arch": "x86" }, { "value": "wintrust=n,b", "arch": "x64" } ], "credential_file":)"),
+        R"("arch": "x64", "args": "")", R"("arch": "x64", "args": "", "dll_overrides": "crypt32=n,b")");
+    PublisherStageManifest m;
+    CHECK(ParsePublisherStageManifest(with_overrides, &m, &reason));
+    CHECK(m.dll_overrides.size() == 2);
+    CHECK(PublisherDllOverridesFor(m, m.titles.at("4000")) == "winhttp=n,b");
+    CHECK(PublisherDllOverridesFor(m, m.titles.at("4001")) == "wintrust=n,b;crypt32=n,b");
+    CHECK(!Parses(Replace(with_overrides, "winhttp=n,b", "winhttp=bad")));
+    CHECK(!Parses(Replace(with_overrides, "crypt32=n,b", "not_an_override")));
   }
   CHECK(!Parses("[]"));
   CHECK(!Parses("{"));

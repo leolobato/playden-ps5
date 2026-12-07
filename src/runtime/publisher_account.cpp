@@ -68,6 +68,10 @@ bool Base64Char(unsigned char c) {
          c == '=';
 }
 
+bool TokenChar(unsigned char c) {
+  return Base64Char(c) || c == '-' || c == '_' || c == '.';
+}
+
 // The first present string among names (nullptr when none).
 const Value* FirstString(const Value& object, const std::vector<std::string>& names) {
   for (const auto& name : names) {
@@ -78,8 +82,10 @@ const Value* FirstString(const Value& object, const std::vector<std::string>& na
 }
 
 bool StageValueMatches(const std::string& value, const PublisherAccountSpec& spec) {
-  return value.size() >= spec.stage_min && value.size() <= spec.stage_max &&
-         std::all_of(value.begin(), value.end(), [](unsigned char c) { return Base64Char(c); });
+  if (value.size() < spec.stage_min || value.size() > spec.stage_max) return false;
+  return spec.stage_charset == StageCharset::kToken
+             ? std::all_of(value.begin(), value.end(), [](unsigned char c) { return TokenChar(c); })
+             : std::all_of(value.begin(), value.end(), [](unsigned char c) { return Base64Char(c); });
 }
 
 std::string JsonString(const std::string& text) {
@@ -203,6 +209,24 @@ bool SameText(std::string_view a, std::string_view b) {
   });
 }
 
+bool FormFieldValue(std::string_view value) {
+  return !value.empty() && value.size() <= 8192 &&
+         std::all_of(value.begin(), value.end(), [](unsigned char c) { return c >= 0x20 && c < 0x7f; });
+}
+
+void AppendUrlEncoded(std::string_view text, std::string* out) {
+  static const char kHex[] = "0123456789ABCDEF";
+  for (unsigned char c : text) {
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+      *out += static_cast<char>(c);
+    } else {
+      *out += '%';
+      *out += kHex[c >> 4];
+      *out += kHex[c & 15];
+    }
+  }
+}
+
 // The blob with the refreshed members: top-level fields replaced (or added) from `top`, and
 // Object.Name fields replaced inside their objects from `nested`. Values are JSON text.
 std::string Rewrite(const Value& blob, const std::vector<std::pair<std::string, std::string>>& top,
@@ -265,6 +289,7 @@ const char* PublisherSlug(Publisher publisher) {
   switch (publisher) {
     case Publisher::kRockstar: return "rockstar";
     case Publisher::kUbisoft: return "ubisoft";
+    case Publisher::kEA: return "ea";
   }
   return "";
 }
@@ -343,14 +368,42 @@ PublisherRefreshOutcome RefreshPublisherAccount(const std::string& state_root, P
       }
       cookie += (cookie.empty() ? "" : "; ") + name + "=" + value->text();
     }
+    std::string form;
+    for (const auto& [name, value] : refresh.form) {
+      if (!form.empty()) form += '&';
+      AppendUrlEncoded(name, &form);
+      form += '=';
+      AppendUrlEncoded(value, &form);
+    }
+    for (const auto& [name, field] : refresh.form_fields) {
+      const auto* value = FindField(blob, field);
+      if (!value || !value->is_string() || !FormFieldValue(value->text())) {
+        ZeroizeSecret(cookie);
+        ZeroizeSecret(form);
+        return finish(PublisherRefreshResult::kNotRefreshable, "the sign-in has no " + name + " to renew it with");
+      }
+      if (!form.empty()) form += '&';
+      AppendUrlEncoded(name, &form);
+      form += '=';
+      AppendUrlEncoded(value->text(), &form);
+    }
     request.url = refresh.url;
     request.headers = refresh.headers;
     if (!cookie.empty()) request.headers.emplace_back("Cookie", std::move(cookie));
     ZeroizeSecret(cookie);
+    if (!form.empty()) {
+      const bool has_content_type = std::any_of(request.headers.begin(), request.headers.end(), [](const auto& h) {
+        return SameText(h.first, "content-type");
+      });
+      if (!has_content_type) request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+      request.body = std::move(form);
+    }
+    ZeroizeSecret(form);
   }
   before = LoadPublisherAccount(state_root, publisher);
   auto answer = transport ? transport(request) : PublisherRefreshAnswer{};
   for (auto& [name, value] : request.headers) ZeroizeSecret(value);
+  ZeroizeSecret(request.body);
   struct WipeAnswer {
     PublisherRefreshAnswer& answer;
     ~WipeAnswer() {

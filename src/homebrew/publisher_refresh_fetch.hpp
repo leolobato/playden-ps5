@@ -25,12 +25,17 @@ inline runtime::PublisherRefreshTransport PublisherRefreshFetch(std::string ca_b
         steam::HttpRequest request;
         request.url = refresh.url;
         request.headers = refresh.headers;
+        if (!refresh.body.empty()) {
+            request.method = steam::HttpMethod::kPost;
+            request.body.assign(refresh.body.begin(), refresh.body.end());
+        }
         request.timeout_ms = 15'000;
         request.connect_timeout_ms = 8'000;
         request.max_response_bytes = 256 * 1024;
         const std::atomic<bool> cancel{false};
         auto response = (*client)->Perform(request, cancel);
         for (auto& [name, value] : request.headers) steam::ZeroizeSecret(value);
+        std::fill(request.body.begin(), request.body.end(), std::uint8_t{0});
         runtime::PublisherRefreshAnswer answer;
         answer.reached = response.ok();
         answer.status = response.status_code;

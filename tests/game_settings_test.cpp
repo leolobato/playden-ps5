@@ -1973,6 +1973,16 @@ int main(int argc, char** argv) {
               settings.values.at("syscall_dispatch").reason == "Environment variables set PW_SYSCALL_DISPATCH.");
         CHECK(RenderProsperoProfile(pe64, settings, denuvo, &profile, &reason));
         CHECK(profile.text.find("PW_SYSCALL_DISPATCH=1") == std::string::npos);
+        // Publisher DLL overrides go into the profile without altering shared settings.
+        ProfileTarget with_pub = target;
+        with_pub.publisher_dll_overrides = "wintrust=n,b";
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {}, dispatch, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, with_pub, &profile, &reason));
+        CHECK(profile.text.find("dll_overrides = ") != std::string::npos &&
+              profile.text.find(";wintrust=n,b\n") != std::string::npos);
+        ProfileTarget bad_pub = target;
+        bad_pub.publisher_dll_overrides = "wintrust=bad";
+        CHECK(!RenderProsperoProfile(pe64, settings, bad_pub, &profile, &reason));
         // A kit without the switch has the row closed and writes nothing: kits 0.38 to 0.40 dispatch for every game.
         auto older = dispatch;
         older.syscall_dispatch = false;

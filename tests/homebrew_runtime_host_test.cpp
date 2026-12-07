@@ -12402,7 +12402,7 @@ struct PublisherFixture {
     Write(game / "hl2.exe", "existing-game", 0644);
     title = game / "Title";
     if (rockstar) Write(title / "title.rgl", "RGLM-example", 0644);
-    else Write(game / "__Installer/installerdata.xml", "<installer/>", 0644);  // EA's
+    else Write(game / "steam_api.dll", "MZ", 0644);  // no publisher launcher
     Write(title / "proxy.dll", "game-proxy", 0644);
     pack = fixture.root / "pack";
     Write(pack / "stage.json", PublisherManifest(listed_app), 0644);

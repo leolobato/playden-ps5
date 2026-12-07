@@ -140,7 +140,9 @@ bool ParseAccount(const Value& root, PublisherAccountSpec* account, std::string*
   std::string charset;
   const std::string pattern_at = "account.stage_pattern.";
   if (!String(*pattern, "charset", true, &charset, pattern_at, reason)) return false;
-  if (charset != "base64") return Fail(reason, "account.stage_pattern.charset must be base64");
+  if (charset == "base64") account->stage_charset = StageCharset::kBase64;
+  else if (charset == "token") account->stage_charset = StageCharset::kToken;
+  else return Fail(reason, "account.stage_pattern.charset must be base64 or token");
   if (!Size(*pattern, "min", &account->stage_min, pattern_at, reason) ||
       !Size(*pattern, "max", &account->stage_max, pattern_at, reason))
     return false;
@@ -182,6 +184,48 @@ bool ParseRuntime(const Value& root, std::optional<PublisherRuntimeSpec>* runtim
 // One title object. A default title (default_title) has no arch or program: Playden starts the program it would
 // start anyway, and the program's own PE header gives the architecture; its program_args go on that program's command
 // line.
+bool ValidDllOverrides(std::string_view value) {
+  if (value.empty() || value.size() > 256) return false;
+  std::size_t start = 0;
+  while (start <= value.size()) {
+    const auto end = std::min(value.find(';', start), value.size());
+    const auto entry = value.substr(start, end - start);
+    const auto equals = entry.find('=');
+    if (equals == std::string_view::npos || equals == 0) return false;
+    const auto names = entry.substr(0, equals);
+    const auto mode = entry.substr(equals + 1);
+    if (names.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789,._*-") !=
+            std::string_view::npos ||
+        names.front() == ',' || names.back() == ',' || names.find(",,") != std::string_view::npos)
+      return false;
+    if (!(mode.empty() || mode == "n" || mode == "b" || mode == "d" || mode == "n,b" || mode == "b,n")) return false;
+    start = end + 1;
+  }
+  return true;
+}
+
+bool ParseDllOverrides(const Value& root, std::vector<PublisherDllOverride>* out, std::string* reason) {
+  const auto* list = root.Find("dll_overrides");
+  if (!list) return true;
+  if (!list->is_array() || list->array().size() > kMaxFieldNames)
+    return Fail(reason, "dll_overrides must be a list of up to 16 entries");
+  for (std::size_t i = 0; i < list->array().size(); ++i) {
+    const auto& entry = list->array()[i];
+    const std::string at = "dll_overrides[" + std::to_string(i) + "].";
+    if (!entry.is_object() || !UniqueKeys(entry))
+      return Fail(reason, "dll_overrides[" + std::to_string(i) + "] must be an object");
+    for (const auto& kv : entry.object())
+      if (kv.first != "value" && kv.first != "arch") return Fail(reason, "unknown key " + at + kv.first);
+    PublisherDllOverride item;
+    if (!String(entry, "value", true, &item.value, at, reason) ||
+        !Arch(entry, "arch", &item.arch, false, at, reason))
+      return false;
+    if (!ValidDllOverrides(item.value)) return Fail(reason, at + "value is not a valid DLL override list");
+    out->push_back(std::move(item));
+  }
+  return true;
+}
+
 bool ParseTitle(const Value& value, const std::string& at, bool default_title, PublisherTitleSpec* out,
                 std::string* reason) {
   std::optional<StageArch> arch;
@@ -204,6 +248,9 @@ bool ParseTitle(const Value& value, const std::string& at, bool default_title, P
     if (!status->is_string() || status->text() != "untested") return Fail(reason, at + "status must be \"untested\"");
     title.untested = true;
   }
+  if (!String(value, "dll_overrides", false, &title.dll_overrides, at, reason)) return false;
+  if (!title.dll_overrides.empty() && !ValidDllOverrides(title.dll_overrides))
+    return Fail(reason, at + "dll_overrides is not a valid DLL override list");
   const Value* vars = nullptr;
   if (!Object(value, "vars", false, &vars, at, reason)) return false;
   if (vars) {
@@ -396,8 +443,9 @@ bool ParseRefresh(const Value& root, const PublisherAccountSpec& account, std::o
   const Value* object = nullptr;
   if (!Object(root, "refresh", false, &object, "", reason)) return false;
   if (!object) return true;
-  static const std::set<std::string_view> kKeys = {"url", "headers", "cookies", "fields", "ok_field",
-                                                   "expired_statuses", "every_hours", "before_launch_minutes"};
+  static const std::set<std::string_view> kKeys = {"url", "headers", "cookies", "form", "form_fields", "fields",
+                                                   "ok_field", "expired_statuses", "every_hours",
+                                                   "before_launch_minutes"};
   for (const auto& entry : object->object())
     if (!kKeys.count(entry.first)) return Fail(reason, "refresh." + entry.first + " is not a refresh setting");
   PublisherRefreshSpec spec;
@@ -429,6 +477,35 @@ bool ParseRefresh(const Value& root, const PublisherAccountSpec& account, std::o
       if (!field.is_string() || !BlobField(field.text()))
         return Fail(reason, "refresh.cookies." + name + " must name a sign-in field (Name or Object.Name)");
       spec.cookies.emplace_back(name, field.text());
+    }
+  }
+
+  std::set<std::string> form_keys;
+  const Value* form = nullptr;
+  if (!Object(*object, "form", false, &form, "refresh.", reason)) return false;
+  if (form) {
+    if (form->object().size() > kMaxFieldNames) return Fail(reason, "refresh.form holds more than 16 parameters");
+    for (const auto& [name, value] : form->object()) {
+      if (!TokenName(name)) return Fail(reason, "refresh.form has a parameter name the runtime refuses: " + name);
+      if (!value.is_string() || value.text().size() > 1024 || HasControl(value.text()))
+        return Fail(reason, "refresh.form." + name + " must be a single line");
+      form_keys.insert(name);
+      spec.form.emplace_back(name, value.text());
+    }
+  }
+
+  const Value* form_fields = nullptr;
+  if (!Object(*object, "form_fields", false, &form_fields, "refresh.", reason)) return false;
+  if (form_fields) {
+    if (form_fields->object().size() > kMaxFieldNames)
+      return Fail(reason, "refresh.form_fields holds more than 16 parameters");
+    for (const auto& [name, field] : form_fields->object()) {
+      if (!TokenName(name))
+        return Fail(reason, "refresh.form_fields has a parameter name the runtime refuses: " + name);
+      if (form_keys.count(name)) return Fail(reason, "refresh.form_fields duplicates refresh.form." + name);
+      if (!field.is_string() || !BlobField(field.text()))
+        return Fail(reason, "refresh.form_fields." + name + " must name a sign-in field (Name or Object.Name)");
+      spec.form_fields.emplace_back(name, field.text());
     }
   }
 
@@ -615,7 +692,7 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
   static const std::set<std::string_view> kKeys = {"version", "account", "signin", "refresh", "runtime", "titles",
                                                    "files", "ini", "credential_file", "status",
                                                    "covered_installers", "helper", "registry", "vendor",
-                                                   "default_title"};
+                                                   "default_title", "dll_overrides"};
   for (const auto& entry : parsed->object())
     if (!kKeys.count(entry.first)) return Fail(reason, "unknown key " + entry.first);
   const auto* version = parsed->Find("version");
@@ -631,7 +708,8 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
       !ParseFiles(*parsed, &result.files, reason) || !ParseIni(*parsed, result, &result.ini, reason) ||
       !Path(*parsed, "credential_file", false, &result.credential_file, "", reason) ||
       !ParseStatus(*parsed, &result.status, reason) || !ParseHelper(*parsed, &result.helper, reason) ||
-      !ParseRegistry(*parsed, &result.registry, reason) || !ParseVendor(*parsed, &result.vendor, reason))
+      !ParseRegistry(*parsed, &result.registry, reason) || !ParseVendor(*parsed, &result.vendor, reason) ||
+      !ParseDllOverrides(*parsed, &result.dll_overrides, reason))
     return false;
   // Sign-in: an account and the file its credential goes to, or neither (and then nothing that needs a sign-in).
   const bool account = parsed->Find("account") != nullptr;
@@ -763,6 +841,19 @@ std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest
   auto title = *manifest.default_title;
   title.arch = *program_arch;
   return title;
+}
+
+std::string PublisherDllOverridesFor(const PublisherStageManifest& manifest, const PublisherTitleSpec& title) {
+  std::string out;
+  auto append = [&](const std::string& entry) {
+    if (entry.empty()) return;
+    if (!out.empty()) out.push_back(';');
+    out += entry;
+  };
+  for (const auto& item : manifest.dll_overrides)
+    if (!item.arch || *item.arch == title.arch) append(item.value);
+  append(title.dll_overrides);
+  return out;
 }
 
 }  // namespace playden::runtime

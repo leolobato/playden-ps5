@@ -44,17 +44,19 @@ int main() {
   Write(root / "steam_api64.dll", "MZ");
   CHECK(!Detect(root).found);
 
-  // A game EA's launcher starts (launch URI in any case, or its installer metadata) is not Rockstar's, even with
+  // A game EA's launcher starts (launch URI in any case, or its installer metadata) is EA's, even with
   // Social Club beside it.
   root = fresh();
   Write(root / "socialclub.dll", "MZ");
-  CHECK(Detect(root).found);
+  CHECK(Detect(root).found && Detect(root).publisher == Publisher::kRockstar);
   auto found = Detect(root, {"LINK2EA://launchgame/123"});
-  CHECK(!found.found && found.evidence.find("EA") != std::string::npos);
-  CHECK(!Detect(root, {"steam2ea://x"}).found);
+  CHECK(found.found && found.publisher == Publisher::kEA && found.title_directory.empty() &&
+        found.evidence.find("EA") != std::string::npos);
+  found = Detect(root, {"steam2ea://x"});
+  CHECK(found.found && found.publisher == Publisher::kEA);
   Write(root / "__Installer/installerdata.xml", "<DiPManifest/>");
   found = Detect(root);
-  CHECK(!found.found && found.evidence.find("installerdata.xml") != std::string::npos);
+  CHECK(found.found && found.publisher == Publisher::kEA && found.evidence.find("installerdata.xml") != std::string::npos);
 
   // Rockstar: title.rgl with its magic, in a child folder; the folder is reported.
   root = fresh();
@@ -114,9 +116,18 @@ int main() {
     CHECK(found.found && found.publisher == Publisher::kUbisoft);
   }
   // EA wins, then Rockstar.
-  CHECK(!Detect(root, {"link2ea://x"}).found);
+  found = Detect(root, {"link2ea://x"});
+  CHECK(found.found && found.publisher == Publisher::kEA);
   Write(root / "socialclub.dll", "MZ");
   CHECK(Detect(root).publisher == Publisher::kRockstar);
+  // EA game whose launcher sits in a subfolder (e.g. Mass Effect LE): title_directory is that subfolder.
+  root = fresh();
+  Write(root / "__Installer/installerdata.xml",
+        "<DiPManifest><contentIDs><contentID>198196</contentID></contentIDs>"
+        "<runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\\SOFTWARE\\EA\\Install Dir]Game\\Launcher\\MassEffectLauncher.exe</filePath></launcher></runtime></DiPManifest>");
+  Write(root / "Game/Launcher/MassEffectLauncher.exe", "MZ");
+  found = Detect(root);
+  CHECK(found.found && found.publisher == Publisher::kEA && found.title_directory == "Game/Launcher");
   // A loader folder reached through a link is not used.
   root = fresh();
   Write(base / "ubi/upc_r1_loader.dll", "MZ");

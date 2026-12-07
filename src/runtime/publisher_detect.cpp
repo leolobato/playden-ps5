@@ -1,5 +1,7 @@
 #include "runtime/publisher_detect.h"
 
+#include "runtime/ea_installer.h"
+
 #include <algorithm>
 #include <cerrno>
 #include <dirent.h>
@@ -107,16 +109,25 @@ PublisherDetection DetectPublisher(const std::string& install_root, const std::v
   if (::lstat(install_root.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return detection;
   const auto root = List(install_root);
 
-  // EA's launcher comes first: a game it starts is not Rockstar's, even with Social Club files beside it.
+  // EA's launcher comes first: a game it starts is EA's, even with Social Club files beside it.
+  // Its title folder is the launcher executable's folder (from installerdata.xml or the root .exe),
+  // so the staged DLL and pdea.* files sit beside the executable that loads Activation[64].dll.
+  const auto ea_title_dir = [&]() -> std::string {
+    EAInstallerMetadata meta;
+    std::string exe;
+    if (!LoadEAInstallerMetadata(install_root, &meta) || !ResolveEAExecutable(meta, install_root, &exe)) return "";
+    const auto slash = exe.rfind('/');
+    return slash == std::string::npos ? "" : exe.substr(0, slash);
+  };
   for (const auto& target : launch_targets)
     if (StartsWithNoCase(target, "link2ea://") || StartsWithNoCase(target, "steam2ea://")) {
-      detection.evidence = "EA: " + target.substr(0, target.find("://") + 3);
-      return detection;
+      detection.publisher = Publisher::kEA;
+      return found("EA: " + target.substr(0, target.find("://") + 3), ea_title_dir());
     }
   for (const auto& folder : root.folders)
     if (Lower(folder) == "__installer" && FindFile(List(install_root + "/" + folder), "installerdata.xml")) {
-      detection.evidence = "EA: __Installer/installerdata.xml";
-      return detection;
+      detection.publisher = Publisher::kEA;
+      return found("EA: __Installer/installerdata.xml", ea_title_dir());
     }
 
   // Rockstar: the root, then direct child folders in case-insensitive order.

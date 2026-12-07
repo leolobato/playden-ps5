@@ -651,6 +651,7 @@ struct ProfileTarget {
   // Arguments a publisher's pack adds after the game's own (its default title's program_args, for a game the player
   // turned the publisher on for: -upc_session_id for Ubisoft Connect). Empty: none.
   std::string publisher_arguments;
+  std::string publisher_dll_overrides;
   // Relative path of Playden's staged Epic launcher inside install_root (".playden-epic/epic-launch.exe") when an Epic
   // game's primary launch option starts through the [launcher] exec chain; empty for other stores and user-picked exes.
   std::string epic_launcher_executable;

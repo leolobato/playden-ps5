@@ -2036,8 +2036,13 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
       return fail("arguments with the publisher's are too long or have too many words");
   }
   if (!arguments.empty()) text += "arguments = " + arguments + "\n";
-  if (const auto overrides = ProfileDllOverrides(recipe, settings); !overrides.empty())
-    text += "dll_overrides = " + overrides + "\n";
+  std::string overrides = ProfileDllOverrides(recipe, settings);
+  if (!epic_launcher_section && !target.publisher_dll_overrides.empty()) {
+    auto with = overrides.empty() ? target.publisher_dll_overrides : overrides + ";" + target.publisher_dll_overrides;
+    if (!IsProsperoDllOverrides(with)) return fail("library overrides with the publisher's are invalid or too long");
+    overrides = std::move(with);
+  }
+  if (!overrides.empty()) text += "dll_overrides = " + overrides + "\n";
   text += "prefix = " + recipe.prefix + "\n";
   text += "runtime = " + recipe.runtime + "\n";
   text += "architecture = " +

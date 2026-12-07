@@ -622,7 +622,9 @@ int main() {
             namespace rt = playden::runtime;
             for (const auto& release : rt::PinnedPublisherReleases()) {
                 playden::update::UpdateConfig::PublisherPack pack;
-                pack.name = std::string(release.publisher == rt::Publisher::kUbisoft ? "Ubisoft Connect" : "Rockstar Games") +
+                pack.name = std::string(release.publisher == rt::Publisher::kUbisoft
+                                            ? "Ubisoft Connect"
+                                            : (release.publisher == rt::Publisher::kEA ? "EA" : "Rockstar Games")) +
                             " pack";
                 pack.url = rt::PublisherArchiveUrl(rt::kPublisherPackVersion, release);
                 pack.allowed_url_prefix = rt::kPublisherPackBaseUrl;

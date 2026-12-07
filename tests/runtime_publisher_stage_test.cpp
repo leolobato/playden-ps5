@@ -417,6 +417,82 @@ void VendorFilesAndNoAccount() {
   CHECK(Read(f.title / ".pub/proxy_real.dll") == "game-own");
 }
 
+void EAStageShapeAppliesAndRestores() {
+  const auto root = fs::temp_directory_path() / ("playden-ea-stage-" + std::to_string(::getpid()));
+  fs::remove_all(root);
+  const auto pack = root / "pack";
+  const auto title = root / "title";
+  Write(pack / "winhttp.dll", "ea-winhttp-32");
+  Write(pack / "x64/wintrust.dll", "ea-wintrust-64");
+  Write(title / "MassEffectLauncher.exe", "MZ");
+
+  const std::string text = R"({
+    "version": 1,
+    "account": {
+      "name": "EA",
+      "display_fields": ["display_name"],
+      "stage_fields": ["access_token"],
+      "stage_extra_fields": ["refresh_token"],
+      "stage_pattern": { "charset": "token", "min": 12, "max": 4096 },
+      "max_bytes": 16384
+    },
+    "refresh": {
+      "url": "https://accounts.example.test/connect/token",
+      "form": { "grant_type": "refresh_token", "client_id": "JUNO_PC_CLIENT" },
+      "form_fields": { "refresh_token": "refresh_token" },
+      "fields": ["access_token", "refresh_token"],
+      "expired_statuses": [400, 401],
+      "every_hours": 24,
+      "before_launch_minutes": 60
+    },
+    "dll_overrides": [
+      { "value": "winhttp=n,b", "arch": "x86" },
+      { "value": "wintrust=n,b", "arch": "x64" }
+    ],
+    "titles": {
+      "1328670": {
+        "status": "untested",
+        "arch": "x64",
+        "program": "Game/Launcher/MassEffectLauncher.exe",
+        "args": "",
+        "vars": { "content_ids": "198196", "title": "Mass Effect Legendary Edition" }
+      }
+    },
+    "files": [
+      { "source": "winhttp.dll", "target": "winhttp.dll", "arch": "x86" },
+      { "source": "x64/wintrust.dll", "target": "wintrust.dll", "arch": "x64" }
+    ],
+    "ini": {
+      "target": "pdea.ini",
+      "lines": ["content_ids=${title.content_ids}", "title=${title.title}", "version=1.0.0.0", "reg=1"]
+    },
+    "credential_file": "pdea.token",
+    "status": { "file": "pdea.status", "expired": "expired", "missing": "missing", "refused": "refused" }
+  })";
+
+  PublisherStageManifest manifest;
+  std::string reason;
+  CHECK(ParsePublisherStageManifest(text, &manifest, &reason));
+  CHECK(PublisherDllOverridesFor(manifest, manifest.titles.at("1328670")) == "wintrust=n,b");
+
+  const auto staged = ApplyPublisherStage(manifest, pack.string(), title.string(), "1328670", "");
+  CHECK(staged.ok);
+  CHECK(Read(title / "wintrust.dll") == "ea-wintrust-64" && !fs::exists(title / "winhttp.dll"));
+  CHECK(Read(title / "pdea.ini") ==
+        "content_ids=198196\r\ntitle=Mass Effect Legendary Edition\r\nversion=1.0.0.0\r\nreg=1\r\n");
+
+  std::string cred = "eyJhbGciOiJFUzI1NiJ9.payload.sig\nrefresh_tok_1";
+  CHECK(WritePublisherCredential(manifest, title.string(), cred, &reason));
+  CHECK(Read(title / "pdea.token") == "eyJhbGciOiJFUzI1NiJ9.payload.sig\nrefresh_tok_1\n");
+  CHECK(Mode(title / "pdea.token") == 0600);
+
+  const auto restored = RestorePublisherStage(manifest, pack.string(), title.string(), "1328670");
+  CHECK(restored.ok);
+  CHECK(!fs::exists(title / "wintrust.dll") && !fs::exists(title / "pdea.ini") && !fs::exists(title / "pdea.token"));
+  CHECK(fs::exists(title / "MassEffectLauncher.exe"));
+  fs::remove_all(root);
+}
+
 int main() {
   FirstStagePlacesEverything();
   ExistingFolderModesStay();
@@ -436,6 +512,7 @@ int main() {
   RestoreFromTheRecordAlone();
   RestoreTakesBackEntriesTheManifestDropped();
   VendorFilesAndNoAccount();
+  EAStageShapeAppliesAndRestores();
   std::puts("runtime_publisher_stage_test passed");
   return 0;
 }

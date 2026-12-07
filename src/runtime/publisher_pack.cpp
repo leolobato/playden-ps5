@@ -289,6 +289,7 @@ const char* PublisherName(Publisher publisher) {
   switch (publisher) {
     case Publisher::kRockstar: return "Rockstar";
     case Publisher::kUbisoft: return "Ubisoft";
+    case Publisher::kEA: return "EA";
   }
   return "";
 }

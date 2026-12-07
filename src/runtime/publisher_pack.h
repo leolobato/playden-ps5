@@ -15,8 +15,8 @@ namespace playden::runtime {
 // accepts exactly one pack version, pinned below: one helper release, whose tree hash is computed
 // as the macOS Playden's PublisherAssetCache does.
 // Ubisoft Connect's games need no account: its pack answers the game offline (stage manifest without sign-in).
-enum class Publisher { kRockstar, kUbisoft };
-inline constexpr Publisher kPublishers[] = {Publisher::kRockstar, Publisher::kUbisoft};
+enum class Publisher { kRockstar, kUbisoft, kEA };
+inline constexpr Publisher kPublishers[] = {Publisher::kRockstar, Publisher::kUbisoft, Publisher::kEA};
 
 struct PublisherRelease {
   Publisher publisher = Publisher::kRockstar;

@@ -28,10 +28,11 @@ struct PublisherAccount {
 };
 
 // One refresh request and its answer, for the transport the caller provides (HTTPS in Playden, a
-// fake in tests). The request's Cookie header holds secrets: the transport never logs it.
+// fake in tests). The request's Cookie header and POST body hold secrets: the transport never logs them.
 struct PublisherRefreshRequest {
   std::string url;
   std::vector<std::pair<std::string, std::string>> headers;
+  std::string body;  // non-empty: POST body
 };
 struct PublisherRefreshAnswer {
   bool reached = false;  // false: no HTTP answer (network, TLS, timeout)

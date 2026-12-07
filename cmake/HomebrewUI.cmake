@@ -173,6 +173,7 @@ endif()
 add_library(playden_runtime_publisher STATIC "${CMAKE_SOURCE_DIR}/src/runtime/tzst_archive.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_pack.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_detect.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/ea_installer.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_manifest.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_account.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/publisher_stage.cpp"
@@ -805,6 +806,9 @@ if(BUILD_TESTING)
     add_executable(runtime_publisher_detect_test tests/runtime_publisher_detect_test.cpp)
     target_link_libraries(runtime_publisher_detect_test PRIVATE playden_runtime_publisher)
     add_test(NAME runtime_publisher_detect COMMAND runtime_publisher_detect_test)
+    add_executable(runtime_ea_installer_test tests/runtime_ea_installer_test.cpp)
+    target_link_libraries(runtime_ea_installer_test PRIVATE playden_runtime_publisher)
+    add_test(NAME runtime_ea_installer COMMAND runtime_ea_installer_test)
     add_executable(runtime_publisher_manifest_test tests/runtime_publisher_manifest_test.cpp)
     target_link_libraries(runtime_publisher_manifest_test PRIVATE playden_runtime_publisher)
     add_test(NAME runtime_publisher_manifest COMMAND runtime_publisher_manifest_test)

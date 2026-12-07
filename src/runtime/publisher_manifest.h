@@ -19,10 +19,12 @@ inline constexpr const char* kPublisherStageManifestName = "stage.json";
 inline constexpr std::size_t kMaxPublisherStageManifestBytes = 64 * 1024;
 
 enum class StageArch { kX86, kX64 };
+enum class StageCharset { kBase64, kToken };
 
 // How to read a credential blob: a JSON object of at most max_bytes whose first present
-// stage field is a string of stage_min..stage_max characters from the base64 alphabet
-// (A-Za-z0-9+/=). The first present display field names the account in the UI.
+// stage field is a string of stage_min..stage_max characters from stage_charset (base64:
+// A-Za-z0-9+/=; token: A-Za-z0-9+/=._-, for JWTs and base64url tokens). The first present
+// display field names the account in the UI.
 struct PublisherAccountSpec {
   std::string name;  // UI text
   std::vector<std::string> display_fields;
@@ -31,6 +33,7 @@ struct PublisherAccountSpec {
   // the sign-in holds as 1 to 1024 printable characters without spaces (Rockstar's RememberedMachineToken, without
   // which an account with two-factor authentication is refused, #1252). A sign-in without one gets a one-line file.
   std::vector<std::string> stage_extra_fields;
+  StageCharset stage_charset = StageCharset::kBase64;
   std::size_t stage_min = 0;
   std::size_t stage_max = 0;
   std::size_t max_bytes = 0;
@@ -60,6 +63,13 @@ struct PublisherTitleSpec {
   // before the first Play, and reports name it. Absent = tested (every title of an older pack). An older
   // Playden ignores the key: title objects don't refuse keys they don't know.
   bool untested = false;
+  // Optional Wine DLL override list (e.g. "wintrust=n,b") added for this title.
+  std::string dll_overrides;
+};
+
+struct PublisherDllOverride {
+  std::string value;
+  std::optional<StageArch> arch;  // none = every title
 };
 
 // One file placed in the title folder: a file of the unpacked pack (source), literal text, or a file Playden took
@@ -102,14 +112,20 @@ struct PublisherHelperSpec {
   std::string identity;
 };
 
-// How Playden renews a sign-in before it runs out: one HTTPS GET whose answer replaces some of the
-// sign-in's fields. Names refer to the credential blob: "Field" or "Object.Field" (one level).
+// How Playden renews a sign-in before it runs out: one HTTPS GET (or POST with an
+// application/x-www-form-urlencoded body when `form` or `form_fields` is set) whose answer
+// replaces some of the sign-in's fields. Names refer to the credential blob: "Field" or
+// "Object.Field" (one level).
 struct PublisherRefreshSpec {
   std::string url;                                           // https://, no spaces or control characters
   std::vector<std::pair<std::string, std::string>> headers;  // sent as is (not Cookie, Host or Content-Length)
   // Cookie name -> blob field: sent from the sign-in, and the answer must set each of them again
   // (Set-Cookie); the new values are stored back in the same fields.
   std::vector<std::pair<std::string, std::string>> cookies;
+  // Optional POST form parameters: `form` holds literal values and `form_fields` maps parameter names to
+  // sign-in blob fields. Non-empty sends a POST with application/x-www-form-urlencoded body.
+  std::vector<std::pair<std::string, std::string>> form;
+  std::vector<std::pair<std::string, std::string>> form_fields;
   std::vector<std::string> fields;      // answer fields copied into the sign-in; a stage field is among them
   std::string ok_field;                 // a boolean the answer must hold true; "" = none
   std::vector<long> expired_statuses;   // HTTP statuses that mean the sign-in is gone
@@ -158,6 +174,7 @@ struct PublisherStageManifest {
   std::optional<PublisherHelperSpec> helper;
   std::vector<PublisherRegistryValue> registry;
   std::optional<PublisherVendorSpec> vendor;
+  std::vector<PublisherDllOverride> dll_overrides;
 
   bool needs_account() const { return !credential_file.empty(); }
 };
@@ -198,5 +215,8 @@ PublisherChoice PublisherChoiceFromSetting(std::string_view value);  // "on", "o
 std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
                                                     PublisherChoice choice, std::optional<StageArch> program_arch,
                                                     bool store_names = false);
+
+// Combined ';'-separated Wine DLL override list for title (pack entries matching title.arch, then title.dll_overrides).
+std::string PublisherDllOverridesFor(const PublisherStageManifest& manifest, const PublisherTitleSpec& title);
 
 }  // namespace playden::runtime

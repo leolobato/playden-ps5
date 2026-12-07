@@ -20,6 +20,7 @@
 #include "runtime/playden_removal.h"
 #include "runtime/recipe_choice.h"
 #include "runtime/prospero_profile.h"
+#include "runtime/ea_installer.h"
 #include "runtime/publisher_detect.h"
 #include "runtime/publisher_runtime.h"
 #include "runtime/publisher_stage.h"
@@ -172,6 +173,7 @@ std::string PublisherDisplayName(rt::Publisher publisher) {
   switch (publisher) {
     case rt::Publisher::kRockstar: return "Rockstar Games";
     case rt::Publisher::kUbisoft: return "Ubisoft Connect";
+    case rt::Publisher::kEA: return "EA";
   }
   return rt::PublisherName(publisher);
 }
@@ -5980,7 +5982,8 @@ const rt::GameRecipe* RuntimeHost::GenerateRecipeForPrepare(Composition& c, cons
     const bool off = detected.found && detected.publisher == rt::Publisher::kUbisoft && saved &&
                      ubisoft != saved->overrides.end() && ubisoft->second == "off";
     if (detected.found && !off)
-      if (auto program = PublisherProgram(c, request.runtime_number, detected.publisher, &arguments); !program.empty()) {
+      if (auto program = PublisherProgram(c, request.runtime_number, detected.publisher, &arguments, root.string());
+          !program.empty()) {
         Log("publisher program app=" + std::to_string(request.runtime_number) + " program=" + program);
         if (rt::GameProgramArchitecture(root.string(), program).empty()) {
           *reason = "The " + PublisherDisplayName(detected.publisher) + " game program " + program +
@@ -8842,16 +8845,24 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
 }
 
 std::string RuntimeHost::PublisherProgram(Composition& c, std::uint32_t app_id, rt::Publisher publisher,
-                                          std::string* arguments) {
+                                          std::string* arguments, const std::string& install_root) {
   if (arguments) arguments->clear();
   const auto failed = LoadPublisher(c, publisher);
   PublishPublishers(c);
-  if (!failed.empty()) return {};
-  const auto& titles = c.publishers.at(publisher).manifest.titles;
-  const auto title = titles.find(std::to_string(app_id));
-  if (title == titles.end()) return {};
-  if (arguments) *arguments = title->second.program_args;
-  return title->second.program;
+  if (failed.empty()) {
+    const auto& titles = c.publishers.at(publisher).manifest.titles;
+    if (const auto title = titles.find(std::to_string(app_id)); title != titles.end() && !title->second.program.empty()) {
+      if (arguments) *arguments = title->second.program_args;
+      return title->second.program;
+    }
+  }
+  if (publisher == rt::Publisher::kEA && !install_root.empty()) {
+    rt::EAInstallerMetadata meta;
+    std::string exe;
+    if (rt::LoadEAInstallerMetadata(install_root, &meta) && rt::ResolveEAExecutable(meta, install_root, &exe))
+      return exe;
+  }
+  return {};
 }
 
 void RuntimeHost::PublisherHelperTarget(Composition& c, const rt::RuntimeInstall& record, rt::ProfileTarget* target) {
@@ -8862,6 +8873,8 @@ void RuntimeHost::PublisherHelperTarget(Composition& c, const rt::RuntimeInstall
   // A game the player turned Ubisoft Connect on for starts its own program: the default title's program_args
   // (-upc_session_id) go after its arguments. A listed game's program carries them itself (PublisherProgram).
   if (game->unlisted && game->title) target->publisher_arguments = game->title->program_args;
+  if (const auto* title = PublisherTitle(c, *game, record.runtime_number))
+    target->publisher_dll_overrides = rt::PublisherDllOverridesFor(c.publishers.at(game->publisher).manifest, *title);
   const auto& helper = c.publishers.at(game->publisher).manifest.helper;
   if (!helper) return;
   // The pack's path is relative to the title folder, the profile's to the install root.
@@ -8884,7 +8897,8 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
   const auto* game = PublisherOf(c, record);
   if (!game) return {};
   std::string arguments;
-  const auto program = PublisherProgram(c, record.runtime_number, game->publisher, &arguments);
+  const auto program =
+      PublisherProgram(c, record.runtime_number, game->publisher, &arguments, HostPath(record.install_path).string());
   if (program.empty()) return {};
   const auto lower = [](std::string path) {
     std::replace(path.begin(), path.end(), '\\', '/');

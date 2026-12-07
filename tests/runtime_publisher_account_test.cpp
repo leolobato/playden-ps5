@@ -379,6 +379,69 @@ int main() {
   CHECK(AcceptPublisherCredential(state, Publisher::kRockstar, blob, spec, 1760010000, &display, &reason));
   CHECK(refresh(1760011000).result == PublisherRefreshResult::kNotRefreshable && calls == 0);
 
+  // Token charset (JWT / base64url) + POST form refresh (as EA uses).
+  {
+    PublisherAccountSpec ea_spec;
+    ea_spec.name = "EA";
+    ea_spec.display_fields = {"display_name"};
+    ea_spec.stage_fields = {"access_token"};
+    ea_spec.stage_extra_fields = {"refresh_token"};
+    ea_spec.stage_charset = StageCharset::kToken;
+    ea_spec.stage_min = 8;
+    ea_spec.stage_max = 128;
+    ea_spec.max_bytes = 1024;
+
+    const std::string kJwt1 = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig_1-abc";
+    const std::string kJwt2 = "eyJhbGciOiJFUzI1NiJ9.eyJzdWIiOiIxMjMifQ.sig_2-xyz";
+    const std::string ea_blob =
+        R"({"display_name":"Pilot","access_token":")" + kJwt1 + R"(","refresh_token":"rt+a/b=1"})";
+    CHECK(AcceptPublisherCredential(state, Publisher::kEA, ea_blob, ea_spec, 1760020000, &display, &reason));
+    CHECK(display == "Pilot");
+    CHECK(PublisherStageValue(state, Publisher::kEA, ea_spec, &value, &reason) && value == kJwt1 + "\nrt+a/b=1");
+    // Spaces still refused even under token charset.
+    CHECK(!AcceptPublisherCredential(state, Publisher::kEA,
+                                     R"({"access_token":"eyJ bad.token.here"})", ea_spec, 1760020001, &display, &reason));
+
+    PublisherRefreshSpec ea_refresh;
+    ea_refresh.url = "https://accounts.example.test/connect/token";
+    ea_refresh.form = {{"grant_type", "refresh_token"}, {"client_id", "JUNO_PC_CLIENT"}};
+    ea_refresh.form_fields = {{"refresh_token", "refresh_token"}};
+    ea_refresh.fields = {"access_token", "refresh_token"};
+    ea_refresh.expired_statuses = {400, 401};
+    ea_refresh.every_hours = 24;
+
+    PublisherRefreshRequest ea_seen;
+    const auto ea_transport = [&](const PublisherRefreshRequest& request) {
+      ea_seen = request;
+      PublisherRefreshAnswer answer;
+      answer.reached = true;
+      answer.status = 200;
+      answer.body = R"({"access_token":")" + kJwt2 + R"(","refresh_token":"rt_new_2"})";
+      return answer;
+    };
+    const auto ea_outcome =
+        RefreshPublisherAccount(state, Publisher::kEA, ea_spec, ea_refresh, ea_transport, 1760021000);
+    CHECK(ea_outcome.result == PublisherRefreshResult::kRefreshed && ea_outcome.status == 200);
+    CHECK(ea_seen.body == "grant_type=refresh_token&client_id=JUNO_PC_CLIENT&refresh_token=rt%2Ba%2Fb%3D1");
+    CHECK(std::any_of(ea_seen.headers.begin(), ea_seen.headers.end(), [](const auto& h) {
+      return h.first == "Content-Type" && h.second == "application/x-www-form-urlencoded";
+    }));
+    CHECK(PublisherStageValue(state, Publisher::kEA, ea_spec, &value, &reason) && value == kJwt2 + "\nrt_new_2");
+
+    // Missing form_fields value is kNotRefreshable without sending.
+    CHECK(AcceptPublisherCredential(state, Publisher::kEA, R"({"access_token":")" + kJwt1 + R"("})", ea_spec,
+                                    1760022000, &display, &reason));
+    int ea_calls = 0;
+    const auto no_call = [&](const PublisherRefreshRequest&) {
+      ++ea_calls;
+      return PublisherRefreshAnswer{};
+    };
+    CHECK(RefreshPublisherAccount(state, Publisher::kEA, ea_spec, ea_refresh, no_call, 1760022100).result ==
+              PublisherRefreshResult::kNotRefreshable &&
+          ea_calls == 0);
+    CHECK(SignOutPublisherAccount(state, Publisher::kEA, &reason));
+  }
+
   // The untested notice the player went past, per game: kept apart from the account, so signing out keeps it.
   {
     const auto seen = root / "state" / "publisher-untested-rockstar.v1";

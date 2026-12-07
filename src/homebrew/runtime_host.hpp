@@ -1379,7 +1379,7 @@ class RuntimeHost {
   // install root), or "" when it names none or the pack can't be used yet (staging says why). *arguments, when given:
   // the arguments it starts with (titles[<app>].program_args).
   std::string PublisherProgram(Composition& composition, std::uint32_t app_id, runtime::Publisher publisher,
-                               std::string* arguments = nullptr);
+                               std::string* arguments = nullptr, const std::string& install_root = {});
   // The launcher a publisher's pack runs beside the game (stage manifest "helper"), set on the profile target
   // when the game is a staged publisher game whose pack names one.
   void PublisherHelperTarget(Composition& composition, const runtime::RuntimeInstall& record, runtime::ProfileTarget* target);
