@@ -9035,16 +9035,22 @@ std::string RuntimeHost::PlacePublisherCredential(Composition& c, const rt::Runt
     if (failure) *failure = reason;
     return reason;
   }
+  std::vector<std::string> written_folders;
   for (const auto& folder : game->AllTitleFolders()) {
     std::string copy = value;
     const bool wrote = rt::WritePublisherCredential(loaded.manifest, folder, copy, &reason);
     playden::steam::ZeroizeSecret(copy);
     if (!wrote) {
       playden::steam::ZeroizeSecret(value);
+      for (const auto& prev : written_folders) {
+        std::string ignored;
+        rt::RemovePublisherCredential(loaded.manifest, prev, &ignored);
+      }
       Log("publisher credential app=" + app + " failed=" + reason);
       if (failure) *failure = reason;
       return "The " + name + " sign-in could not be placed in the game's folder: " + reason + ".";
     }
+    written_folders.push_back(folder);
   }
   playden::steam::ZeroizeSecret(value);
   *placed = true;
@@ -9300,8 +9306,15 @@ void RuntimeHost::ApplyHomeStatuses(Composition& c, rt::Publisher publisher) {
     const auto* game = PublisherOf(c, record);
     if (!game || game->publisher != publisher || record.title_id.empty()) continue;
     if (pending.session && pending.session->install_id == record.install_id) continue;
-    struct stat info {};
-    if (::lstat((game->title_folder + "/" + manifest.status->file).c_str(), &info) != 0) continue;
+    bool has_status = false;
+    for (const auto& folder : game->AllTitleFolders()) {
+      struct stat info {};
+      if (::lstat((folder + "/" + manifest.status->file).c_str(), &info) == 0) {
+        has_status = true;
+        break;
+      }
+    }
+    if (!has_status) continue;
     // A game still running from Home may not be done with its sign-in yet.
     if (c.coordinator->Activity(record.title_id) != rt::NativeActivity::kStopped) continue;
     ApplyPublisherStatus(c, record, true);

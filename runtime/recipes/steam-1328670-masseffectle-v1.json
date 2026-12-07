@@ -16,5 +16,5 @@
     "start_through_launcher": "on",
     "launcher_controller_preset": "gamepad"
   },
-  "locked": []
+  "locked": ["graphics"]
 }

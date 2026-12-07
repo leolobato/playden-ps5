@@ -158,15 +158,17 @@ int main() {
     Write(g / "Game/ME1/Binaries/Win64/Core/Activation64.dll", "MZ");
     Write(g / "Game/ME2/Binaries/Win64/Core/Activation64.dll", "MZ");
     Write(g / "Game/ME3/Binaries/Win64/Core/Activation64.dll", "MZ");
+    // A previously staged sibling whose Activation64.dll was removed by an update still stays discoverable for cleanup.
+    Write(g / "Game/OldChild/.playden-publisher-stage", "pack=ea\n");
     const auto outside = base / "ea-trilogy-outside";
     Write(outside / "Core/Activation64.dll", "MZ");
     fs::create_directory_symlink(outside, g / "Game/Linked");
     const auto d = DetectPublisher(g.string(), {"link2ea://launchgame/1328670"});
     CHECK(d.found && d.publisher == Publisher::kEA && d.title_directory == "Game/Launcher");
     const std::vector<std::string> expected_extra = {
-        "Game/ME1/Binaries/Win64", "Game/ME2/Binaries/Win64", "Game/ME3/Binaries/Win64"};
+        "Game/ME1/Binaries/Win64", "Game/ME2/Binaries/Win64", "Game/ME3/Binaries/Win64", "Game/OldChild"};
     CHECK(d.extra_title_directories == expected_extra);
-    CHECK(d.AllTitleDirectories().size() == 4 && d.AllTitleDirectories().front() == "Game/Launcher");
+    CHECK(d.AllTitleDirectories().size() == 5 && d.AllTitleDirectories().front() == "Game/Launcher");
   }
   // Single-executable EA game: extra_title_directories is empty.
   {

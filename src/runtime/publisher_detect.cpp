@@ -100,19 +100,19 @@ void WalkEAActivationDirs(const std::string& install_root, const std::string& re
   constexpr int kMaxDepth = 5;
   const std::string abs = rel.empty() ? install_root : install_root + "/" + rel;
   const auto listing = List(abs);
+  bool matched = FindFile(listing, ".playden-publisher-stage").has_value();
   for (const auto& folder : listing.folders) {
     if (!folder.empty() && folder.front() == '.') continue;
     if (Lower(folder) == "core") {
       const auto core = List(abs + "/" + folder);
-      if (FindFile(core, "Activation64.dll") || FindFile(core, "Activation.dll")) {
-        if (Lower(rel) != primary_lower) out->push_back(rel);
-      }
+      if (FindFile(core, "Activation64.dll") || FindFile(core, "Activation.dll")) matched = true;
       continue;
     }
     if (depth < kMaxDepth && Lower(folder) != "__installer") {
       WalkEAActivationDirs(install_root, rel.empty() ? folder : rel + "/" + folder, depth + 1, primary_lower, out);
     }
   }
+  if (matched && Lower(rel) != primary_lower) out->push_back(rel);
 }
 
 std::vector<std::string> FindEAExtraDirectories(const std::string& install_root, const std::string& primary_dir) {
