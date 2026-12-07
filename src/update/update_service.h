@@ -114,6 +114,7 @@ const char* KitInstallPhaseName(KitInstallPhase phase);
 struct KitInstallSnapshot {
   KitInstallPhase phase = KitInstallPhase::kIdle;
   bool replaces = false;             // another, complete kit is installed: this one replaces it
+  bool reinstall = false;            // ReinstallKit asked for it: the installed kit is replaced whatever it is
   std::string version;               // the release that has the kit ("0.6.0")
   std::uint64_t download_bytes = 0;  // 0 when a copy is ready on the console already
   std::uint64_t done = 0;
@@ -170,6 +171,10 @@ struct UpdateSnapshot {
   std::string finished_message;
   bool finished_failed = false;
   KitInstallSnapshot kit;
+  // Counts that outlast kit, which each check resets: kit installs that finished (the runtime reloads the kit once
+  // for each), and ReinstallKit runs that ended, whatever the outcome (kit.phase then says which).
+  std::uint64_t kit_installs = 0;
+  std::uint64_t kit_reinstalls_done = 0;
   PackInstallSnapshot pack;
   // Publisher packs installed since Playden started: the runtime looks for them again whenever this grows.
   std::uint64_t packs_installed = 0;
@@ -199,6 +204,11 @@ class UpdateService {
   // Downloads the kit CheckKit found and puts it in place at once (the installed one, if any, is
   // moved aside). In the background.
   void InstallKit();
+  // Settings' Reinstall runtime kit: downloads the running version's kit again and puts it in place at once,
+  // even when the installed one is that kit (a file of it may have been changed or lost). No offer comes
+  // first; the snapshot's kit phases report it with reinstall set. Skipped while an update is staged or
+  // downloading (it brings a kit). In the background.
+  void ReinstallKit();
   // Downloads and installs each publisher pack's archive whose pinned one is not in place (config.packs), with no
   // offer first. Skipped while an update is staged or on its way (the new Playden checks its own pin). In the
   // background; Cancel stops it.
@@ -250,8 +260,8 @@ class UpdateService {
   std::string ReadyKit(const KitPart& kit) const;
   // Downloads and unpacks the kit into ".next-<kit_id>-<revision>"; kit_only reports in snapshot.kit.
   bool StageKit(const ReleaseAsset& asset, const KitPart& kit, bool kit_only);
-  void DoCheckKit();
-  void DoInstallKit();
+  void DoCheckKit(bool reinstall = false);
+  void DoInstallKit(bool reinstall = false);
   void FailKit(const std::string& message, const std::string& detail);
   void DoPack();
   bool InstallPack(const UpdateConfig::PublisherPack& pack);

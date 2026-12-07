@@ -5052,7 +5052,7 @@ constexpr const char* kSettingsKeys =
     "settings-storage settings-content-language settings-download-server settings-downloads-slow "
     "settings-web-access settings-web-browsers "
     "settings-heading-playden-updates settings-update settings-beta-updates settings-heading-runtime-kit settings-runtime "
-    "settings-heading-display settings-motion settings-heading-help settings-logs settings-about "
+    "settings-kit-reinstall settings-heading-display settings-motion settings-heading-help settings-logs settings-about "
     "settings-heading-reset settings-reset settings-remove-playden settings-quit ";
 
 // Settings › Accounts › Stores: the Accounts rows before the Community heading.

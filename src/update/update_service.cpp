@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdio>
+#include <cstdlib>
 #include <utility>
 
 #include "steam/backend/json.h"
@@ -227,6 +228,29 @@ bool UpdateService::PrepareWorkRoot() {
 // root's files): it goes as root here, at startup, before the runtime and the UI run (root is
 // process-wide). Once, after a kit was replaced; a large kit takes a few seconds.
 void UpdateService::RemoveReplacedKits() {
+  // A kit-only install or reinstall that stopped between its two renames (DoInstallKit) left no installed kit:
+  // the one it moved aside goes back before any leftover is removed, so the console keeps a kit that ran.
+  if (!config_.kit_id.empty() && !Exists(config_.kits_root + "/" + config_.kit_id)) {
+    const std::string prefix = ".replaced-" + config_.kit_id + "-";
+    std::string newest;
+    unsigned long long newest_time = 0;
+    for (const auto& name : ListFolder(config_.kits_root)) {
+      if (name.compare(0, prefix.size(), prefix) != 0) continue;
+      const std::string stamp = name.substr(prefix.size());
+      if (stamp.empty() || stamp.find_first_not_of("0123456789") != std::string::npos) continue;
+      const unsigned long long time = std::strtoull(stamp.c_str(), nullptr, 10);
+      if (!IsFolder(config_.kits_root + "/" + name) || (!newest.empty() && time < newest_time)) continue;
+      newest = name;
+      newest_time = time;
+    }
+    if (!newest.empty()) {
+      const std::string installed = config_.kits_root + "/" + config_.kit_id;
+      const std::string aside = config_.kits_root + "/" + newest;
+      const bool restored = config_.as_root([&] { return rename(aside.c_str(), installed.c_str()) == 0; });
+      Log(restored ? "kit " + config_.kit_id + " put back from " + newest + ": its replacement stopped half way"
+                   : "kit " + config_.kit_id + " is missing and " + newest + " could not be put back");
+    }
+  }
   for (const auto& name : ListFolder(config_.kits_root)) {
     if (name.compare(0, 10, ".replaced-") != 0) continue;
     const std::string path = config_.kits_root + "/" + name;
@@ -892,7 +916,8 @@ bool UpdateService::StageKit(const ReleaseAsset& asset, const KitPart& kit, bool
   };
   const auto cancelled = [&] {
     Set([&](UpdateSnapshot& s) {
-      if (kit_only) s.kit.phase = KitInstallPhase::kAvailable;
+      // A cancelled reinstall leaves the installed kit as it was, with nothing on offer.
+      if (kit_only) s.kit.phase = s.kit.reinstall ? KitInstallPhase::kIdle : KitInstallPhase::kAvailable;
       else { s.phase = UpdatePhase::kAvailable; s.part.clear(); }
     });
   };
@@ -1016,6 +1041,23 @@ void UpdateService::InstallKit() {
   });
 }
 
+void UpdateService::ReinstallKit() {
+  if (config_.kit_id.empty() || config_.kit_manifest_sha256.empty()) return;
+  Run([this] {
+    kit_asset_.reset();
+    kit_part_.reset();
+    DoCheckKit(true);
+    // Found: the check left the phase at kChecking with the zip noted; anything else said why not.
+    if (kit_asset_ && kit_part_ && Snapshot().kit.phase == KitInstallPhase::kChecking) DoInstallKit(true);
+    // Skipped at the check (an update brings the kit): nothing ran, and nothing is left at kChecking.
+    Set([](UpdateSnapshot& s) {
+      if (s.kit.phase == KitInstallPhase::kChecking) s.kit.phase = KitInstallPhase::kIdle;
+      s.kit.reinstall = true;
+      ++s.kit_reinstalls_done;
+    });
+  });
+}
+
 void UpdateService::CheckPack() {
   bool any = false;
   for (const auto& pack : config_.packs) any = any || (!pack.url.empty() && pack.ready && pack.install);
@@ -1099,30 +1141,33 @@ bool UpdateService::InstallPack(const UpdateConfig::PublisherPack& pack) {
   return true;
 }
 
-void UpdateService::DoCheckKit() {
+void UpdateService::DoCheckKit(bool reinstall) {
   const auto phase = Snapshot().phase;
   // A staged update brings its own kit when Playden restarts; one downloading may too.
   if (phase == UpdatePhase::kStaged || phase == UpdatePhase::kDownloading || phase == UpdatePhase::kUnpacking) return;
   const std::string installed = config_.kits_root + "/" + config_.kit_id;
   const auto installed_sha = config_.verify_kit ? config_.verify_kit(installed) : std::nullopt;
-  if (installed_sha && *installed_sha == config_.kit_manifest_sha256) {
+  if (!reinstall && installed_sha && *installed_sha == config_.kit_manifest_sha256) {
     Set([](UpdateSnapshot& s) { s.kit = {}; s.kit.phase = KitInstallPhase::kNotNeeded; });
     return;
   }
-  Log("kit check: " + (installed_sha ? "the installed kit is another one (" + *installed_sha + ")"
-                                     : std::string("no complete kit is installed")));
-  Set([](UpdateSnapshot& s) {
+  Log(reinstall ? std::string("kit check: reinstall asked")
+                : "kit check: " + (installed_sha ? "the installed kit is another one (" + *installed_sha + ")"
+                                                 : std::string("no complete kit is installed")));
+  Set([reinstall](UpdateSnapshot& s) {
     s.kit = {};
     s.kit.phase = KitInstallPhase::kChecking;
+    s.kit.reinstall = reinstall;
   });
   const auto unavailable = [&](const std::string& why) {
     Log("kit check: " + why);
     Set([](UpdateSnapshot& s) { s.kit.phase = KitInstallPhase::kUnavailable; });
   };
+  // FailKit's own Set keeps the snapshot's reinstall flag: the UI tells which run failed.
   // Only a missing or older kit is replaced: one as new or newer (a development kit, or the same version
   // built here) stays. A kit whose version can't be read is older than 0.10, or unreadable.
   const auto keep = [&](const KitPart& kit) {
-    if (!installed_sha) return false;
+    if (reinstall || !installed_sha) return false;
     const auto installed_version = InstalledKitVersion(installed);
     const auto offered_version = ParseKitVersion(kit.revision);
     if (!installed_version || !offered_version || *installed_version < *offered_version) return false;
@@ -1131,13 +1176,15 @@ void UpdateService::DoCheckKit() {
     return true;
   };
   const auto offer = [&](const ReleaseAsset& zip, const KitPart& kit, const std::string& from) {
-    const bool staged = !ReadyKit(kit).empty();
+    // A reinstall downloads it again: a copy on the console is what may be damaged.
+    const bool staged = !reinstall && !ReadyKit(kit).empty();
     kit_asset_ = zip;
     kit_part_ = kit;
     Log("kit " + kit.asset + " available from " + from + ": " +
         (staged ? std::string("already on the console") : std::to_string(zip.size) + " bytes"));
     Set([&](UpdateSnapshot& s) {
-      s.kit.phase = KitInstallPhase::kAvailable;
+      // A reinstall goes on at once (ReinstallKit): no offer, so the phase stays kChecking.
+      if (!reinstall) s.kit.phase = KitInstallPhase::kAvailable;
       s.kit.replaces = installed_sha.has_value();
       s.kit.version = from;
       s.kit.download_bytes = staged ? 0 : zip.size;
@@ -1205,16 +1252,17 @@ void UpdateService::DoCheckKit() {
   offer(*zip, manifest->kit, source->version.ToString());
 }
 
-void UpdateService::DoInstallKit() {
+void UpdateService::DoInstallKit(bool reinstall) {
   const auto phase = Snapshot().phase;
   // A staged update's kit may be the same one: taking it would leave the update without its kit.
   if (phase == UpdatePhase::kStaged || phase == UpdatePhase::kDownloading || phase == UpdatePhase::kUnpacking) {
     Log("kit install skipped: an update brings the kit");
+    if (reinstall) Set([](UpdateSnapshot& s) { s.kit.phase = KitInstallPhase::kIdle; });
     return;
   }
   const auto& kit = *kit_part_;
   const std::string installed = config_.kits_root + "/" + kit.kit_id;
-  std::string folder = ReadyKit(kit);
+  std::string folder = reinstall ? std::string() : ReadyKit(kit);
   if (folder.empty()) {
     if (!PrepareWorkRoot() || !MakeFolders(config_.work_root + "/downloads"))
       return FailKit("Playden could not create its download folder.", config_.work_root);
@@ -1226,25 +1274,35 @@ void UpdateService::DoInstallKit() {
                        "free space");
     }
     if (!StageKit(*kit_asset_, kit, true)) return;
-    folder = ReadyKit(kit);
+    // StageKit checked the new copy: a reinstall takes it, never the installed kit it replaces.
+    folder = reinstall ? config_.kits_root + "/.next-" + kit.kit_id + "-" + kit.revision : ReadyKit(kit);
     if (folder.empty()) return FailKit("The new runtime kit did not pass its check.", "not ready after unpacking");
   }
   if (folder != installed) {
     // No game can use the kit in place (none was admitted), so it is swapped now; the one it
     // replaces is a ".replaced-" leftover, removed at a later start.
     const std::string aside = config_.kits_root + "/.replaced-" + kit.kit_id + "-" + std::to_string(config_.now());
+    // Cancel counts until the swap: asked during the check or the root lock's wait, the installed kit stays.
+    bool cancelled = false;
     const bool moved = config_.as_root([&] {
+      if (shared_->cancel) { cancelled = true; return false; }
       if (Exists(installed) && rename(installed.c_str(), aside.c_str()) != 0) return false;
       if (rename(folder.c_str(), installed.c_str()) == 0) return true;
       if (Exists(aside)) rename(aside.c_str(), installed.c_str());
       return false;
     });
+    if (cancelled) {
+      Log("kit install cancelled before the swap");
+      Set([reinstall](UpdateSnapshot& s) { s.kit.phase = reinstall ? KitInstallPhase::kIdle : KitInstallPhase::kAvailable; });
+      return;
+    }
     if (!moved) return FailKit("Playden could not put the runtime kit in place.", installed);
   }
-  Log("kit " + kit.kit_id + " " + kit.revision + " installed");
+  Log("kit " + kit.kit_id + " " + kit.revision + (reinstall ? " reinstalled" : " installed"));
   Set([](UpdateSnapshot& s) {
     s.kit.phase = KitInstallPhase::kInstalled;
     s.kit.done = s.kit.total;
+    ++s.kit_installs;
   });
 }
 

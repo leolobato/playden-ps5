@@ -972,10 +972,27 @@ bool SheetDecoration(const std::string& key) {
     return key.rfind("heading-", 0) == 0 || key == "divider" || key.rfind("summary-", 0) == 0;
 }
 
+// Settings › System's Runtime kit row (the kit-only install) shows while it has something to offer or say; Reinstall
+// runtime kit shows whenever it doesn't, so one of the two is always there and never both.
+bool KitRowShown(const LiveSelfUpdate& update) {
+    const auto& phase = update.kit_phase;
+    // An update on offer or under way brings the kit itself: its own row says so.
+    const bool update_brings_kit = update.phase == "available" || update.phase == "downloading" ||
+                                   update.phase == "unpacking" || update.phase == "staged";
+    return (phase == "available" && !update_brings_kit) || phase == "checking" || phase == "downloading" ||
+           phase == "unpacking" || phase == "failed";
+}
+
+// A Playden update that is downloading or waits for a restart brings the running version's kit: the kit-only
+// install and its reinstall wait for it (the update service skips them meanwhile).
+bool UpdateBusyWithKit(const LiveSelfUpdate& update) {
+    return update.phase == "downloading" || update.phase == "unpacking" || update.phase == "staged";
+}
+
 std::string action_label(const std::string& key) {
     static const std::map<std::string, std::string> labels = {
         {"cancel", "Cancel"}, {"confirm-destructive", "Confirm"}, {"layout-template-confirm", "Use this layout"}, {"mytemplate-delete-confirm", "Delete"}, {"runtime-batch-free", "Free up space"}, {"ready-later", "Later"}, {"update-ready-later", "Not now"}, {"update-ready-play", "Play"}, {"alert-ok", "OK"}, {"not-activated-ok", "OK"}, {"alert-settings", "Game settings"}, {"start-failed-settings", "Change settings"},
-        {"start-failed-report", "Report the problem"}, {"start-failed-logs", "Open logs"}, {"runtime-cleanup-confirm", "Clean up"}, {"share-runtime-confirm", "Share files"}, {"quit-to-home", "Play"}, {"favorite", "Favorite"},
+        {"start-failed-report", "Report the problem"}, {"start-failed-logs", "Open logs"}, {"runtime-cleanup-confirm", "Clean up"}, {"share-runtime-confirm", "Share files"}, {"kit-reinstall-confirm", "Reinstall"}, {"quit-to-home", "Play"}, {"favorite", "Favorite"},
         {"collection", "Collections"}, {"compatibility", "Compatibility"}, {"note", "Note"}, {"verify", "Verify files"},
         {"uninstall", "Uninstall…"}, {"import-remove", "Remove from library…"}, {"uninstall-delete-saves", "Delete saves too"}, {"remove-playden-delete-saves", "Delete saves too"}, {"remove-playden-confirm", "Uninstall Playden"}, {"run-once-dont-show", "Don't show again"}, {"launcher-help-dont-show", "Don't show again"}, {"launcher-help-on", "Turn on"}, {"launcher-hint-later", "Not now"}, {"launcher-hint-on", "Turn on and play"}, {"drm-restore-later", "Not now"}, {"drm-restore-run", "Download again"}, {"folder-recipe-skip", "Don't use it"}, {"folder-recipe-use", "Use the recipe"}, {"logs", "Open logs"}, {"logs-back", "Back"},
         {"logs-pick", "Logs"}, {"log-install", "Install log"}, {"log-auth", "Sign-in log"},
@@ -3780,12 +3797,25 @@ void Simulation::UpdateSelfUpdate(const LiveSelfUpdate& update) {
     if (update.kit_phase == "available" && !kit_prompted_ && !update_brings_kit && pending_update_prompt_.empty()) {
         kit_prompted_ = true;
         pending_update_prompt_ = "kit";
-    } else if (update.kit_phase == "failed" && before.kit_phase != "failed" &&
+    } else if (update.kit_phase == "failed" && before.kit_phase != "failed" && !update.kit_reinstall &&
                (before.kit_phase == "downloading" || before.kit_phase == "unpacking")) {
         show_alert("Runtime kit download stopped", update.kit_error);
-    } else if (update.kit_phase == "installed" && before.kit_phase != "installed") {
+    } else if (update.kit_phase == "installed" && before.kit_phase != "installed" && !update.kit_reinstall) {
         push_notice({"kit-installed", "Runtime kit installed", "", false, kLiveNoticeSeconds, false,
                      "Games can be prepared and played now"});
+    }
+    // Reinstall runtime kit: each run that ended is told once, by its count, since a poll may miss its phases.
+    // A cancelled or skipped one (an update brings the kit) ends with nothing to say.
+    if (update.kit_reinstalls_done > before.kit_reinstalls_done) {
+        if (update.kit_phase == "installed")
+            push_notice({"kit-installed", "Runtime kit reinstalled", "", false, kLiveNoticeSeconds, false,
+                         "Games prepared from now on use it"});
+        else if (update.kit_phase == "failed")
+            show_alert("Runtime kit not reinstalled", update.kit_error + " The installed runtime kit was kept.");
+        else if (update.kit_phase == "unavailable")
+            show_alert("Runtime kit not reinstalled",
+                       "GitHub has no download of this version's runtime kit (a development build has none). The "
+                       "installed runtime kit was kept.");
     }
     // A publisher pack: no offer and no alert. A failure shows in Settings › Publishers.
     if (update.pack_phase == "installed" && (before.pack_phase != "installed" || before.pack_name != update.pack_name))
@@ -12166,11 +12196,7 @@ void Simulation::rebuild_view() {
         if (live()) {
             const auto& update = state_.self_update;
             const auto& phase = update.kit_phase;
-            // An update on offer or under way brings the kit itself: its own row says so.
-            const bool update_brings_kit = update.phase == "available" || update.phase == "downloading" ||
-                                           update.phase == "unpacking" || update.phase == "staged";
-            if ((phase == "available" && !update_brings_kit) || phase == "checking" || phase == "downloading" ||
-                phase == "unpacking" || phase == "failed") {
+            if (KitRowShown(update)) {
                 auto& kit = add("settings-kit", RowKind::Action, "Runtime kit", "kit");
                 if (phase == "available") {
                     kit.value = "Download";
@@ -12182,6 +12208,10 @@ void Simulation::rebuild_view() {
                 } else if (phase == "failed") {
                     kit.value = "Try again";
                     kit.subtitle = update.kit_error;
+                    if (UpdateBusyWithKit(update)) {
+                        kit.enabled = false;
+                        kit.subtitle = "The Playden update on its way brings the runtime kit";
+                    }
                 } else {
                     kit.value = update.kit_total ? std::to_string(update.kit_done * 100 / update.kit_total) + "%" : "Working…";
                     kit.subtitle = phase == "downloading" ? "Downloading the runtime kit" : "Unpacking the runtime kit";
@@ -12193,6 +12223,17 @@ void Simulation::rebuild_view() {
         if (live()) {
             runtime.subtitle = state_.runtime_problem.empty() ? "Games run through prospero-win" : state_.runtime_problem;
             runtime.kind = RowKind::Status; runtime.action.clear(); runtime.enabled = false;
+            // Reinstall runtime kit: the installed runtime kit is what new games, Update and Repair copy from, so one
+            // that was changed or lost a file is downloaded again. Not while the Runtime kit row above offers or runs
+            // a download, or retries a reinstall that failed.
+            const auto& update = state_.self_update;
+            if (!KitRowShown(update)) {
+                const bool update_brings_kit = UpdateBusyWithKit(update);
+                auto& again = add("settings-kit-reinstall", RowKind::Action, "Reinstall runtime kit…", "kit-reinstall");
+                again.subtitle = update_brings_kit ? "The Playden update on its way brings the runtime kit"
+                                                   : "Download this version's runtime kit again and replace the installed one";
+                again.enabled = !update_brings_kit;
+            }
         }
         heading("Display");
         auto& motion = add("settings-motion", RowKind::Toggle, "Reduced motion", "toggle-motion");
@@ -15952,8 +15993,19 @@ void Simulation::activate() {
         else if (phase == "downloading" || phase == "unpacking") {
             state_.navigation.route = Route::Downloads;
             state_.navigation.focus_key = "job-kit-install";
-        } else if (phase == "failed" || phase == "idle") self_update_requests_.push_back("kit-check");
+        } else if ((phase == "failed" || phase == "idle") && !UpdateBusyWithKit(state_.self_update))
+            self_update_requests_.push_back(phase == "failed" && state_.self_update.kit_reinstall ? "kit-reinstall" : "kit-check");
     }
+    else if (live() && action_name == "kit-reinstall") {
+        if (KitRowShown(state_.self_update) || UpdateBusyWithKit(state_.self_update)) return;
+        ModalEntry confirm{"confirmation", "Reinstall the runtime kit?", state_.navigation.focus_key,
+                           {"cancel", "kit-reinstall-confirm"}, 0, false};
+        confirm.body = "Playden downloads this version's runtime kit again and puts it in place of the installed one. "
+                       "Games, saves and settings are kept. Games prepared or updated from then on use the new copy, and "
+                       "Repair on a game whose PS5 title shares the runtime kit's files puts back any of them that changed.";
+        open_modal(std::move(confirm));
+    }
+    else if (live() && action_name == "kit-reinstall-confirm") { close_modal(); self_update_requests_.push_back("kit-reinstall"); }
     else if (live() && action_name == "kit-install") { close_modal(); self_update_requests_.push_back("kit-install"); }
     else if (live() && action_name == "kit-cancel") { close_modal(); self_update_requests_.push_back("kit-cancel"); }
     else if (live() && action_name == "publisher-pack") {

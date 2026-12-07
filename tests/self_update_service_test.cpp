@@ -1131,6 +1131,68 @@ int main() {
     CHECK(Read(test.kits + "/.replaced-kitid-1000/manifest.json") == std::string(64, 'b'));
     service.Shutdown();
   }
+  // Reinstall: the installed kit is this version's (it passes its check) but one of its files was changed. It is
+  // downloaded again and put in place with no offer first; the one it replaces is a ".replaced-" leftover.
+  {
+    KitOnly test("kit-reinstall", kKitSha);  // wine.bin reads "old": a changed file
+    Publish(test.fixture.server, "v0.3.0");
+    test.fixture.server.releases = "[" + test.fixture.server.latest + "]";
+    UpdateService service(test.Config());
+    service.CheckKit();
+    Wait(service);
+    CHECK(service.Snapshot().kit.phase == KitInstallPhase::kNotNeeded && test.fixture.server.kit_downloads == 0);
+    service.ReinstallKit();
+    Wait(service);
+    const auto kit = service.Snapshot().kit;
+    CHECK(kit.phase == KitInstallPhase::kInstalled && kit.reinstall && kit.replaces);
+    CHECK(test.fixture.server.kit_downloads == 1);
+    CHECK(Read(test.kits + "/kitid/manifest.json") == kKitSha && Read(test.kits + "/kitid/runtime/wine.bin").size() == 100);
+    CHECK(Read(test.kits + "/.replaced-kitid-1000/runtime/wine.bin") == "old");
+    CHECK(!Exists(test.kits + "/.next-kitid-r9") && !Exists(test.kits + "/.staging-kitid-r9"));
+    // A ready copy next to it is not taken either: the download is what is trusted.
+    Put(test.kits + "/.next-kitid-r9/manifest.json", kKitSha);
+    Put(test.kits + "/.next-kitid-r9/runtime/wine.bin", "stale");
+    RemoveTree(test.kits + "/.replaced-kitid-1000");
+    service.ReinstallKit();
+    Wait(service);
+    CHECK(service.Snapshot().kit.phase == KitInstallPhase::kInstalled && test.fixture.server.kit_downloads == 2);
+    CHECK(Read(test.kits + "/kitid/runtime/wine.bin").size() == 100);
+    CHECK(service.Snapshot().kit_installs == 2 && service.Snapshot().kit_reinstalls_done == 2);
+    service.Shutdown();
+  }
+  // Cancel that comes after the download and unpacking (while the swap waits for root) still keeps the
+  // installed kit, and leaves nothing on offer.
+  {
+    KitOnly test("kit-reinstall-cancel", kKitSha);
+    Publish(test.fixture.server, "v0.3.0");
+    test.fixture.server.releases = "[" + test.fixture.server.latest + "]";
+    auto config = test.Config();
+    UpdateService* running = nullptr;
+    const std::string next = test.kits + "/.next-kitid-r9";
+    config.as_root = [&](const std::function<bool()>& work) {
+      if (running && Exists(next)) running->Cancel();  // the new copy is ready: the next root step is the swap
+      return work();
+    };
+    UpdateService service(std::move(config));
+    running = &service;
+    service.ReinstallKit();
+    Wait(service);
+    CHECK(service.Snapshot().kit.phase == KitInstallPhase::kIdle && service.Snapshot().kit_reinstalls_done == 1);
+    CHECK(service.Snapshot().kit_installs == 0 && Read(test.kits + "/kitid/runtime/wine.bin") == "old");
+    service.Shutdown();
+  }
+  // A build whose kit no release has: the reinstall stops at the check and leaves the installed kit alone.
+  {
+    KitOnly test("kit-reinstall-none", kKitSha);
+    Publish(test.fixture.server, "v0.2.0");
+    test.fixture.server.releases = "[" + test.fixture.server.latest + "]";
+    UpdateService service(test.Config());
+    service.ReinstallKit();
+    Wait(service);
+    CHECK(service.Snapshot().kit.phase == KitInstallPhase::kUnavailable && service.Snapshot().kit.reinstall);
+    CHECK(Read(test.kits + "/kitid/runtime/wine.bin") == "old" && test.fixture.server.kit_downloads == 0);
+    service.Shutdown();
+  }
   // Only a missing or older kit is replaced: a newer one (a development kit) or the same version built elsewhere
   // stays, and nothing is downloaded. An older one is offered as before.
   {
@@ -1199,12 +1261,26 @@ int main() {
   }
   // A replaced kit (here one uploaded over FTP) is removed at the next start.
   {
-    KitOnly test("kit-leftover", "");
+    KitOnly test("kit-leftover", kKitSha);
     Put(test.kits + "/.replaced-kitid-5/manifest.json", std::string(64, 'b'));
     Put(test.kits + "/.replaced-kitid-5/runtime/wine.bin", "old");
     UpdateService service(test.Config());
     service.Start();
     CHECK(!Exists(test.kits + "/.replaced-kitid-5"));
+    service.Shutdown();
+  }
+  // A swap that stopped between its two renames left no installed kit: the newest one it moved aside goes back
+  // at the next start, before leftovers are removed.
+  {
+    KitOnly test("kit-half-swap", "");
+    Put(test.kits + "/.replaced-kitid-5/manifest.json", std::string(64, 'b'));
+    Put(test.kits + "/.replaced-kitid-7/manifest.json", kKitSha);
+    Put(test.kits + "/.replaced-kitid-7/runtime/wine.bin", "kept");
+    Put(test.kits + "/.replaced-kitid-x/manifest.json", std::string(64, 'c'));  // not a time: never taken
+    UpdateService service(test.Config());
+    service.Start();
+    CHECK(Read(test.kits + "/kitid/runtime/wine.bin") == "kept");
+    CHECK(!Exists(test.kits + "/.replaced-kitid-5") && !Exists(test.kits + "/.replaced-kitid-7"));
     service.Shutdown();
   }
   // A development build has no release, and a release made with another kit doesn't offer it.

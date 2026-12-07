@@ -4074,6 +4074,7 @@ void Controller::TickSelfUpdate() {
     else if (request == "acknowledge") self_update_->AcknowledgeFinished();
     else if (request == "kit-check") self_update_->CheckKit();
     else if (request == "kit-install") self_update_->InstallKit();
+    else if (request == "kit-reinstall") self_update_->ReinstallKit();
     else if (request == "kit-cancel") self_update_->Cancel();
     else if (request == "pack-check") pack_check_pending_ = true;
     // The worker's cancel stops whatever runs: only the pack's own download is cancelled from its job.
@@ -4115,8 +4116,9 @@ void Controller::TickSelfUpdate() {
     }
   }
   const auto snapshot = self_update_->Snapshot();
-  if (snapshot.kit.phase == update::KitInstallPhase::kInstalled && !kit_reload_asked_ && runtime_) {
-    kit_reload_asked_ = true;
+  // Once for each kit install that finished, a reinstall later in the same run included.
+  if (snapshot.kit_installs != kit_installs_reloaded_ && runtime_) {
+    kit_installs_reloaded_ = snapshot.kit_installs;
     runtime_->ReloadKit();
   }
   // A pack put in place: the runtime looks for it again (as after an upload while Playden runs), also when another
@@ -4177,6 +4179,8 @@ void Controller::TickSelfUpdate() {
   live.finished_failed = snapshot.finished_failed;
   live.kit_phase = update::KitInstallPhaseName(snapshot.kit.phase);
   live.kit_replaces = snapshot.kit.replaces;
+  live.kit_reinstall = snapshot.kit.reinstall;
+  live.kit_reinstalls_done = snapshot.kit_reinstalls_done;
   live.kit_download_bytes = snapshot.kit.download_bytes;
   live.kit_done = snapshot.kit.done;
   live.kit_total = snapshot.kit.total;

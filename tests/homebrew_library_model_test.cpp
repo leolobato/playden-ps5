@@ -2649,11 +2649,12 @@ void live_storage_section_and_installed_games() {
           "Downloads: where new games go, their language, the server and the slow-network toggle, with no heading");
     check(keys_in("System") == std::vector<std::string>{"settings-heading-playden-updates", "settings-update",
                                                        "settings-beta-updates", "settings-heading-runtime-kit",
-                                                       "settings-runtime", "settings-heading-display", "settings-motion",
+                                                       "settings-runtime", "settings-kit-reinstall",
+                                                       "settings-heading-display", "settings-motion",
                                                        "settings-heading-help", "settings-logs", "settings-about",
                                                        "settings-heading-reset", "settings-reset",
                                                        "settings-remove-playden"},
-          "System: Playden updates, the runtime kit, display, help, then the two reset rows");
+          "System: Playden updates, the runtime kit and its reinstall, display, help, then the two reset rows");
     check(find_row(model, "settings-runtime")->title == "Runtime kit status", "the runtime kit's status says runtime kit");
     {
         const auto* language = find_row(model, "settings-content-language");

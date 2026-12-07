@@ -253,7 +253,9 @@ The runtime kit is what runs Windows games: Wine, Mesa and DXVK. Playden
 downloads the kit its version was made for from this repository's releases, on its first start and whenever the
 installed kit isn't that one. It installs in the background, shows on the Queue screen, and games can be prepared
 as soon as it is in place. If you choose Later, or the download fails, Settings › System › Runtime kit starts
-it again.
+it again. If a file of the installed kit was changed or lost, Settings › System › **Reinstall runtime kit**
+downloads it again and puts it in place. Games prepared or updated afterwards use it, and Repair puts back a
+changed file of the runtime kit's files that games share.
 
 Games pick up a new kit when you press Play, or all at once: Playden offers this the first time you open it with a new
 kit, and Settings › Games › Manage installed games › Runtimes does it whenever you want. Saves and settings are kept.

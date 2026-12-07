@@ -259,6 +259,8 @@ struct LiveSelfUpdate {
     // The kit-only install (first run, or a kit that isn't this version's): idle, checking, not-needed,
     // unavailable, available, downloading, unpacking, installed, failed.
     std::string kit_phase = "idle";
+    bool kit_reinstall = false;  // the kit phases report Reinstall runtime kit, not a missing kit
+    std::uint64_t kit_reinstalls_done = 0;  // Reinstall runtime kit runs that ended: each outcome is told once
     bool kit_replaces = false;   // another kit is installed: this one replaces it
     std::uint64_t kit_download_bytes = 0;
     std::uint64_t kit_done = 0;

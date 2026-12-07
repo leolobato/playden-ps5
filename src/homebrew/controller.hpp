@@ -274,7 +274,7 @@ class Controller {
   steam::DownloadRate self_update_rate_;
   std::string self_update_rate_part_;
   bool kit_check_asked_ = false;  // the runtime started without a kit: CheckKit asked once
-  bool kit_reload_asked_ = false;  // the kit-only install finished: the runtime asked to admit it
+  std::uint64_t kit_installs_reloaded_ = 0;  // kit-only installs the runtime was asked to admit (one reload each)
   bool pack_check_asked_ = false;  // the publisher pack was looked for once (CheckPack: nothing when the feature is off)
   bool pack_check_pending_ = false;  // Try again asked for the pack while the worker was busy
   std::uint64_t packs_refreshed_ = 0;  // UpdateSnapshot::packs_installed the runtime was asked to look for again

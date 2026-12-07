@@ -2248,6 +2248,127 @@ void live_download_telemetry() {
 }
 
 
+// Reinstall runtime kit: a row in Settings › System that asks first; the update service downloads the running
+// version's kit again with no offer in between, and the result is a notice, or an alert that keeps the installed kit.
+void live_kit_reinstall(const std::filesystem::path& base) {
+    using namespace playden::homebrew;
+    std::filesystem::create_directories(base);
+    auto model = make_live(base);
+    model.UpdateAccount({AuthState::SignedIn, "account", "Owner", {}, {}, false});
+    check(model.UpdateLibrary({{}, false, {}, false, true, 100}), "reinstall: library delivered");
+    LiveSelfUpdate update;
+    update.current = "0.6.0";
+    update.kit_phase = "not-needed";
+    model.UpdateSelfUpdate(update);
+    for (int i = 0; i < 6 && model.state().navigation.route != Route::Settings; ++i) model.action("r1");
+    const auto* row = find_row(model, "settings-kit-reinstall");
+    check(row && row->enabled && row->title == "Reinstall runtime kit…", "reinstall: a row in Settings");
+    check(model.action("focus:settings-kit-reinstall") && model.action("cross") &&
+              !model.state().navigation.modals.empty() &&
+              model.state().navigation.modals.back().title == "Reinstall the runtime kit?" &&
+              model.state().navigation.modals.back().body.find("Repair") != std::string::npos,
+          "reinstall: it asks first and points to Repair");
+    check(model.TakeSelfUpdateRequests().empty(), "reinstall: nothing runs before the answer");
+    check(model.action("cross") && model.state().navigation.modals.empty() && model.TakeSelfUpdateRequests().empty(),
+          "reinstall: Cancel, focused first, asks for nothing");
+    check(model.action("focus:settings-kit-reinstall") && model.action("cross") && model.action("right") &&
+              model.action("cross") && model.TakeSelfUpdateRequests() == std::vector<std::string>{"kit-reinstall"},
+          "reinstall: Reinstall asks the update service");
+
+    // It runs: no offer pops up, the Runtime kit row shows the progress, and the reinstall row waits.
+    update.kit_reinstall = true;
+    update.kit_phase = "checking";
+    model.UpdateSelfUpdate(update);
+    update.kit_phase = "downloading";
+    update.kit_done = 100;
+    update.kit_total = 400;
+    model.UpdateSelfUpdate(update);
+    check(model.state().navigation.modals.empty() && !find_row(model, "settings-kit-reinstall") &&
+              find_row(model, "settings-kit") && find_row(model, "settings-kit")->value == "25%",
+          "reinstall: progress in the Runtime kit row, no offer");
+    update.kit_phase = "installed";
+    update.kit_reinstalls_done = 1;
+    model.UpdateSelfUpdate(update);
+    const auto done = std::find_if(model.state().notices.begin(), model.state().notices.end(),
+                                   [](const Notice& notice) { return notice.id == "kit-installed"; });
+    check(done != model.state().notices.end() && done->message == "Runtime kit reinstalled" &&
+              find_row(model, "settings-kit-reinstall") && !find_row(model, "settings-kit"),
+          "reinstall: a notice says so; the row is back");
+
+    // A failed one is told though no poll saw it run, says the installed kit was kept, and Try again reinstalls.
+    update.kit_phase = "failed";
+    update.kit_error = "Playden could not reach GitHub to download its runtime kit.";
+    update.kit_reinstalls_done = 2;
+    model.UpdateSelfUpdate(update);
+    if (model.state().navigation.modals.empty()) model.action("l2");  // a queued alert shows after the next press
+    check(!model.state().navigation.modals.empty() &&
+              model.state().navigation.modals.back().title == "Runtime kit not reinstalled" &&
+              model.state().navigation.modals.back().body.find("was kept") != std::string::npos,
+          "reinstall: a failure says the installed kit was kept");
+    model.action("cross");
+    check(!find_row(model, "settings-kit-reinstall") && find_row(model, "settings-kit"), "reinstall: Try again stands in");
+    check(model.action("focus:settings-kit") && model.action("cross") &&
+              model.TakeSelfUpdateRequests() == std::vector<std::string>{"kit-reinstall"},
+          "reinstall: Try again reinstalls, not a plain check");
+    model.UpdateSelfUpdate(update);  // the same count again: told once
+    check(model.state().navigation.modals.empty(), "reinstall: an outcome is told once");
+
+    // A build with no kit on GitHub says so.
+    update.kit_phase = "unavailable";
+    update.kit_reinstalls_done = 3;
+    model.UpdateSelfUpdate(update);
+    if (model.state().navigation.modals.empty()) model.action("l2");
+    check(!model.state().navigation.modals.empty() &&
+              model.state().navigation.modals.back().title == "Runtime kit not reinstalled",
+          "reinstall: no download to be had is said");
+    model.action("cross");
+
+    // A cancelled one says nothing.
+    update.kit_phase = "idle";
+    update.kit_reinstalls_done = 4;
+    model.UpdateSelfUpdate(update);
+    if (model.state().navigation.modals.empty()) model.action("l2");
+    check(model.state().navigation.modals.empty() && find_row(model, "settings-kit-reinstall"),
+          "reinstall: a cancelled one says nothing and the row stays");
+
+    // A plain kit download that failed: its Try again row, without the reinstall row too.
+    update.kit_reinstall = false;
+    update.kit_phase = "failed";
+    model.UpdateSelfUpdate(update);
+    check(find_row(model, "settings-kit") && !find_row(model, "settings-kit-reinstall"), "reinstall: one row, never both");
+
+    // An update on its way brings the kit: the row waits for it, and so does Try again of a failed reinstall.
+    update.kit_phase = "idle";
+    update.phase = "staged";
+    update.available = "0.7.0";
+    model.UpdateSelfUpdate(update);
+    while (!model.state().navigation.modals.empty()) model.action("circle");  // its own "is ready" question
+    row = find_row(model, "settings-kit-reinstall");
+    check(row && !row->enabled, "reinstall: the row waits while an update brings the kit");
+    model.action("focus:settings-kit-reinstall");
+    model.action("cross");
+    check(model.TakeSelfUpdateRequests().empty(), "reinstall: not while an update brings the kit");
+    update.kit_reinstall = true;
+    update.kit_phase = "failed";
+    model.UpdateSelfUpdate(update);
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    check(find_row(model, "settings-kit") && !find_row(model, "settings-kit")->enabled &&
+              model.action("focus:settings-kit") && (model.action("cross"), model.TakeSelfUpdateRequests().empty()),
+          "reinstall: Try again waits for the update too");
+
+    // The kit is on offer but the player skipped the Playden update that would bring it: the offer row is hidden
+    // (the update brings it), so the reinstall row stands in.
+    update.kit_reinstall = false;
+    update.kit_phase = "available";
+    update.phase = "available";
+    update.quiet = true;
+    model.UpdateSelfUpdate(update);
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    check(!find_row(model, "settings-kit") && find_row(model, "settings-kit-reinstall") &&
+              find_row(model, "settings-kit-reinstall")->enabled,
+          "reinstall: one row is always there");
+}
+
 // The kit-only install: offered before sign-in, downloaded while the player signs in, and listed on
 // the Queue and in Settings until it is in place.
 void live_kit_install(const std::filesystem::path& base) {
@@ -5327,6 +5448,7 @@ int main() {
     live_self_update(base);
     live_update_track(base / "update-track");
     live_kit_install(base / "kit");
+    live_kit_reinstall(base / "kit-reinstall");
     live_publisher_pack(base / "pack");
     live_update_check(base / "update-check");
     live_update_check_stores(base / "update-check-stores");
