@@ -228,7 +228,7 @@
     "purpose": "Read-only native installed-title inventory; no native database writes"
   },
   "kit_radv": {
-    "ps5_mesa_revision": "5364120152d2c74b3d1ba9d9d6a57d7efe2803e2",
+    "ps5_mesa_revision": "f9de4cb273aa749eb178382416d582a507114dd6",
     "ps5_mesa_url": "https://github.com/leolobato/PS5_Mesa.git",
     "ps5_vulkan_revision": "8aee3af",
     "ps5_vulkan_url": "https://github.com/mpereiraesaa/PS5_Vulkan.git",
@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.42, installed as playden-kit. Kit 0.41 with Wine and the any-title shell of prospero-win 38dc2c4. Wine 1055 reports the console's network interfaces with their link type and medium, so games see a wired console as wired (#1444; nsiproxy.prx). Wine 1056 fails CreateProcess for a program that is not there instead of queueing it, so a game that tries one goes on (#1448; ntdll.prx). The shell reads [launcher] after = N (capability launcher-after, #1447). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "405c60735f2940cdc3da157e8d8b368d2d77dc416edf9652edee3342a4f134fd",
-    "files_sha256": "cf65a412d93136edb46fd86910d2a33f11356536223a60448702625099bbd824",
+    "status": "Kit 0.43, installed as playden-kit. Kit 0.42 with Wine and the any-title shell of prospero-win ea50cda, and RADV from PS5_Mesa f9de4cb. Wine 1057 holds a game's presents while a foreground dialog box covers its window, so the box shows over a loading screen, and the shell maps Cross, Circle and the D-pad to Enter, Escape and Tab while it is up (#1462; win32u.prx). Wine 1058 places a fixed-address reservation above the 1 TiB host address space elsewhere (#1468; ntdll.prx). The shell can run Wine from a shared runtime folder a title names in runtime-root (capability title-shared-runtime, #1001). RADV runs device-generated commands by copying them, which vkd3d-proton needs for ExecuteIndirect (#201; libvulkan.prx). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "3adc7ec95f6348ea8af10e6242e0a9ac7c550a991caab172523271bcbe080e33",
+    "files_sha256": "db1237d0b984c3f49411f336489a4b5ec28bd1ceead59572d7e11366ca220f18",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -276,6 +276,7 @@
       "syscall-dispatch",
       "title-any-id",
       "title-notify",
+      "title-shared-runtime",
       "touchpad-switch",
       "vkd3d-proton",
       "windows-locale",
@@ -286,9 +287,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "38dc2c484e5a09a7d6ae08f748673de313e9649e",
-    "runtime_artifact_revision": "38dc2c4-kit-0.42",
-    "runtime_inventory_source": "Kit 0.42: staged by kits/kit-0.42/stage.py in the kit archive: kit 0.41 with the modules that differ in a release cross build of 38dc2c4 with RADV from PS5_Mesa 5364120 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-042-1): ntdll.prx and nsiproxy.prx; PE modules compared with kit 0.41's own cross build of 7186248 (wine-ps5-041-1). The any-title shell is built from a clean clone of 38dc2c4; its Zink files and the built-in recipe are kit 0.41's byte for byte. Earlier kits: see this file's git history.",
+    "wrapper_revision": "ea50cda75950d5a1f1f9cebd90c566b121599a96",
+    "runtime_artifact_revision": "ea50cda-kit-0.43",
+    "runtime_inventory_source": "Kit 0.43: staged by kits/kit-0.43/stage.py in the kit archive: kit 0.42 with the modules that differ in a release cross build of ea50cda with RADV from PS5_Mesa f9de4cb and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-043-1): ntdll.prx, win32u.prx and libvulkan.prx; PE modules compared with kit 0.42's own cross build of 38dc2c4 (wine-ps5-042-1). The any-title shell is built from a clean clone of ea50cda; its Zink files and the built-in recipe are kit 0.42's byte for byte. Earlier kits: see this file's git history.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
