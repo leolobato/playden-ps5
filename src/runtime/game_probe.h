@@ -81,6 +81,12 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
 // All Windows executables under install_root that carry Steam's CEG DRM handshake (STEAM_DRM_IPC), relative to
 // install_root with '/' separators, sorted case-insensitively. Bounded walk; skips symlinks and redistributable folders.
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root);
+// Whether a Windows program is laid out the way Denuvo's protector leaves it: at least 4 of the section names it draws
+// from, and an entry point outside ".text". Reads only the program's headers. path is a host path.
+bool HasDenuvoLayout(const std::string& path);
+// The Windows programs under install_root that HasDenuvoLayout picks, walked like FindSteamCegExecutables. complete,
+// when given, is false when the walk left programs unread (more than 64).
+std::vector<std::string> FindDenuvoExecutables(const std::string& install_root, bool* complete = nullptr);
 
 // Whether a game's program may sign in to Epic (Epic Online Services), so it should get the arguments Epic's launcher
 // passes: the program names them (AUTH_PASSWORD, epicapp) or the SDK's library (EOSSDK-Win64-Shipping.dll), or the

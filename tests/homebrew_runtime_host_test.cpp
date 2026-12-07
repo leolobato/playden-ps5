@@ -13682,6 +13682,116 @@ void DrmSystemCallsFollowSteamPage() {
   host->Shutdown();
 }
 
+// A 64-bit Windows program whose sections are named the way Denuvo's protector leaves them (Maneater's: ".link",
+// ".arch", ".ecode", ".sxdata"), starting in its ".debug$P".
+std::string DenuvoLayoutProgram() {
+  std::string pe(0x400, '\0');
+  const auto put32 = [&pe](std::size_t at, std::uint32_t value) {
+    for (int i = 0; i < 4; ++i) pe[at + i] = static_cast<char>((value >> (8 * i)) & 0xff);
+  };
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x46] = 5; pe[0x54] = static_cast<char>(0xf0);
+  pe[0x58] = 0x0b; pe[0x59] = 0x02;
+  put32(0x58 + 16, 0x5010);
+  const char* names[] = {".link", ".arch", ".ecode", ".sxdata", ".debug$P"};
+  for (std::size_t i = 0; i < 5; ++i) {
+    const std::size_t row = 0x58 + 0xf0 + i * 40;
+    std::memcpy(&pe[row], names[i], std::strlen(names[i]));
+    put32(row + 8, 0x1000);
+    put32(row + 12, static_cast<std::uint32_t>(0x1000 * (i + 1)));
+  }
+  return pe;
+}
+
+// An Epic game has no Steam page to name Denuvo: Game settings › DRM system calls = Automatic follows its programs
+// instead. One laid out the way Denuvo leaves it (Maneater's game program, beside the launcher Epic starts) turns the
+// dispatch on when the game is prepared; a game without one goes without. A game prepared before Playden read its
+// programs has them read at its next Play.
+void DrmSystemCallsFollowEpicPrograms() {
+  using playden::GameId;
+  for (const bool prepared_before : {false, true}) {
+    const auto epic = GameId::Epic("d43a176b083c4f92867c2313c6326d26");
+    Fixture fixture;
+    GamesMove move;
+    auto kit = SyntheticKit(fixture.root / "kit");
+    kit.capabilities.push_back(playden::runtime::kKitSyscallDispatch);
+    kit.capabilities.push_back(playden::runtime::kKitLauncherMode);
+    kit.capabilities.push_back(playden::runtime::kKitOpenGLZink);  // the profile's [debug] env lines
+    std::sort(kit.capabilities.begin(), kit.capabilities.end());
+    unsigned uuids = 0;
+    auto config = MoveConfig(fixture, kit, &uuids, move);
+    const std::string console_root = "/data/playden-games/epic-d43a176b083c4f92867c2313c6326d26";
+    const auto root = fixture.root / fs::path(console_root).relative_path();
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    Write(root / "Maneater.exe", pe, 0644);
+    if (!prepared_before) Write(root / "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe", DenuvoLayoutProgram(), 0644);
+    else Write(root / "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe", pe, 0644);
+    playden::installs::EpicRecord record;
+    record.build_version = "1.0";
+    record.manifest_sha1 = std::string(40, 'a');
+    record.namespace_id = "tulip";
+    record.catalog_item_id = "d43a176b083c4f92867c2313c6326d26";
+    record.app_name = "Maneater";
+    record.deployment_id = "dep_one";
+    Write(root / playden::installs::kInstallRecordName,
+          playden::installs::FormatEpicInstallRecord(epic, 4096, 1, "english", record,
+                                                     {{"Maneater.exe", "", "", "Maneater"}}),
+          0644);
+    CHECK(chmod(root.c_str(), 0777) == 0);
+
+    auto host = std::make_unique<RuntimeHost>(config);
+    CHECK(host->Start());
+    CHECK(WaitFor(*host, Started).kit_available);
+    const auto number = *host->RuntimeNumberFor(epic);
+    RuntimePrepareRequest request{number, console_root, "internal", "Maneater (Epic)"};
+    request.game = epic;
+    request.launches = {{"", "Maneater", "Maneater.exe", "", ""}};
+    host->Prepare(request);
+    const auto done = WaitFor(*host, [number](const RuntimeSnapshot& s) {
+      return !s.preparing_app && (s.refusals.count(number) ||
+                                  (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    if (done.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(number).c_str());
+    CHECK(!done.refusals.count(number) && done.installs.size() == 1);
+    const auto profile = fixture.root / "data/playden/games" / done.installs[0].install_id / "library/profiles" /
+                         ("playden-" + done.installs[0].install_id + ".profile");
+    const auto tag = "store drm app=" + std::to_string(number);
+    if (!prepared_before) {
+      CHECK(move.Logged(tag + " unknown->denuvo (programs read)"));
+      CHECK(Read(profile).find("\nenv = PW_SYSCALL_DISPATCH=1\n") != std::string::npos);
+      host->Shutdown();
+      continue;
+    }
+    // No Denuvo program: none recorded, no dispatch.
+    CHECK(move.Logged(tag + " unknown->none (programs read)"));
+    CHECK(Read(profile).find("PW_SYSCALL_DISPATCH") == std::string::npos);
+    host->Shutdown();
+    // As an older Playden left it: nothing recorded. The game program is Denuvo's now (it was all along).
+    const auto installs = config.state_root / "installs.json";
+    auto state = Read(installs);
+    const std::string field = ",\"store_drm\":\"none\"";
+    const auto at = state.find(field);
+    CHECK(at != std::string::npos);
+    state.erase(at, field.size());
+    Write(installs, state, 0666);
+    Write(root / "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe", DenuvoLayoutProgram(), 0644);
+    host = std::make_unique<RuntimeHost>(config);
+    CHECK(host->Start());
+    CHECK(WaitFor(*host, Started).kit_available);
+    host->Play(number);
+    const auto played = WaitFor(*host, [number](const RuntimeSnapshot& s) {
+      return s.handoff_ready || s.play_refusals.count(number);
+    }, 30);
+    if (played.play_refusals.count(number)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(number).c_str());
+    CHECK(played.handoff_ready);
+    CHECK(move.Logged(tag + " unknown->denuvo (programs read)"));
+    CHECK(Read(profile).find("\nenv = PW_SYSCALL_DISPATCH=1\n") != std::string::npos);
+    host->Shutdown();
+  }
+}
+
 // A Ubisoft Connect game its pack doesn't list, or any while the pack is missing, is an ordinary game: prepared and
 // played as before, with nothing staged, downloaded or refused.
 void UbisoftGamesThePackDoesNotServeAreUntouched() {
@@ -14577,6 +14687,7 @@ int main(int argc, char** argv) {
   UbisoftGamePreparesAndPlaysWithoutSignIn(false, false, false, true);
   UbisoftConnectAutomaticFollowsSteamPage();
   DrmSystemCallsFollowSteamPage();
+  DrmSystemCallsFollowEpicPrograms();
   UbisoftGamesThePackDoesNotServeAreUntouched();
   UbisoftConnectChoiceServesAnyGame();
   PublisherProgramReachesAPreparedGame();

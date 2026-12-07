@@ -313,13 +313,14 @@ std::vector<SettingDefinition> BuildCatalogue() {
   // kstuff-ng's syscall dispatch ([debug] env PW_SYSCALL_DISPATCH=1, prospero-win 1053): copy protection that makes its
   // own system calls (Denuvo) closes the game without it, but it hooks every system call the game makes and costs
   // syscall-heavy games most of their frame rate (Cyberpunk 2077's benchmark: 9 fps with it, 35 without). Automatic
-  // turns it on for a game whose Steam page names Denuvo (RuntimeInstall::store_drm, ProfileTarget::denuvo).
+  // turns it on for a game whose Steam page names Denuvo, or an Epic game with a program laid out the way Denuvo leaves
+  // it (RuntimeInstall::store_drm, ProfileTarget::denuvo).
   {
     auto dispatch = Choice("syscall_dispatch", "DRM system calls",
                            "Lets copy protection such as Denuvo Anti-Tamper make its own system calls. Slows other "
                            "games down a lot.",
                            "", G::kCompatibility,
-                           {{"auto", "Automatic", "On for games whose Steam page names Denuvo."},
+                           {{"auto", "Automatic", "On for games whose Steam page names Denuvo, and Epic games with a Denuvo program."},
                             {"on", "On", "For a game whose copy protection, such as Denuvo, closes it at start."},
                             {"off", "Off", "Fastest. Games with Denuvo close at start."}},
                            "auto", 1, ApplyMode::kGameClosed);
@@ -2252,7 +2253,7 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   const auto& subpage_fixes = OptionalValue(settings, "subpage_fixes");
   if (subpage_fixes.available && subpage_fixes.value == "on" && settings.debug_env_lines)
     environment_entries = "PW_SUBPAGE_FIXES=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
-  // DRM system calls On, or Automatic for a game whose Steam page names Denuvo: PW_SYSCALL_DISPATCH=1 first in [debug]
+  // DRM system calls On, or Automatic for a game known to use Denuvo (ProfileTarget::denuvo): PW_SYSCALL_DISPATCH=1 first in [debug]
   // env the same way.
   const auto& syscall_dispatch = OptionalValue(settings, "syscall_dispatch");
   if (syscall_dispatch.available && settings.debug_env_lines &&

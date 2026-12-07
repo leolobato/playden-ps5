@@ -1243,7 +1243,14 @@ std::string ProtectionLabel(std::string_view summary) {
   return label;
 }
 
-std::vector<std::string> FindSteamCegExecutables(const std::string& install_root) {
+namespace {
+
+// The Windows programs under install_root that keep(path) picks, relative to it with '/' separators, in a bounded walk
+// sorted case-insensitively: at most 64 programs, 4 folders deep, without symlinks, hidden folders or redistributables.
+// complete, when given, says whether every program the walk could reach was read (none left past the 64).
+template <typename Keep>
+std::vector<std::string> FindExecutables(const std::string& install_root, Keep keep, bool* complete = nullptr) {
+  if (complete) *complete = true;
   static const std::set<std::string> kSkipped = {"_commonredist", "__installer", "redist", "redistributables",
                                                  "directx", "vcredist", "dotnet", "support", "$pluginsdir"};
   std::vector<std::string> found;
@@ -1253,7 +1260,8 @@ std::vector<std::string> FindSteamCegExecutables(const std::string& install_root
   std::size_t scanned = 0;
   constexpr int kMaxDepth = 4;
   constexpr std::size_t kMaxPrograms = 64;
-  for (std::size_t next = 0; next < folders.size() && scanned < kMaxPrograms; ++next) {
+  for (std::size_t next = 0; next < folders.size(); ++next) {
+    if (scanned >= kMaxPrograms && (!complete || !*complete)) break;
     const auto [folder, depth] = folders[next];
     auto entries = Entries(folder.empty() ? root : root / folder);
     std::sort(entries.begin(), entries.end(),
@@ -1263,16 +1271,69 @@ std::vector<std::string> FindSteamCegExecutables(const std::string& install_root
       if (is_dir) {
         if (depth < kMaxDepth && !name.empty() && name.front() != '.' && !kSkipped.count(Lower(name)))
           folders.emplace_back(relative, depth + 1);
-      } else if (EndsWith(Lower(name), ".exe") && scanned < kMaxPrograms) {
+      } else if (EndsWith(Lower(name), ".exe")) {
+        if (scanned >= kMaxPrograms) {
+          if (complete) *complete = false;
+          continue;
+        }
         ++scanned;
-        std::set<std::string> ignored_apis;
-        bool steam_drm_ipc = false;
-        ScanNames((root / relative).string(), &ignored_apis, nullptr, nullptr, &steam_drm_ipc);
-        if (steam_drm_ipc) found.push_back(relative);
+        if (keep((root / relative).string())) found.push_back(relative);
       }
     }
   }
   return found;
+}
+
+}  // namespace
+
+std::vector<std::string> FindSteamCegExecutables(const std::string& install_root) {
+  return FindExecutables(install_root, [](const std::string& path) {
+    std::set<std::string> ignored_apis;
+    bool steam_drm_ipc = false;
+    ScanNames(path, &ignored_apis, nullptr, nullptr, &steam_drm_ipc);
+    return steam_drm_ipc;
+  });
+}
+
+bool HasDenuvoLayout(const std::string& path) {
+  // Section names Denuvo's protector draws from when it rebuilds a program, and that compilers and linkers don't use.
+  // It shuffles them, so each program has its own set; read from 10 Denuvo programs (Maneater, Yakuza: Like a Dragon,
+  // Sonic Frontiers, Mad Max, both Sonic Generations, both Metal Gear Solid V, SMT V: Vengeance, Sonic Racing
+  // CrossWorlds), each of which has at least 4 of them.
+  static const std::set<std::string> kDenuvoNames = {".arch",  ".xtext", ".xpdata", ".xtls",  ".xcode",   ".ecode",
+                                                     ".sxdata", ".srdata", ".impdata", ".udata", ".debug$P", ".tls$",
+                                                     ".text1", ".data2", ".trace",  ".link"};
+  Program program(path);
+  unsigned char dos[64];
+  if (!program.ReadAt(0, dos, sizeof(dos)) || dos[0] != 'M' || dos[1] != 'Z') return false;
+  const std::uint32_t pe = U32(dos + 0x3c);
+  if (pe > 64u * 1024u * 1024u) return false;
+  unsigned char header[24 + 20];
+  if (!program.ReadAt(pe, header, sizeof(header)) || std::memcmp(header, "PE\0\0", 4) != 0) return false;
+  const unsigned sections = U16(header + 6);
+  const unsigned optional_size = U16(header + 20);
+  const unsigned magic = U16(header + 24);
+  if (sections == 0 || sections > 96 || optional_size < 96 || optional_size > 1024 || (magic != 0x10b && magic != 0x20b))
+    return false;
+  const std::uint32_t entry = U32(header + 24 + 16);
+  std::vector<unsigned char> table(sections * 40u);
+  if (!program.ReadAt(pe + 24 + optional_size, table.data(), table.size())) return false;
+  std::set<std::string> names;
+  std::string entry_section;
+  for (unsigned i = 0; i < sections; ++i) {
+    const auto* row = table.data() + i * 40;
+    const std::string name(reinterpret_cast<const char*>(row), strnlen(reinterpret_cast<const char*>(row), 8));
+    const std::uint32_t address = U32(row + 12), size = std::max(U32(row + 8), U32(row + 16));
+    if (entry >= address && entry - address < size) entry_section = name;
+    if (kDenuvoNames.count(name)) names.insert(name);
+  }
+  // A program that starts in its compiler's ".text", or outside its sections, isn't Denuvo's, whatever its sections are
+  // called.
+  return names.size() >= 4 && !entry_section.empty() && entry_section != ".text";
+}
+
+std::vector<std::string> FindDenuvoExecutables(const std::string& install_root, bool* complete) {
+  return FindExecutables(install_root, HasDenuvoLayout, complete);
 }
 
 bool UsesEpicServices(const std::string& install_root, const std::string& executable) {

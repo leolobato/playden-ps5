@@ -147,6 +147,17 @@ std::string StoreDrmOf(const std::string& value, const GameId& game) {
   if (game.store != Store::kSteam) return {};
   return value == "none" || value == "denuvo" ? value : std::string();
 }
+// RuntimeInstall::store_drm for an Epic game, which has no Steam page to read: "denuvo" when one of its programs is laid
+// out the way Denuvo's protector leaves it (rt::FindDenuvoExecutables), else "none". Empty for another store's game,
+// while its folder isn't there (an unplugged drive), and when the walk left programs unread: unknown, not "none".
+std::string EpicStoreDrm(const GameId& game, const std::filesystem::path& install_root) {
+  if (game.store != Store::kEpic || install_root.empty()) return {};
+  struct stat info{};
+  if (lstat(install_root.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return {};
+  bool complete = true;
+  if (!rt::FindDenuvoExecutables(install_root.string(), &complete).empty()) return "denuvo";
+  return complete ? "none" : std::string();
+}
 // Where a title that reads [steam] shows a Steam game in steamapps\common: Steam's folder name for it, or its app ID
 // for a game prepared before Playden recorded the name (a game that looks for steamapps\common in its path finds it
 // either way). Empty for another store's game, or a title whose runtime does not read [steam]. The profile names it
@@ -4262,7 +4273,22 @@ std::string RuntimeHost::RepublishSettings(Composition& c, const rt::RuntimeInst
       return {};
     }
   }
-  auto refused = PublishSavedSettings(c, record, published, steam_account_known, prepare_again, code, force, false,
+  // An Epic game prepared before Playden read its programs for Denuvo: they are read once, so DRM system calls =
+  // Automatic can follow them (PublishSavedSettings).
+  const rt::RuntimeInstall* publishing = &record;
+  rt::RuntimeInstall drm_read;
+  if (record.store_drm.empty())
+    if (auto value = EpicStoreDrm(GameOf(record), HostPath(record.install_path)); !value.empty()) {
+      drm_read = record;
+      drm_read.store_drm = std::move(value);
+      // Published from what was read even if the record can't keep it: the next Play reads the programs again.
+      Log("store drm app=" + std::to_string(record.runtime_number) + " unknown->" + drm_read.store_drm +
+          " (programs read)");
+      if (const auto written = c.repository.Update(drm_read); !written.ok())
+        Log("store drm app=" + std::to_string(record.runtime_number) + " not recorded: " + written.message());
+      publishing = &drm_read;
+    }
+  auto refused = PublishSavedSettings(c, *publishing, published, steam_account_known, prepare_again, code, force, false,
                                       setup_program);
   // The publication makes its folders (control, profiles, input) 0700: an open bottle's are opened once.
   if (refused.empty() && c.installer->OpensBottle(record) && rt::BottleNeedsOpening(HostPath(record.data_root)) &&
@@ -6305,6 +6331,17 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
       store_drm = StoreDrmOf(known->second, GameOf(request));
   }
   if (store_drm.empty()) store_drm = recorded_store_drm;
+  // An Epic game's programs are read for it instead, at each preparation: an update can add Denuvo or drop it. Not
+  // while the record names another folder: what this one holds is not the recorded game's.
+  if (const auto epic = !existing || existing->install_path == request.install_path
+                            ? EpicStoreDrm(GameOf(request), HostPath(request.install_path))
+                            : std::string();
+      !epic.empty()) {
+    if (epic != store_drm)
+      Log("store drm app=" + std::to_string(request.runtime_number) + " " +
+          (store_drm.empty() ? std::string("unknown") : store_drm) + "->" + epic + " (programs read)");
+    store_drm = epic;
+  }
   if (existing && !store_drm.empty() && existing->store_drm != store_drm) {
     auto named = *existing;
     named.store_drm = store_drm;

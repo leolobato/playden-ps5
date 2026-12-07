@@ -106,6 +106,27 @@ void WritePe(const fs::path& path, const PeSpec& spec) {
   std::ofstream(path, std::ios::binary) << bytes;
 }
 
+// A 64-bit program with only these sections (4 KB each, one after the other from 0x1000), starting in the one at
+// entry_index.
+void WriteSectionsPe(const fs::path& path, const std::vector<std::string>& names, std::size_t entry_index) {
+  fs::create_directories(path.parent_path());
+  std::string bytes(0x1000, '\0');
+  bytes[0] = 'M'; bytes[1] = 'Z'; Put32(&bytes, 0x3c, 0x40);
+  bytes[0x40] = 'P'; bytes[0x41] = 'E';
+  Put16(&bytes, 0x44, 0x8664);
+  Put16(&bytes, 0x46, static_cast<std::uint16_t>(names.size()));
+  Put16(&bytes, 0x54, 0xf0);
+  Put16(&bytes, 0x58, 0x20b);
+  Put32(&bytes, 0x58 + 16, static_cast<std::uint32_t>(0x1000 * (entry_index + 1) + 0x10));
+  for (std::size_t i = 0; i < names.size(); ++i) {
+    const std::size_t row = 0x58 + 0xf0 + i * 40;
+    bytes.replace(row, names[i].size(), names[i]);
+    Put32(&bytes, row + 8, 0x1000);
+    Put32(&bytes, row + 12, static_cast<std::uint32_t>(0x1000 * (i + 1)));
+  }
+  std::ofstream(path, std::ios::binary) << bytes;
+}
+
 std::string Wide(const std::string& text) {
   std::string out;
   for (char value : text) out += value, out += '\0';
@@ -533,6 +554,51 @@ int main() {
     CHECK(legacy.defaults.at("steam_features") == "online");
     CHECK(legacy.defaults.at("steam_library_path") == "steam");
     CHECK(!RefreshRecipeDefaults(avp_root.string(), kit, &legacy));
+
+    // Denuvo's protector renames and shuffles a program's sections (Maneater's game program below, read from the Epic
+    // copy) and moves its entry point out of ".text". FindDenuvoExecutables finds that program under the game's folders
+    // and not the launcher beside it.
+    const auto denuvo_root = fresh();
+    WritePe(denuvo_root / "Maneater.exe", program(2, "\x55\x8b\xec"));
+    const std::vector<std::string> maneater = {".link", ".bss", ".sxdata", ".ecode", ".text", ".sbss", ".rdata",
+                                               ".reloc", ".didata", ".data1", ".arch", ".idata", ".debug$P",
+                                               ".xdata", ".tls", ".data", ".edata"};
+    WriteSectionsPe(denuvo_root / "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe", maneater, 12);
+    CHECK(HasDenuvoLayout((denuvo_root / "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe").string()));
+    const auto denuvo_exes = FindDenuvoExecutables(denuvo_root.string());
+    CHECK(denuvo_exes.size() == 1 && denuvo_exes[0] == "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe");
+    // The same names with the program starting in ".text" aren't Denuvo's; nor are fewer than 4 of its names (Mad Max
+    // has exactly 4), or an ordinary program's sections.
+    WriteSectionsPe(denuvo_root / "Text.exe", maneater, 4);
+    CHECK(!HasDenuvoLayout((denuvo_root / "Text.exe").string()));
+    WriteSectionsPe(denuvo_root / "MadMax.exe", {".bss", ".data1", ".data", ".pdata", ".reloc", ".trace", ".xcode",
+                                                 ".sbss", ".xpdata", ".xtext"}, 6);
+    CHECK(HasDenuvoLayout((denuvo_root / "MadMax.exe").string()));
+    WriteSectionsPe(denuvo_root / "Three.exe", {".text", ".arch", ".xtext", ".xtls", ".rdata"}, 1);
+    CHECK(!HasDenuvoLayout((denuvo_root / "Three.exe").string()));
+    WriteSectionsPe(denuvo_root / "Plain.exe", {".text", ".rdata", ".data", ".pdata", "_RDATA", ".rsrc", ".reloc"}, 0);
+    CHECK(!HasDenuvoLayout((denuvo_root / "Plain.exe").string()));
+    CHECK(!HasDenuvoLayout((denuvo_root / "Missing.exe").string()));
+    CHECK(FindDenuvoExecutables(denuvo_root.string()).size() == 2);  // Maneater's program and MadMax.exe
+    CHECK(FindDenuvoExecutables(avp_root.string()).empty());
+    // An entry point outside every section, or an optional header that isn't a PE32 or PE32+ one, isn't Denuvo's.
+    WriteSectionsPe(denuvo_root / "Lost.exe", maneater, 40);
+    CHECK(!HasDenuvoLayout((denuvo_root / "Lost.exe").string()));
+    {
+      WriteSectionsPe(denuvo_root / "Magic.exe", maneater, 12);
+      std::fstream file(denuvo_root / "Magic.exe", std::ios::in | std::ios::out | std::ios::binary);
+      file.seekp(0x58);
+      file.put('\x07');
+    }
+    CHECK(!HasDenuvoLayout((denuvo_root / "Magic.exe").string()));
+    // A walk that leaves programs unread says so: past 64 of them, a Denuvo one may be among the rest.
+    const auto many_root = fresh();
+    for (int i = 0; i < 64; ++i) WritePe(many_root / ("A" + std::to_string(100 + i) + ".exe"), program(2, "\x55"));
+    WriteSectionsPe(many_root / "Z/Game.exe", maneater, 12);
+    bool complete = true;
+    CHECK(FindDenuvoExecutables(many_root.string(), &complete).empty() && !complete);
+    fs::remove(many_root / "A100.exe");
+    CHECK(FindDenuvoExecutables(many_root.string(), &complete).size() == 1 && complete);
 
     // Zero-filled pages without Steam's handshake are not CEG.
     WritePe(root / "Plain.exe", program(5, "\x55\x8b\xec"));
