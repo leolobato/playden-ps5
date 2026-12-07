@@ -91,6 +91,38 @@ std::optional<std::string> TargetFolder(const std::string& install_root, std::st
   }
 }
 
+// Finds every non-symlink directory under install_root (up to max_depth) that has a Core/ subfolder holding
+// Activation64.dll or Activation.dll, excluding primary_dir. Used for multi-executable EA collections
+// (e.g. Mass Effect Legendary Edition: Game/Launcher + Game/ME1..3/Binaries/Win64) so every executable gets
+// the staged stand-in DLL, pdea.ini and pdea.token automatically.
+void WalkEAActivationDirs(const std::string& install_root, const std::string& rel, int depth,
+                          const std::string& primary_lower, std::vector<std::string>* out) {
+  constexpr int kMaxDepth = 5;
+  const std::string abs = rel.empty() ? install_root : install_root + "/" + rel;
+  const auto listing = List(abs);
+  for (const auto& folder : listing.folders) {
+    if (!folder.empty() && folder.front() == '.') continue;
+    if (Lower(folder) == "core") {
+      const auto core = List(abs + "/" + folder);
+      if (FindFile(core, "Activation64.dll") || FindFile(core, "Activation.dll")) {
+        if (Lower(rel) != primary_lower) out->push_back(rel);
+      }
+      continue;
+    }
+    if (depth < kMaxDepth && Lower(folder) != "__installer") {
+      WalkEAActivationDirs(install_root, rel.empty() ? folder : rel + "/" + folder, depth + 1, primary_lower, out);
+    }
+  }
+}
+
+std::vector<std::string> FindEAExtraDirectories(const std::string& install_root, const std::string& primary_dir) {
+  std::vector<std::string> found;
+  WalkEAActivationDirs(install_root, "", 0, Lower(primary_dir), &found);
+  std::sort(found.begin(), found.end());
+  found.erase(std::unique(found.begin(), found.end()), found.end());
+  return found;
+}
+
 // The loaders Ubisoft Connect's SDK ships beside a game's program (the macOS PublisherPreparation list).
 constexpr const char* kUbisoftLoaders[] = {"upc_r2_loader64.dll", "upc_r2_loader.dll",    "upc_r1_loader.dll",
                                            "uplay_r1_loader64.dll", "uplay_r1_loader.dll", "ubiorbitapi_r2_loader.dll"};
@@ -119,16 +151,18 @@ PublisherDetection DetectPublisher(const std::string& install_root, const std::v
     const auto slash = exe.rfind('/');
     return slash == std::string::npos ? "" : exe.substr(0, slash);
   };
+  const auto ea_found = [&](std::string evidence) {
+    auto primary = ea_title_dir();
+    detection.publisher = Publisher::kEA;
+    detection.extra_title_directories = FindEAExtraDirectories(install_root, primary);
+    return found(std::move(evidence), std::move(primary));
+  };
   for (const auto& target : launch_targets)
-    if (StartsWithNoCase(target, "link2ea://") || StartsWithNoCase(target, "steam2ea://")) {
-      detection.publisher = Publisher::kEA;
-      return found("EA: " + target.substr(0, target.find("://") + 3), ea_title_dir());
-    }
+    if (StartsWithNoCase(target, "link2ea://") || StartsWithNoCase(target, "steam2ea://"))
+      return ea_found("EA: " + target.substr(0, target.find("://") + 3));
   for (const auto& folder : root.folders)
-    if (Lower(folder) == "__installer" && FindFile(List(install_root + "/" + folder), "installerdata.xml")) {
-      detection.publisher = Publisher::kEA;
-      return found("EA: __Installer/installerdata.xml", ea_title_dir());
-    }
+    if (Lower(folder) == "__installer" && FindFile(List(install_root + "/" + folder), "installerdata.xml"))
+      return ea_found("EA: __Installer/installerdata.xml");
 
   // Rockstar: the root, then direct child folders in case-insensitive order.
   std::vector<std::string> candidates{""};

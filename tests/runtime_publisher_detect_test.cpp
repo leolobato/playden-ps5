@@ -146,6 +146,41 @@ int main() {
   CHECK(!StoreNoticesNamePublisher(Publisher::kUbisoft, "", ""));
   CHECK(!StoreNoticesNamePublisher(Publisher::kRockstar, "Uplay (Supports Linking to Steam Account)", ""));
 
+  // Multi-executable EA collections (e.g. Mass Effect Legendary Edition): every subfolder with Core/Activation[64].dll
+  // other than the primary title_directory is reported in extra_title_directories (sorted, symlinks skipped).
+  {
+    const auto g = base / "ea-trilogy";
+    Write(g / "__Installer/installerdata.xml",
+          "<DiPManifest><contentIDs><contentID>198196</contentID></contentIDs>"
+          "<runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\\SOFTWARE\\Test\\Install Dir]Game\\Launcher\\MassEffectLauncher.exe</filePath><trial>0</trial></launcher></runtime></DiPManifest>");
+    Write(g / "Game/Launcher/MassEffectLauncher.exe", "MZ");
+    Write(g / "Game/Launcher/Core/Activation64.dll", "MZ");
+    Write(g / "Game/ME1/Binaries/Win64/Core/Activation64.dll", "MZ");
+    Write(g / "Game/ME2/Binaries/Win64/Core/Activation64.dll", "MZ");
+    Write(g / "Game/ME3/Binaries/Win64/Core/Activation64.dll", "MZ");
+    const auto outside = base / "ea-trilogy-outside";
+    Write(outside / "Core/Activation64.dll", "MZ");
+    fs::create_directory_symlink(outside, g / "Game/Linked");
+    const auto d = DetectPublisher(g.string(), {"link2ea://launchgame/1328670"});
+    CHECK(d.found && d.publisher == Publisher::kEA && d.title_directory == "Game/Launcher");
+    const std::vector<std::string> expected_extra = {
+        "Game/ME1/Binaries/Win64", "Game/ME2/Binaries/Win64", "Game/ME3/Binaries/Win64"};
+    CHECK(d.extra_title_directories == expected_extra);
+    CHECK(d.AllTitleDirectories().size() == 4 && d.AllTitleDirectories().front() == "Game/Launcher");
+  }
+  // Single-executable EA game: extra_title_directories is empty.
+  {
+    const auto g = base / "ea-single";
+    Write(g / "__Installer/installerdata.xml",
+          "<DiPManifest><contentIDs><contentID>1039093</contentID></contentIDs>"
+          "<runtime><launcher><filePath>Titanfall2.exe</filePath><trial>0</trial></launcher></runtime></DiPManifest>");
+    Write(g / "Titanfall2.exe", "MZ");
+    Write(g / "Core/Activation64.dll", "MZ");
+    const auto d = DetectPublisher(g.string(), {"link2ea://launchgame/1237970"});
+    CHECK(d.found && d.publisher == Publisher::kEA && d.title_directory.empty());
+    CHECK(d.extra_title_directories.empty());
+  }
+
   fs::remove_all(base);
   std::printf("runtime_publisher_detect: ok\n");
   return 0;

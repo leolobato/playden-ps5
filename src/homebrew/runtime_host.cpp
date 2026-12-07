@@ -549,6 +549,17 @@ struct RuntimeHost::InstallPublisher {
   // the game's Steam page names Ubisoft Connect. why says which, for the logs ("ubisoft_connect=on", ...).
   bool unlisted = false;
   std::string why;
+  // Additional folders (e.g. sibling game executables in a multi-game EA collection) that need the same staged
+  // stand-in DLL, ini and credential file as title_folder.
+  std::vector<std::string> extra_title_folders;
+
+  std::vector<std::string> AllTitleFolders() const {
+    std::vector<std::string> all;
+    all.reserve(1 + extra_title_folders.size());
+    all.push_back(title_folder);
+    for (const auto& extra : extra_title_folders) all.push_back(extra);
+    return all;
+  }
 };
 
 // What PublisherOf decided for an install, and what it decided from: the game is looked at again when its folder, its
@@ -8436,6 +8447,10 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
     const auto detected = rt::DetectPublisher(root.string(), targets);
     const auto app = std::to_string(record.runtime_number);
     const auto folder = (detected.title_directory.empty() ? root : root / detected.title_directory).string();
+    std::vector<std::string> extra_folders;
+    extra_folders.reserve(detected.extra_title_directories.size());
+    for (const auto& rel : detected.extra_title_directories)
+      extra_folders.push_back((rel.empty() ? root : root / rel).string());
     if (detected.found && !PublisherAvailable(detected.publisher)) {
       // A publisher this build has no pack for (Ubisoft before its pack is pinned) leaves its games as they were.
       Log("publisher app=" + app + " publisher=" + rt::PublisherSlug(detected.publisher) +
@@ -8474,7 +8489,8 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
         const std::string why = "ubisoft_connect=" + choice + (store_names ? " steam_names=" + slug : std::string());
         if (title) {
           const bool unlisted = !manifest.titles.count(app);
-          result = InstallPublisher{detected.publisher, folder, record.install_path, std::move(title), unlisted, why};
+          result = InstallPublisher{detected.publisher, folder, record.install_path, std::move(title), unlisted, why,
+                                    extra_folders};
           // An unlisted game served by the player's choice or Steam's page: the line a shared log needs to add it to
           // the pack's list.
           Log("publisher app=" + app + " publisher=" + slug + " folder=" +
@@ -8494,9 +8510,10 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
         }
       }
     } else if (detected.found) {
-      result = InstallPublisher{detected.publisher, folder, record.install_path};
+      result = InstallPublisher{detected.publisher, folder, record.install_path, std::nullopt, false, {}, extra_folders};
       Log("publisher app=" + std::to_string(record.runtime_number) + " publisher=" + rt::PublisherSlug(detected.publisher) +
           " folder=" + (detected.title_directory.empty() ? "." : detected.title_directory) +
+          (extra_folders.empty() ? std::string() : " extra_folders=" + std::to_string(extra_folders.size())) +
           " evidence=" + detected.evidence);
     }
     // The row a player could turn on: shown on the game's page for a game with the loader.
@@ -8833,14 +8850,20 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
     if (!windows) return runtime->label + " can't be reached from the game.";
     runtime_path = *windows;
   }
-  const auto staged =
-      rt::ApplyPublisherStage(loaded.manifest, loaded.directory, game->title_folder, app, served, runtime_path, vendor_dir);
+  std::vector<std::string> all_changed;
+  for (const auto& folder : game->AllTitleFolders()) {
+    const auto staged =
+        rt::ApplyPublisherStage(loaded.manifest, loaded.directory, folder, app, served, runtime_path, vendor_dir);
+    all_changed.insert(all_changed.end(), staged.changed.begin(), staged.changed.end());
+    if (!staged.ok) {
+      Log("publisher stage app=" + app + " publisher=" + slug + (game->unlisted ? " " + game->why + " unlisted" : "") +
+          " changed=" + Joined(all_changed) + " failed=" + staged.message);
+      return "The " + PublisherDisplayName(game->publisher) + " files could not be placed in the game's folder: " +
+             staged.message + ".";
+    }
+  }
   Log("publisher stage app=" + app + " publisher=" + slug + (game->unlisted ? " " + game->why + " unlisted" : "") +
-      " changed=" + Joined(staged.changed) +
-      (staged.ok ? std::string() : " failed=" + staged.message));
-  if (!staged.ok)
-    return "The " + PublisherDisplayName(game->publisher) + " files could not be placed in the game's folder: " +
-           staged.message + ".";
+      " changed=" + Joined(all_changed));
   return {};
 }
 
@@ -9012,11 +9035,18 @@ std::string RuntimeHost::PlacePublisherCredential(Composition& c, const rt::Runt
     if (failure) *failure = reason;
     return reason;
   }
-  if (!rt::WritePublisherCredential(loaded.manifest, game->title_folder, value, &reason)) {
-    Log("publisher credential app=" + app + " failed=" + reason);
-    if (failure) *failure = reason;
-    return "The " + name + " sign-in could not be placed in the game's folder: " + reason + ".";
+  for (const auto& folder : game->AllTitleFolders()) {
+    std::string copy = value;
+    const bool wrote = rt::WritePublisherCredential(loaded.manifest, folder, copy, &reason);
+    playden::steam::ZeroizeSecret(copy);
+    if (!wrote) {
+      playden::steam::ZeroizeSecret(value);
+      Log("publisher credential app=" + app + " failed=" + reason);
+      if (failure) *failure = reason;
+      return "The " + name + " sign-in could not be placed in the game's folder: " + reason + ".";
+    }
   }
+  playden::steam::ZeroizeSecret(value);
   *placed = true;
   Log("publisher credential app=" + app + " placed");
   return {};
@@ -9036,8 +9066,15 @@ void RuntimeHost::RemovePublisherCredentialFor(Composition& c, const rt::Runtime
   const auto* game = PublisherOf(c, record);
   const auto loaded = game ? c.publishers.find(game->publisher) : c.publishers.end();
   if (loaded == c.publishers.end()) return;
+  bool removed = true;
   std::string reason;
-  const bool removed = rt::RemovePublisherCredential(loaded->second.manifest, game->title_folder, &reason);
+  for (const auto& folder : game->AllTitleFolders()) {
+    std::string folder_reason;
+    if (!rt::RemovePublisherCredential(loaded->second.manifest, folder, &folder_reason)) {
+      removed = false;
+      if (reason.empty()) reason = folder_reason;
+    }
+  }
   Log("publisher credential app=" + std::to_string(record.runtime_number) + (removed ? " removed" : " not removed: " + reason));
 }
 
@@ -9092,13 +9129,30 @@ std::optional<rt::PublisherRefreshResult> RuntimeHost::RenewPublisherNow(Composi
   for (const auto& record : c.repository.Snapshot()) {
     const auto* game = PublisherOf(c, record);
     if (!game || game->publisher != publisher) continue;
-    struct stat info {};
-    if (::lstat((std::filesystem::path(game->title_folder) / manifest.credential_file).c_str(), &info) != 0 ||
-        !S_ISREG(info.st_mode))
-      continue;
+    bool has_any = false;
+    for (const auto& folder : game->AllTitleFolders()) {
+      struct stat info {};
+      if (::lstat((std::filesystem::path(folder) / manifest.credential_file).c_str(), &info) == 0 &&
+          S_ISREG(info.st_mode)) {
+        has_any = true;
+        break;
+      }
+    }
+    if (!has_any) continue;
     std::string value, reason;
-    if (rt::PublisherStageValue(root, publisher, manifest.account, &value, &reason) &&
-        rt::WritePublisherCredential(manifest, game->title_folder, value, &reason))
+    bool ok = rt::PublisherStageValue(root, publisher, manifest.account, &value, &reason);
+    if (ok) {
+      for (const auto& folder : game->AllTitleFolders()) {
+        std::string copy = value;
+        const bool wrote = rt::WritePublisherCredential(manifest, folder, copy, &reason);
+        playden::steam::ZeroizeSecret(copy);
+        if (!wrote) {
+          ok = false;
+          break;
+        }
+      }
+    }
+    if (ok)
       Log("publisher credential app=" + std::to_string(record.runtime_number) + " renewed");
     else
       Log("publisher credential app=" + std::to_string(record.runtime_number) + " not renewed: " + reason);
@@ -9120,7 +9174,21 @@ void RuntimeHost::ApplyPublisherStatus(Composition& c, const rt::RuntimeInstall&
   const auto name = PublisherDisplayName(game.publisher);
   rt::PublisherSessionStatus session;
   std::string reason;
-  bool ok = rt::ReadPublisherSessionStatus(game.title_folder, *manifest.status, &session, &reason);
+  bool ok = true;
+  for (const auto& folder : game.AllTitleFolders()) {
+    rt::PublisherSessionStatus candidate;
+    std::string folder_reason;
+    if (!rt::ReadPublisherSessionStatus(folder, *manifest.status, &candidate, &folder_reason)) {
+      ok = false;
+      if (reason.empty()) reason = folder_reason;
+      continue;
+    }
+    if (candidate.verdict != rt::PublisherSessionVerdict::kNone &&
+        (session.verdict == rt::PublisherSessionVerdict::kNone ||
+         candidate.written_at >= session.written_at)) {
+      session = std::move(candidate);
+    }
+  }
   bool expired = false, renewed = false, unrenewed = false, earlier = false, signin_refused = false;
   if (ok && session.verdict == rt::PublisherSessionVerdict::kExpired) {
     const auto account = rt::LoadPublisherAccount(root, game.publisher);
@@ -9169,7 +9237,15 @@ void RuntimeHost::ApplyPublisherStatus(Composition& c, const rt::RuntimeInstall&
       expired = ok;
     }
   }
-  if (ok) ok = rt::RemovePublisherSessionStatus(game.title_folder, *manifest.status, &reason);
+  if (ok) {
+    for (const auto& folder : game.AllTitleFolders()) {
+      std::string folder_reason;
+      if (!rt::RemovePublisherSessionStatus(folder, *manifest.status, &folder_reason)) {
+        ok = false;
+        if (reason.empty()) reason = folder_reason;
+      }
+    }
+  }
   const bool missing = ok && session.verdict == rt::PublisherSessionVerdict::kMissing;
   const bool refused = ok && session.verdict == rt::PublisherSessionVerdict::kRefused;
   // #1275: Rockstar Games has no Steam purchase of the game on the account until its own launcher started the game
@@ -9278,31 +9354,49 @@ std::string RuntimeHost::RestorePublisher(Composition& c, const rt::RuntimeInsta
     const auto root = HostPath(record.install_path);
     const auto detected = rt::DetectPublisher(root.string(), targets);
     if (!detected.found) return {};
-    const auto folder = detected.title_directory.empty() ? root : root / detected.title_directory;
-    const auto recorded = rt::RestorePublisherRecord(folder.string());
-    if (!recorded.changed.empty() || !recorded.ok)
+    std::vector<std::string> all_changed;
+    std::string first_error;
+    for (const auto& rel : detected.AllTitleDirectories()) {
+      const auto folder = rel.empty() ? root : root / rel;
+      const auto recorded = rt::RestorePublisherRecord(folder.string());
+      all_changed.insert(all_changed.end(), recorded.changed.begin(), recorded.changed.end());
+      if (!recorded.ok && first_error.empty()) first_error = recorded.message;
+    }
+    if (!all_changed.empty() || !first_error.empty())
       Log("publisher restore app=" + std::to_string(record.runtime_number) + " from record (not the publisher's now) changed=" +
-          Joined(recorded.changed) + (recorded.ok ? std::string() : " failed=" + recorded.message));
-    return recorded.ok ? std::string() : recorded.message;
+          Joined(all_changed) + (first_error.empty() ? std::string() : " failed=" + first_error));
+    return first_error;
   }
   if (!game) return {};
   if (auto failed = LoadPublisher(c, game->publisher); !failed.empty()) {
     if (!removing) return failed;
     // Without the pack the record in the folder still says what Playden placed.
-    const auto recorded = rt::RestorePublisherRecord(game->title_folder);
+    std::vector<std::string> all_changed;
+    std::string first_error;
+    for (const auto& folder : game->AllTitleFolders()) {
+      const auto recorded = rt::RestorePublisherRecord(folder);
+      all_changed.insert(all_changed.end(), recorded.changed.begin(), recorded.changed.end());
+      if (!recorded.ok && first_error.empty()) first_error = recorded.message;
+    }
     Log("publisher restore app=" + std::to_string(record.runtime_number) + " from record (" + failed + ") changed=" +
-        Joined(recorded.changed) + (recorded.ok ? std::string() : " failed=" + recorded.message));
-    return recorded.ok ? std::string() : recorded.message;
+        Joined(all_changed) + (first_error.empty() ? std::string() : " failed=" + first_error));
+    return first_error;
   }
   const auto& loaded = c.publishers.at(game->publisher);
-  const auto restored = rt::RestorePublisherStage(loaded.manifest, loaded.directory, game->title_folder,
-                                                  std::to_string(record.runtime_number),
-                                                  PublisherVendorDirectory(game->publisher));
-  Log("publisher restore app=" + std::to_string(record.runtime_number) + " changed=" + Joined(restored.changed) +
-      (restored.ok ? std::string() : " failed=" + restored.message));
-  if (!restored.ok)
+  std::vector<std::string> all_changed;
+  std::string first_error;
+  for (const auto& folder : game->AllTitleFolders()) {
+    const auto restored = rt::RestorePublisherStage(loaded.manifest, loaded.directory, folder,
+                                                    std::to_string(record.runtime_number),
+                                                    PublisherVendorDirectory(game->publisher));
+    all_changed.insert(all_changed.end(), restored.changed.begin(), restored.changed.end());
+    if (!restored.ok && first_error.empty()) first_error = restored.message;
+  }
+  Log("publisher restore app=" + std::to_string(record.runtime_number) + " changed=" + Joined(all_changed) +
+      (first_error.empty() ? std::string() : " failed=" + first_error));
+  if (!first_error.empty())
     return "The " + PublisherDisplayName(game->publisher) + " files could not be taken out of the game's folder: " +
-           restored.message + ".";
+           first_error + ".";
   return {};
 }
 

@@ -13,8 +13,19 @@ namespace playden::runtime {
 struct PublisherDetection {
   bool found = false;
   Publisher publisher = Publisher::kRockstar;
-  std::string title_directory;  // the folder with title.rgl or Social Club, relative ("" = root)
+  std::string title_directory;  // the primary folder needing staged files, relative ("" = root)
+  // Additional relative folders (e.g. sibling game executables in a multi-game collection) that need
+  // the same staged DLL, ini and credential file as title_directory.
+  std::vector<std::string> extra_title_directories;
   std::string evidence;         // for logs: what matched, or why a game is not Rockstar's
+
+  std::vector<std::string> AllTitleDirectories() const {
+    std::vector<std::string> all;
+    all.reserve(1 + extra_title_directories.size());
+    all.push_back(title_directory);
+    for (const auto& dir : extra_title_directories) all.push_back(dir);
+    return all;
+  }
 };
 
 // install_root: the game folder. launch_targets: the Steam launch entries' executables as
