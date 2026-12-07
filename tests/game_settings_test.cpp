@@ -3494,8 +3494,8 @@ int main(int argc, char** argv) {
   std::vector<SettingsPreset> loaded_presets;
   std::vector<GameRecipe> loaded_recipes;
   CHECK(LoadSettingsData((source / "runtime").string(), &loaded_presets, &loaded_recipes, &reason));
-  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 14 && loaded_recipes.front().app_id == 220 &&
-        loaded_recipes.back().id == "steam-1056960-youngblood-v1");
+  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 15 && loaded_recipes.front().app_id == 220 &&
+        loaded_recipes.back().id == "steam-1328670-masseffectle-v1");
   CHECK(!LoadSettingsData((source / "missing").string(), &loaded_presets, &loaded_recipes, &reason));
   // FINAL FANTASY VII REBIRTH (#1297): Steam starts it with -dx11, which stops with a fatal error, and with -dx12 it asks
   // D3D12CreateDevice for feature level 12_2. Its recipe starts -dx12 on vkd3d-proton at 12_2; every other vkd3d-proton

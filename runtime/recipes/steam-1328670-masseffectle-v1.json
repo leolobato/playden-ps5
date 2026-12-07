@@ -1,0 +1,20 @@
+{
+  "recipe_id": "steam-1328670-masseffectle-v1",
+  "recipe_version": 1,
+  "app_id": 1328670,
+  "name": "Mass Effect Legendary Edition",
+  "launch_entries": [
+    {"id": "game", "label": "Mass Effect Legendary Edition", "executable": "Game/Launcher/MassEffectLauncher.exe"}
+  ],
+  "dll_overrides": "d3d8,d3d9,d3d10core,d3d11,dxgi=n;Wintrust=n,b",
+  "architecture": "pe64",
+  "runtime": "wine-wow64",
+  "prefix": "game",
+  "graphics": "dxvk",
+  "defaults": {
+    "steam_features": "emulate",
+    "start_through_launcher": "on",
+    "launcher_controller_preset": "gamepad"
+  },
+  "locked": []
+}
