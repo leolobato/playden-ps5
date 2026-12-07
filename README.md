@@ -329,6 +329,7 @@ you update it.
 | `/data/playden/art` | Game artwork |
 | `/data/playden/games` | Each game's Windows folder and saves. `<id>.kept`: saves kept after an uninstall. `<id>.saves`: backups |
 | `/data/playden/staging` | PS5 titles and game folders being built |
+| `/data/playden/runtimes` | The runtime kit's files that games' PS5 titles share, one folder for each version in use |
 | `/data/playden/steam-client` | Valve's Steam client, for games with Steam features set to Online |
 | `/data/playden/exported-recipes` | Recipes you exported as files |
 | `/data/playden/redist` | Microsoft runtimes Playden downloads for games (MFC, Visual C++); Steam's shared ones in `steam/` |

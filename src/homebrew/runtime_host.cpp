@@ -3429,6 +3429,18 @@ void RuntimeHost::CheckActivity(std::uint32_t app_id) {
   wake_.notify_all();
 }
 
+void RuntimeHost::ShareRuntimeFiles() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return;
+    share_runtime_requested_ = true;
+    snapshot_.sharing_runtime = true;
+    ++snapshot_.revision;
+  }
+  published_.notify_all();
+  wake_.notify_all();
+}
+
 void RuntimeHost::CleanUpRequests() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -7005,6 +7017,90 @@ std::string RuntimeHost::MaintenanceRefusal(Composition& c, const rt::RuntimeIns
   return {};
 }
 
+void RuntimeHost::SweepRuntimes(Composition& c) {
+  if (!c.filesystem_installer) return;
+  if (const auto swept = c.filesystem_installer->SweepRuntimes(); swept.state != rt::PackageActionState::kComplete)
+    Log("runtime sweep " + swept.code + ": " + swept.message);
+  PublishRuntimeCopies(c);
+}
+
+void RuntimeHost::PublishRuntimeCopies(Composition& c) {
+  std::size_t copies = 0;
+  std::uint64_t bytes = 0;
+  // The first game to share a folder that is not there yet makes it: that much is not freed.
+  std::set<std::string> made;
+  if (c.filesystem_installer)
+    for (const auto& record : c.repository.Snapshot()) {
+      if (record.state != rt::PreparationState::kReady || record.journal) continue;
+      std::string folder;
+      bool present = true;
+      if (const auto own = c.filesystem_installer->TitleRuntimeCopyBytes(record, &folder, &present); own > 0) {
+        ++copies;
+        if (present || !made.insert(folder).second) bytes += own;
+      }
+    }
+  Publish([&](RuntimeSnapshot& s) {
+    s.runtime_copies = copies;
+    s.runtime_copy_bytes = bytes;
+  });
+}
+
+// Share runtime kit files (#1001): each game's title made before its runtime kit could share them carries its own
+// copy (about 0.5 GB). A stopped game whose title is current names the shared folder and its copy goes; a game that
+// runs or needs Update keeps its copy, and the message says so.
+std::string RuntimeHost::ShareRuntimes(Composition& c, bool* ok) {
+  *ok = false;
+  if (!c.filesystem_installer) return "No runtime kit is installed.";
+  if (const auto replaced = KitReplaced(c); !replaced.empty()) return replaced;
+  std::size_t shared = 0, update = 0, running = 0, failed = 0;
+  std::uint64_t freed = 0;
+  std::string failure;
+  const auto records = c.repository.Snapshot();
+  std::size_t done = 0;
+  for (const auto& record : records) {
+    if (Stopping()) break;
+    ReportWork(done++, records.size());
+    if (record.state != rt::PreparationState::kReady || record.journal || record.title_id.empty()) continue;
+    struct stat info{};
+    const auto win = HostPath(config_.package_paths.console_data_root + "/homebrew/" + record.title_id + "/win");
+    if (lstat(win.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) continue;
+    bool present = true;
+    const auto bytes = c.filesystem_installer->TitleRuntimeCopyBytes(record, nullptr, &present);
+    if (bytes == 0) {
+      // Not current: its shell can't read the pointer until Update. A current title that still can't share is left.
+      if (!c.filesystem_installer->TitleCurrent(record)) ++update;
+      continue;
+    }
+    if (!MaintenanceRefusal(c, record).empty()) { ++running; continue; }
+    const auto result = c.filesystem_installer->ShareTitleRuntime(
+        record, [&] { return MaintenanceRefusal(c, record).empty(); });
+    Log("runtime share app=" + std::to_string(record.runtime_number) + " title=" + record.title_id +
+        " state=" + std::to_string(static_cast<int>(result.state)) + " code=" + result.code);
+    if (result.state == rt::PackageActionState::kComplete) {
+      ++shared;
+      if (present) freed += bytes;  // the first game made the folder: its copy moved there
+    } else if (result.code == "title-running") {
+      ++running;
+    } else {
+      ++failed;
+      if (failure.empty()) failure = result.message;
+    }
+  }
+  SweepRuntimes(c);
+  const auto games = [](std::size_t count) { return std::to_string(count) + (count == 1 ? " game" : " games"); };
+  char gigabytes[32];
+  std::snprintf(gigabytes, sizeof(gigabytes), "%.1f GB", static_cast<double>(freed) / 1e9);
+  std::string message = shared == 0 ? std::string("No game's files were shared.")
+                                    : games(shared) + (shared == 1 ? " now shares" : " now share") + " the runtime kit's files" +
+                                          (freed > 0 ? std::string(" · ") + gigabytes + " freed." : std::string("."));
+  if (update > 0) message += " " + games(update) + " need Update first.";
+  if (running > 0) message += " " + games(running) + (running == 1 ? " is" : " are") + " running: close " +
+                              (running == 1 ? "it" : "them") + " and try again.";
+  if (failed > 0) message += " " + games(failed) + " could not share: " + failure;
+  *ok = failed == 0;
+  return message;
+}
+
 // The console keeps the parameters a title was registered with (its download-data area, #1001) until it is
 // registered again. The title folder, the bottle, the record and the settings stay; the PS5 forgets the title's
 // play time and Home places it again. The record goes through the preparation's registration steps from
@@ -9375,6 +9471,7 @@ bool RuntimeHost::RunServices() {
       installer->AcceptRecipes(CommunityRecipeNamesGame);
       const auto capabilities = rt::KitCapabilitiesFromManifest(c.kit->capabilities, true);
       installer->AdmitOpenModes(capabilities.publication_open_modes);
+      installer->ShareRuntime(capabilities.title_shared_runtime);
       c.filesystem_installer = installer.get();
       c.installer = std::move(installer);
     } else {
@@ -9454,6 +9551,8 @@ bool RuntimeHost::RunServices() {
       }
       Log("startup trash emptied");
       step("trash");
+      SweepRuntimes(c);
+      step("runtimes");
       if (const auto listed = SyncTitleAllowList(c); !listed.empty()) Log("startup allow-list: " + listed);
       step("allow-list");
       if (c.kit)
@@ -9693,6 +9792,7 @@ bool RuntimeHost::RunServices() {
     std::vector<std::uint32_t> home_handoffs;
     bool renew_check = false;
     bool registration_check = false;
+    bool share_runtime = false;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       // Preparation changes install records that Handoff reads on the
@@ -9700,7 +9800,7 @@ bool RuntimeHost::RunServices() {
       const auto ready = [this] {
         return stopping_ || (!prepare_requests_.empty() && !snapshot_.handoff_ready && !PreparesHeldLocked()) ||
                !play_requests_.empty() ||
-               cleanup_requested_ || measure_requested_ || play_scan_requested_ || !activity_requests_.empty() ||
+               cleanup_requested_ || measure_requested_ || (share_runtime_requested_ && !snapshot_.handoff_ready) || play_scan_requested_ || !activity_requests_.empty() ||
                title_names_changed_ || store_publishers_changed_ || store_drm_changed_ ||
                gone_installs_changed_ ||
                installs_recheck_requested_ ||
@@ -9775,6 +9875,8 @@ bool RuntimeHost::RunServices() {
       poll = launch_poll_;
       cleanup = cleanup_requested_;
       cleanup_requested_ = false;
+      // Sharing changes title folders, like maintenance.
+      if (!snapshot_.handoff_ready) share_runtime = std::exchange(share_runtime_requested_, false);
       measure = measure_requested_;
       measure_requested_ = false;
       play_scan = std::exchange(play_scan_requested_, false);
@@ -9896,6 +9998,8 @@ bool RuntimeHost::RunServices() {
         maintenance_requests_.insert(maintenance_requests_.begin(), maintenance.begin(), maintenance.end());
         home_handoff_requests_.insert(home_handoff_requests_.begin(), home_handoffs.begin(), home_handoffs.end());
         relocation_requests_.insert(relocation_requests_.begin(), relocations.begin(), relocations.end());
+        if (share_runtime) share_runtime_requested_ = true;
+        share_runtime = false;
         removals.clear();
         kept_deletes.clear();
         maintenance.clear();
@@ -9926,6 +10030,7 @@ bool RuntimeHost::RunServices() {
           if (!refusal.empty()) s.leftover_delete_failures[title] = refusal;
           ++s.leftover_deletes_handled;
         });
+        runtime_sweep_due_ = true;
         continue;
       }
       std::string refusal;
@@ -9939,6 +10044,7 @@ bool RuntimeHost::RunServices() {
         PublishLeftoverTitles(*composition);
       }
       Log("remove result app=" + std::to_string(app) + " " + (refusal.empty() ? "removed" : refusal));
+      runtime_sweep_due_ = true;
       if (refusal.empty() && std::erase_if(prepared_history_, [app](const PreparedGame& entry) { return entry.runtime_number == app; })) {
         SavePreparedHistory();
         PublishPrepared(composition.get());
@@ -9992,6 +10098,20 @@ bool RuntimeHost::RunServices() {
       Publish([&](RuntimeSnapshot& s) {
         s.maintenance[app] = {action, false, ok, message};
         ++s.maintenance_handled;
+      });
+      runtime_sweep_due_ = true;
+    }
+    if (share_runtime) {
+      bool ok = false;
+      const auto message = composition ? ShareRuntimes(*composition, &ok)
+                                       : std::string("The runtime services are unavailable.");
+      Log("runtime share ok=" + std::to_string(ok) + " " + message);
+      ClearWork();
+      Publish([&](RuntimeSnapshot& s) {
+        s.sharing_runtime = false;
+        s.runtime_share_ok = ok;
+        s.runtime_share_message = message;
+        ++s.runtime_shares_handled;
       });
     }
     for (const auto app : home_handoffs) {
@@ -10107,6 +10227,7 @@ bool RuntimeHost::RunServices() {
               Log("prepared settings app=" + std::to_string(record.runtime_number) + " " + (refused.empty() ? "applied" : refused));
           }
       }
+      runtime_sweep_due_ = true;
       Log("prepare result app=" + std::to_string(request.runtime_number) + " " +
           (!refusal.empty() ? refusal : awaiting ? "awaiting registration" : "ready"));
       // Only a preparation that ends Ready is listed as done; one still waiting for the PS5 is listed
@@ -10130,6 +10251,8 @@ bool RuntimeHost::RunServices() {
         if (composition) s.prepared = std::move(prepared);
       });
     }
+    // Once the batch's work is done, never while a title is being staged: a shared runtime folder no title names goes.
+    if (composition && std::exchange(runtime_sweep_due_, false)) SweepRuntimes(*composition);
     ScheduleRegistrationCheck(composition.get());
   }
   // Playden quits for a start from Home: what that start will lack is said before the app goes.

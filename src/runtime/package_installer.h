@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <functional>
 #include <map>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -192,6 +193,24 @@ class FilesystemPackageInstaller final : public PackageInstaller {
   // start check Playden runs (compiled from the pinned title shell) checks the older shell's modes for every other
   // title, whose bottle keeps 0700 until Update. Playden's own reads then admit a bottle at any mode.
   void AdmitOpenModes(bool open) { open_modes_ = open; }
+  // The kit has title-shared-runtime (#1001): its title shell loads win/ (Wine, Mesa-Zink, OpenAL) from the folder a
+  // title's runtime-root file names. A new title is then made without win/ and names the shared folder for its runtime
+  // content, /data/playden/runtimes/<digest>; Update keeps a title's layout. A title whose shared folder can't be made
+  // or used gets its own copy instead: nothing is refused for it.
+  void ShareRuntime(bool share) { share_runtime_ = share; }
+  // The bytes of its own runtime copy (win/) ShareTitleRuntime would free: 0 unless the kit shares the runtime, the
+  // title is current and still has win/. `folder` names the shared folder it would use; `folder_present` says
+  // whether that folder is there already (when it isn't, the first game to share makes it: one copy is not freed).
+  std::uint64_t TitleRuntimeCopyBytes(const RuntimeInstall& record, std::string* folder = nullptr,
+                                      bool* folder_present = nullptr);
+  // Maintenance (#1001): a current title that still has its own win/ names the shared runtime folder (made if
+  // missing), then its win/ goes. A run that stopped part way runs again. The title must be stopped: `stopped` is asked
+  // again once the folder is in place, just before the title changes (making it can take a while).
+  PackageActionResult ShareTitleRuntime(const RuntimeInstall& record, const std::function<bool()>& stopped = {});
+  // Removes the shared runtime folders no title names. Reads every title folder in /data/homebrew and every staged
+  // title, whatever their owner; any read or listing error stops the pass before it removes anything. Only folders
+  // with Playden's runtime marker go. Run between operations, never while a title is being staged.
+  PackageActionResult SweepRuntimes();
   bool OpensBottle(const RuntimeInstall& record) override { return OpenModes(record); }
 
   PackageStatus Inspect(const RuntimeInstall& record) override;
@@ -276,6 +295,16 @@ class FilesystemPackageInstaller final : public PackageInstaller {
   bool OpenModes(const RuntimeInstall& record, const ResolvedPaths& paths) const;
   bool OpenModes(const RuntimeInstall& record) const;
   bool ArtifactsMatch(const RuntimeInstall& record, const ResolvedPaths& paths) const;
+  // One runtime content of the kit: a title variant's win/ files, the folder that holds them and the title's pointer.
+  struct SharedRuntimeFolder;
+  const SharedRuntimeFolder* SharedRuntime(const RuntimeInstall& record) const;
+  // The title names a shared runtime folder (its runtime-root file is there).
+  bool TitleSharesRuntime(const ResolvedPaths& paths) const;
+  // The shared folder exists with Playden's marker and the kit's files: sizes and modes, or contents with hash. Files
+  // that differ are replaced (temp, fsync, rename: a game running from the folder keeps the file it opened); a missing
+  // folder is copied from the kit. Fails when the folder isn't Playden's or can't be written.
+  PackageActionResult EnsureRuntime(const RuntimeInstall& record, const SharedRuntimeFolder& runtime, bool hash);
+  bool WriteRuntimePointer(const ResolvedPaths& paths, const SharedRuntimeFolder& runtime) const;
   bool PublicationMatches(const RuntimeInstall& record, const ResolvedPaths& paths,
                           std::uint64_t* revision) const;
   bool SyncPath(const std::filesystem::path& path, bool directory) const;
@@ -285,7 +314,8 @@ class FilesystemPackageInstaller final : public PackageInstaller {
   bool SyncAncestors(const std::filesystem::path& directory) const;
   bool PublicationPathsSafe(const ProfilePublication& publication,
                             const PublicationPaths& paths) const;
-  std::vector<Mapping> TitleMappings(const RuntimeInstall& record) const;
+  // The title's files; without win/ for a title that shares the runtime.
+  std::vector<Mapping> TitleMappings(const RuntimeInstall& record, bool shared_runtime = false) const;
   // The file a title metadata mapping should hold instead of Playden's own (`expected`): the adopted
   // custom icon, or the title's own file when it is the player's art; nothing keeps Playden's.
   std::optional<std::filesystem::path> PlayerArtSource(const RuntimeInstall& record, const ResolvedPaths& paths,
@@ -302,7 +332,10 @@ class FilesystemPackageInstaller final : public PackageInstaller {
                                    const std::filesystem::path& staging,
                                    const std::filesystem::path& final,
                                    const std::string& stage_kind,
-                                   const std::string& final_marker);
+                                   const std::string& final_marker,
+                                   const std::string& stage_text = {},
+                                   const std::string& owner_text = {},
+                                   const std::vector<std::pair<std::string, std::string>>& extra_files = {});
 
   VerifiedKitView kit_;
   PackageInstallPaths paths_;
@@ -310,6 +343,8 @@ class FilesystemPackageInstaller final : public PackageInstaller {
   std::vector<std::string> shipped_recipe_ids_;
   std::function<bool(const RuntimeInstall&)> accept_recipe_;
   bool open_modes_ = false;
+  bool share_runtime_ = false;
+  mutable std::map<std::string, std::shared_ptr<SharedRuntimeFolder>> shared_runtimes_;  // by variant id
   // Full passes over the kit's file list (KitListPasses).
   mutable std::size_t kit_list_passes_ = 0;
   bool view_consistent_ = false;

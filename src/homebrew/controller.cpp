@@ -1238,6 +1238,7 @@ void Controller::TickRuntime() {
     WithApp(done.game_id, [this, done](std::uint32_t app) { runtime_->DismissPrepared(app, done.finished_at); });
   if (model_.TakePreparedClear()) runtime_->ClearPrepared();
   if (model_.TakeRuntimeCleanupRequest()) runtime_->CleanUpRequests();
+  if (model_.TakeShareRuntimeRequest()) runtime_->ShareRuntimeFiles();
   for (const auto& id : model_.TakeKeptDeleteRequests()) {
     // The kept data the player saw, so other data kept under the same number since then is left alone.
     std::int64_t kept_at = 0;
@@ -2090,6 +2091,8 @@ void Controller::TickRuntime() {
   }
   model_.UpdateDriveUpdates(snapshot.drive_updates_done, snapshot.drive_updates_total, snapshot.drive_updates_failed);
   model_.SetRuntimeLeftovers(snapshot.leftover_requests);
+  model_.SetRuntimeCopies(snapshot.runtime_copies, snapshot.runtime_copy_bytes, snapshot.sharing_runtime,
+                          snapshot.runtime_share_ok, snapshot.runtime_share_message, snapshot.runtime_shares_handled);
   LiveKitInfo kit;
   if (snapshot.kit) {
     kit = {snapshot.kit->view.kit_id, snapshot.kit->manifest_sha256, snapshot.kit->expected_manifest_sha256,

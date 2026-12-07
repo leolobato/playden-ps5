@@ -78,6 +78,17 @@ struct FilesystemPackageInstaller::ResolvedPaths {
   PublicationPaths publication;
 };
 
+struct FilesystemPackageInstaller::SharedRuntimeFolder {
+  std::string digest;                 // SHA-256 of the sorted "path<TAB>sha256<TAB>mode" lines of the win/ files
+  fs::path host;                      // <data>/playden/runtimes/<digest>
+  std::string pointer;                // the title's runtime-root: "/data/playden/runtimes/<digest>\n"
+  std::string folder;                 // the folder it names (the pointer without its newline)
+  std::string stage_text;             // its staging marker: names no install, so any game's staging is reclaimed
+  std::string owner_text;             // its marker: also the kit that made it
+  std::vector<Mapping> mappings;      // the win/ files, destinations as in a title
+  std::uint64_t bytes = 0;
+};
+
 namespace {
 
 constexpr std::uint64_t kCopyOverheadFloor = 1024 * 1024;
@@ -111,6 +122,11 @@ constexpr std::size_t kMaxPublicationBytes = 8192;
 constexpr char kTitleOwner[] = ".playden-title-owner";
 constexpr char kTemplateOwner[] = ".playden-template-owner";
 constexpr char kStageOwner[] = ".playden-stage-owner";
+// A title that shares the runtime (#1001) names the folder in this one-line file, which the title shell reads; the
+// folder's marker says it is Playden's and which runtime content it holds.
+constexpr char kRuntimePointer[] = "runtime-root";
+constexpr char kRuntimeOwner[] = ".playden-runtime-owner";
+constexpr char kRuntimeFolders[] = "playden/runtimes";
 // A PS5 title's folders and files are open to FTP (#868): its owner markers are 0666. A bottle's
 // stay 0600 until its title shell accepts open modes.
 mode_t MarkerMode(const std::string& kind) { return kind == "template" ? 0600 : 0666; }
@@ -235,6 +251,15 @@ std::optional<std::string> ReadBounded(const fs::path& path, std::size_t limit) 
   }
   ::close(fd);
   return bytes;
+}
+
+// The folder a title's runtime-root names, read as the title shell reads it: one line, the newline optional.
+std::optional<std::string> ReadRuntimePointer(const fs::path& path) {
+  auto text = ReadBounded(path, 512);
+  if (!text) return std::nullopt;
+  if (!text->empty() && text->back() == '\n') text->pop_back();
+  if (text->empty() || text->find('\n') != std::string::npos) return std::string();
+  return text;
 }
 
 bool WriteFile(const fs::path& path, const std::string& bytes, unsigned mode) {
@@ -647,7 +672,7 @@ FilesystemPackageInstaller::Resolve(const RuntimeInstall& record) const {
 }
 
 std::vector<FilesystemPackageInstaller::Mapping>
-FilesystemPackageInstaller::TitleMappings(const RuntimeInstall& record) const {
+FilesystemPackageInstaller::TitleMappings(const RuntimeInstall& record, bool shared_runtime) const {
   std::vector<Mapping> mappings;
   const auto* variant = Variant(record);
   if (!variant) return mappings;
@@ -666,6 +691,8 @@ FilesystemPackageInstaller::TitleMappings(const RuntimeInstall& record) const {
     if (!IsSafeRelative(relative) || !IsSafeRelative(destination) ||
         !destinations.insert(destination).second)
       return {};
+    // A title that shares the runtime loads win/ from the shared folder (SharedRuntime).
+    if (shared_runtime && HasPrefix(destination, "win")) continue;
     Mapping mapping{&file, file.path, destination, kit_.root / file.path, nullptr};
     const auto describe = [&](const fs::path& own) {
       std::error_code error;
@@ -1233,6 +1260,318 @@ void CreateDirectoriesWithMode(const fs::path& path, mode_t mode, std::error_cod
 }
 }  // namespace
 
+namespace {
+// Copies source beside destination (temp, fsync), checks it against sha256, then renames it over destination: a
+// program that has the old file open keeps it.
+bool ReplaceFromSource(const fs::path& source, const fs::path& destination, unsigned mode, const std::string& sha256,
+                       std::vector<char>& buffer,
+                       const std::function<std::optional<std::string>(const fs::path&)>& hash,
+                       const std::function<void(std::uint64_t)>& report) {
+  const auto temporary = destination.parent_path() / ("." + destination.filename().string() + ".refresh");
+  ::unlink(temporary.c_str());
+  const int input = ::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  const int output = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  bool ok = input >= 0 && output >= 0 && ::fchmod(output, mode) == 0;
+  while (ok) {
+    const auto count = ::read(input, buffer.data(), buffer.size());
+    if (count < 0 && errno == EINTR) continue;
+    if (count <= 0) { ok = count == 0; break; }
+    for (ssize_t offset = 0; ok && offset < count;) {
+      const auto written = ::write(output, buffer.data() + offset, static_cast<std::size_t>(count - offset));
+      if (written < 0 && errno == EINTR) continue;
+      ok = written > 0; offset += written > 0 ? written : 0;
+    }
+    if (ok && report) report(static_cast<std::uint64_t>(count));
+  }
+  ok = ok && ::fsync(output) == 0;
+  if (input >= 0) ::close(input);
+  if (output >= 0) ok = ::close(output) == 0 && ok;
+  const auto copied = ok ? hash(temporary) : std::nullopt;
+  if (!copied || *copied != sha256 || ::rename(temporary.c_str(), destination.c_str()) != 0) {
+    ::unlink(temporary.c_str());
+    return false;
+  }
+  return true;
+}
+}  // namespace
+
+const FilesystemPackageInstaller::SharedRuntimeFolder* FilesystemPackageInstaller::SharedRuntime(
+    const RuntimeInstall& record) const {
+  const auto* variant = Variant(record);
+  if (!variant || !ValidView()) return nullptr;
+  if (const auto found = shared_runtimes_.find(variant->id); found != shared_runtimes_.end()) return found->second.get();
+  ++kit_list_passes_;
+  auto runtime = std::make_shared<SharedRuntimeFolder>();
+  for (const auto& file : kit_.files) {
+    std::string relative, destination;
+    if (HasPrefix(file.path, variant->path, &relative)) destination = relative;
+    else if (HasPrefix(file.path, kit_.runtime.path, &relative)) destination = "win/wine/" + relative;
+    else continue;
+    if (!HasPrefix(destination, "win")) continue;
+    if (!IsSafeRelative(destination)) return nullptr;
+    runtime->mappings.push_back({&file, file.path, destination, kit_.root / file.path, nullptr});
+    runtime->bytes += file.size;
+  }
+  std::sort(runtime->mappings.begin(), runtime->mappings.end(),
+            [](const Mapping& left, const Mapping& right) { return left.destination_relative < right.destination_relative; });
+  std::string listing;
+  for (std::size_t i = 0; i < runtime->mappings.size(); ++i) {
+    const auto& mapping = runtime->mappings[i];
+    if (i > 0 && mapping.destination_relative == runtime->mappings[i - 1].destination_relative) return nullptr;
+    char mode[16];
+    std::snprintf(mode, sizeof(mode), "%04o", mapping.file->mode);
+    listing += mapping.destination_relative + "\t" + mapping.file->sha256 + "\t" + mode + "\n";
+  }
+  const auto digest = runtime->mappings.empty() ? std::nullopt : operations_.hash_bytes(listing);
+  if (!digest || !IsHexDigest(*digest)) return nullptr;
+  runtime->digest = *digest;
+  runtime->host = paths_.host_data_root / kRuntimeFolders / *digest;
+  runtime->pointer = paths_.console_data_root + "/" + kRuntimeFolders + "/" + *digest + "\n";
+  runtime->folder = runtime->pointer.substr(0, runtime->pointer.size() - 1);
+  runtime->stage_text = "schema=1\nkind=runtime\ndigest=" + *digest + "\n";
+  runtime->owner_text = runtime->stage_text + "kit_id=" + kit_.kit_id + "\nfiles_sha256=" + kit_.files_sha256 +
+                        "\nruntime_revision=" + kit_.runtime.artifact_revision + "\n";
+  return shared_runtimes_.emplace(variant->id, std::move(runtime)).first->second.get();
+}
+
+bool FilesystemPackageInstaller::TitleSharesRuntime(const ResolvedPaths& paths) const {
+  return ExistsNoThrow(paths.title / kRuntimePointer);
+}
+
+PackageActionResult FilesystemPackageInstaller::EnsureRuntime(const RuntimeInstall& record,
+                                                              const SharedRuntimeFolder& runtime, bool hash) {
+  const auto started = PartTimes::Clock::now();
+  const auto relative = runtime.host.lexically_relative(paths_.host_data_root);
+  if (relative.empty() || !PathComponentsHaveNoSymlink(paths_.host_data_root, relative, true))
+    return Failed("runtime-invalid", "the shared runtime folder's path contains a symbolic link");
+  bool known = false;
+  const bool existed = ExistsNoThrow(runtime.host, &known);
+  if (!known) return Failed("runtime-unavailable", "the shared runtime folder can't be read");
+  if (!existed) {
+    const auto staging = paths_.host_data_root / "playden/staging" / ("runtime-" + runtime.digest);
+    // A stopped first copy of this runtime holds up to its whole size: it goes before the free-space check.
+    if (MarkerEquals(staging / kStageOwner, runtime.stage_text)) RemoveTreeNoFollow(staging.string());
+    const auto copied = CopyMappings(record, runtime.mappings, staging, runtime.host, "runtime", kRuntimeOwner,
+                                     runtime.stage_text, runtime.owner_text);
+    if (copied.state != PackageActionState::kComplete) return copied;
+  }
+  struct stat info{};
+  // A folder FTP made or moved belongs to root, and Playden could not replace a file in it.
+  if (!IsDirectoryNoSymlink(runtime.host) || ::lstat(runtime.host.c_str(), &info) != 0 || info.st_uid != ::geteuid() ||
+      !MarkerHasLines(runtime.host / kRuntimeOwner, {"schema=1", "kind=runtime", "digest=" + runtime.digest}))
+    return Failed("runtime-foreign", "the shared runtime folder is not Playden's");
+  std::vector<char> buffer(kCopyBufferBytes);  // heap: console worker stacks are small
+  std::size_t replaced = 0;
+  for (const auto& mapping : runtime.mappings) {
+    if (operations_.canceled && operations_.canceled()) return Canceled();
+    const auto destination = runtime.host / mapping.destination_relative;
+    bool mode_ok = false;
+    std::error_code size_error;
+    bool same = PathComponentsHaveNoSymlink(runtime.host, mapping.destination_relative, true) &&
+                IsRegularNoSymlink(destination) && fs::file_size(destination, size_error) == mapping.file->size &&
+                !size_error && (FileMode(destination, &mode_ok) & mapping.file->mode) == mapping.file->mode && mode_ok;
+    // A folder made just now is hashed once: it replaces a title's own copy, which then goes.
+    if (same && (hash || !existed)) {
+      const auto digest = operations_.hash_file(destination);
+      same = digest && *digest == mapping.file->sha256;
+    }
+    if (same) continue;
+    if (!PathComponentsHaveNoSymlink(runtime.host, mapping.destination_relative, false))
+      return Failed("runtime-invalid", "the shared runtime folder contains a symbolic link");
+    if (!IsDirectoryNoSymlink(destination.parent_path())) {
+      std::error_code created;
+      CreateDirectoriesWithMode(destination.parent_path(), 0777, created);
+      if (created || !IsDirectoryNoSymlink(destination.parent_path()))
+        return Failed("runtime-copy", "a shared runtime folder could not be made");
+    }
+    ::unlink((destination.parent_path() / ("." + destination.filename().string() + ".refresh")).c_str());
+    if (ExistsNoThrow(destination) && !IsRegularNoSymlink(destination))
+      return Failed("runtime-copy", "a shared runtime file is not a regular file");
+    if (!ReplaceFromSource(mapping.source, destination, mapping.file->mode, mapping.file->sha256, buffer,
+                           operations_.hash_file, {}))
+      return Failed("runtime-copy", "a shared runtime file could not be replaced");
+    ++replaced;
+  }
+  if (replaced > 0 && !SyncTree(runtime.host, false))
+    return Failed("sync-failed", "the shared runtime folder was not durably synced");
+  if (operations_.log)
+    operations_.log("runtime ensure install=" + record.install_id + " digest=" + runtime.digest.substr(0, 12) +
+                    " created=" + std::to_string(!existed) + " hashed=" + std::to_string(hash) +
+                    " replaced=" + std::to_string(replaced) + " " + PartTimes{}.Summary(started));
+  return Complete();
+}
+
+bool FilesystemPackageInstaller::WriteRuntimePointer(const ResolvedPaths& paths,
+                                                     const SharedRuntimeFolder& runtime) const {
+  const auto path = paths.title / kRuntimePointer;
+  if (ReadBounded(path, 512) == runtime.pointer) return SyncPath(path, false) && SyncPath(paths.title, true);
+  const auto temporary = paths.title / (std::string(".") + kRuntimePointer + ".new");
+  ::unlink(temporary.c_str());
+  if (!WriteFile(temporary, runtime.pointer, 0666) || !SyncPath(temporary, false) ||
+      ::rename(temporary.c_str(), path.c_str()) != 0 || !SyncPath(paths.title, true)) {
+    ::unlink(temporary.c_str());
+    return false;
+  }
+  return true;
+}
+
+std::uint64_t FilesystemPackageInstaller::TitleRuntimeCopyBytes(const RuntimeInstall& record, std::string* folder,
+                                                                bool* folder_present) {
+  if (!share_runtime_) return 0;
+  const auto paths = Resolve(record);
+  const auto* runtime = paths ? SharedRuntime(record) : nullptr;
+  if (!runtime || !IsDirectoryNoSymlink(paths->title / "win") || !TitleCurrent(record)) return 0;
+  if (folder) *folder = runtime->folder;
+  if (folder_present) *folder_present = IsDirectoryNoSymlink(runtime->host);
+  return runtime->bytes;
+}
+
+PackageActionResult FilesystemPackageInstaller::ShareTitleRuntime(const RuntimeInstall& record,
+                                                                  const std::function<bool()>& stopped) {
+  const auto paths = Resolve(record);
+  if (!paths) return Failed("kit-invalid", "record or verified kit view is invalid");
+  if (!share_runtime_)
+    return Failed("runtime-share-unavailable", "The installed runtime kit can't share its files between games.");
+  if (!IsDirectoryNoSymlink(paths->title) || !TitleOwned(record, *paths))
+    return Failed("title-unavailable", "The game's PS5 title is not in place; Repair it first.");
+  // The title's shell must read the pointer: only a title made or updated from this kit has it.
+  if (!TitleCurrent(record)) return Failed("title-not-current", "Update the game first: press Update on the game page.");
+  const auto* runtime = SharedRuntime(record);
+  if (!runtime) return Failed("kit-invalid", "the runtime kit's files are not known");
+  const auto win = paths->title / "win";
+  bool known = false;
+  const bool own_copy = ExistsNoThrow(win, &known);
+  if (!known) return Failed("title-unavailable", "native title state is unavailable");
+  if (!own_copy && TitleSharesRuntime(*paths) && TitleFilesMatch(record, *paths)) return Complete();
+  const auto ensured = EnsureRuntime(record, *runtime, false);
+  if (ensured.state != PackageActionState::kComplete) return ensured;
+  // A game started from Home while the folder was made reads the title as it was: it is left alone.
+  if (stopped && !stopped()) return Failed("title-running", "The game is running: close it and try again.");
+  // Pointer first, then win/ goes: a stop between them leaves a title that runs and still has win/ to free.
+  if (!WriteRuntimePointer(*paths, *runtime))
+    return Failed("runtime-pointer", "the title's runtime-root file could not be written");
+  if (own_copy && (!IsDirectoryNoSymlink(win) || !RemoveTreeNoFollow(win.string()) || !SyncPath(paths->title, true)))
+    return Failed("runtime-copy-remove", "the title's own copy of the runtime kit could not be removed");
+  if (!TitleFilesMatch(record, *paths))
+    return Failed("runtime-share-verify", "the title does not match the runtime kit after sharing its files");
+  if (operations_.log)
+    operations_.log("runtime shared install=" + record.install_id + " title=" + record.title_id +
+                    " digest=" + runtime->digest.substr(0, 12) + " freed=" + std::to_string(own_copy ? runtime->bytes : 0));
+  return Complete();
+}
+
+PackageActionResult FilesystemPackageInstaller::SweepRuntimes() {
+  const auto folders = paths_.host_data_root / kRuntimeFolders;
+  // A runtime staged by a stopped install, before the runtimes folder may even exist. All host work runs on one
+  // worker, so no copy is under way here.
+  std::size_t stages_removed = 0;
+  const auto staging = paths_.host_data_root / "playden/staging";
+  if (DIR* listing = IsDirectoryNoSymlink(staging) ? ::opendir(staging.c_str()) : nullptr) {
+    std::vector<std::string> stages;
+    while (const dirent* entry = ::readdir(listing)) {
+      const std::string name = entry->d_name;
+      if (name.rfind("runtime-", 0) == 0 && IsHexDigest(name.substr(8))) stages.push_back(name);
+    }
+    ::closedir(listing);
+    for (const auto& name : stages)
+      if (MarkerEquals(staging / name / kStageOwner, "schema=1\nkind=runtime\ndigest=" + name.substr(8) + "\n") &&
+          RemoveTreeNoFollow((staging / name).string()))
+        ++stages_removed;
+  }
+  if (operations_.log && stages_removed > 0) operations_.log("runtime sweep stages removed=" + std::to_string(stages_removed));
+  bool known = false;
+  if (!ExistsNoThrow(folders, &known)) return known ? Complete() : Failed("runtime-sweep", "runtimes folder unreadable");
+  if (!IsDirectoryNoSymlink(folders)) return Failed("runtime-sweep", "runtimes folder is not a folder");
+  // Every folder that could name a runtime: each title in /data/homebrew (whatever its owner: a title FTP copied in
+  // runs too) and each title being staged. Anything unreadable stops the pass.
+  std::set<std::string> named;
+  const auto collect = [&](const fs::path& parent, const std::string& prefix) {
+    if (!ExistsNoThrow(parent, &known)) return known;
+    DIR* listing = ::opendir(parent.c_str());
+    if (!listing) return false;
+    bool ok = true;
+    errno = 0;
+    while (const dirent* entry = ::readdir(listing)) {
+      const std::string name = entry->d_name;
+      if (name == "." || name == ".." || name.compare(0, prefix.size(), prefix) != 0) { errno = 0; continue; }
+      // Only a folder can be a title (/data/homebrew also holds files, such as a homebrew app's dev.conf).
+      struct stat entry_info{};
+      if (::lstat((parent / name).c_str(), &entry_info) != 0) { ok = false; break; }
+      if (!S_ISDIR(entry_info.st_mode)) { errno = 0; continue; }
+      const auto pointer = parent / name / kRuntimePointer;
+      bool pointer_known = false;
+      if (ExistsNoThrow(pointer, &pointer_known)) {
+        const auto text = ReadRuntimePointer(pointer);
+        if (!text) { ok = false; break; }
+        if (!text->empty()) named.insert(*text);
+      } else if (!pointer_known) {
+        ok = false;
+        break;
+      }
+      errno = 0;
+    }
+    if (errno != 0) ok = false;
+    ::closedir(listing);
+    return ok;
+  };
+  if (!collect(paths_.host_data_root / "homebrew", "") || !collect(paths_.host_data_root / "playden/staging", "title-")) {
+    if (operations_.log) operations_.log("runtime sweep stopped: a title could not be read");
+    return Failed("runtime-sweep", "a title could not be read");
+  }
+  std::vector<std::string> unused;
+  std::size_t kept = 0;
+  {
+    DIR* listing = ::opendir(folders.c_str());
+    if (!listing) return Failed("runtime-sweep", "runtimes folder unreadable");
+    errno = 0;
+    bool ok = true;
+    while (const dirent* entry = ::readdir(listing)) {
+      const std::string name = entry->d_name;
+      if (name.rfind(".remove-", 0) == 0 && IsHexDigest(name.substr(8))) unused.push_back(name);
+      else if (IsHexDigest(name)) {
+        if (named.count(paths_.console_data_root + "/" + kRuntimeFolders + "/" + name)) ++kept;
+        else unused.push_back(name);
+      }
+      errno = 0;
+    }
+    if (errno != 0) ok = false;
+    ::closedir(listing);
+    if (!ok) return Failed("runtime-sweep", "runtimes folder unreadable");
+  }
+  std::size_t removed = 0, left = 0;
+  // Only Playden's own runtime folders go, retired ones (".remove-<digest>") included: owned by the app and marked.
+  const auto ours = [&](const fs::path& path, const std::string& digest) {
+    struct stat info{};
+    return ::lstat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode) && info.st_uid == ::geteuid() &&
+           MarkerHasLines(path / kRuntimeOwner, {"schema=1", "kind=runtime", "digest=" + digest});
+  };
+  for (const auto& name : unused) {
+    auto path = folders / name;
+    const bool retired_name = name.rfind(".remove-", 0) == 0;
+    const auto digest = retired_name ? name.substr(8) : name;
+    if (!ours(path, digest)) { ++left; continue; }
+    if (!retired_name) {
+      // Renamed first, so a stop while deleting leaves nothing any title could name.
+      const auto retired = folders / (".remove-" + name);
+      bool retired_known = false;
+      if (ExistsNoThrow(retired, &retired_known) && (!ours(retired, digest) || !RemoveTreeNoFollow(retired.string()))) {
+        ++left;
+        continue;
+      }
+      if (!retired_known || ::rename(path.c_str(), retired.c_str()) != 0) { ++left; continue; }
+      SyncPath(folders, true);
+      path = retired;
+    }
+    if (RemoveTreeNoFollow(path.string())) ++removed;
+    else ++left;
+  }
+  SyncPath(folders, true);
+  if (operations_.log && (removed > 0 || left > 0))
+    operations_.log("runtime sweep kept=" + std::to_string(kept) + " removed=" + std::to_string(removed) +
+                    " left=" + std::to_string(left));
+  return Complete();
+}
+
 bool FilesystemPackageInstaller::TitleMatches(
     const RuntimeInstall& record, const ResolvedPaths& paths) const {
   return IsDirectoryNoSymlink(paths.title) &&
@@ -1248,8 +1587,19 @@ bool FilesystemPackageInstaller::TitleOwned(
 bool FilesystemPackageInstaller::TitleFilesMatch(
     const RuntimeInstall& record, const ResolvedPaths& paths) const {
   if (!IsDirectoryNoSymlink(paths.title)) return false;
-  const auto mappings = TitleMappings(record);
+  const bool shared = TitleSharesRuntime(paths);
+  const auto mappings = TitleMappings(record, shared);
   if (mappings.empty()) return false;
+  if (shared) {
+    // The pointer names this kit's runtime folder, and the folder is Playden's. Its files are checked when Playden
+    // writes (install, Update, Repair, sharing): a change there never stops a game here, nor every game that shares it.
+    // The pointer is read as the shell reads it (the newline optional) and the folder is there; its marker and
+    // files are checked when Playden writes.
+    const auto* runtime = SharedRuntime(record);
+    if (!runtime || ReadRuntimePointer(paths.title / kRuntimePointer) != runtime->folder ||
+        !IsDirectoryNoSymlink(runtime->host))
+      return false;
+  }
   const auto started = PartTimes::Clock::now();
   PartTimes times;
   for (const auto& mapping : mappings) {
@@ -1320,12 +1670,18 @@ bool FilesystemPackageInstaller::ArtifactsMatch(
         });
     if (found == kit_.artifacts.end() || !matched.insert(found->artifact_id).second)
       return false;
-    const fs::path path = found->location == ImmutableArtifactLocation::kKit
-                              ? kit_.root / found->path
-                              : paths.title / found->path;
-    const fs::path root = found->location == ImmutableArtifactLocation::kKit
-                              ? kit_.root
-                              : paths.title;
+    // A title that shares the runtime has its win/ artifacts in the shared folder.
+    const auto* runtime = found->location == ImmutableArtifactLocation::kStagedTitle && HasPrefix(found->path, "win") &&
+                                  TitleSharesRuntime(paths)
+                              ? SharedRuntime(record)
+                              : nullptr;
+    if (found->location == ImmutableArtifactLocation::kStagedTitle && HasPrefix(found->path, "win") &&
+        TitleSharesRuntime(paths) && !runtime)
+      return false;
+    const fs::path root = found->location == ImmutableArtifactLocation::kKit ? kit_.root
+                          : runtime                                          ? runtime->host
+                                                                             : paths.title;
+    const fs::path path = root / found->path;
     if (!PathComponentsHaveNoSymlink(root, found->path, true) ||
         !IsRegularNoSymlink(path))
       return false;
@@ -1407,6 +1763,13 @@ PackageActionResult FilesystemPackageInstaller::RepairBottle(const RuntimeInstal
       return Failed("repair-mode", std::string(name) + " permissions could not be restored");
   }
   AddMissingBottleFolders(record, *paths);
+  // A title that shares the runtime: every file of the shared folder is checked against the kit and a changed one put
+  // back, for every game that shares it (#1001). A folder of another kit's runtime is left for Update.
+  if (share_runtime_ && TitleSharesRuntime(*paths))
+    if (const auto* runtime = SharedRuntime(record);
+        runtime && ReadRuntimePointer(paths->title / kRuntimePointer) == runtime->folder)
+      if (const auto ensured = EnsureRuntime(record, *runtime, true); ensured.state != PackageActionState::kComplete)
+        return ensured;
   return SettleBottleModes(record);
 }
 
@@ -1771,7 +2134,9 @@ PackageStatus FilesystemPackageInstaller::InspectWith(const RuntimeInstall& reco
 PackageActionResult FilesystemPackageInstaller::CopyMappings(
     const RuntimeInstall& record, const std::vector<Mapping>& mappings,
     const fs::path& staging, const fs::path& final,
-    const std::string& stage_kind, const std::string& final_marker) {
+    const std::string& stage_kind, const std::string& final_marker,
+    const std::string& stage_text, const std::string& owner_text,
+    const std::vector<std::pair<std::string, std::string>>& extra_files) {
   if (mappings.empty()) return Failed("kit-invalid", "kit mapping is empty or ambiguous");
   const auto started = PartTimes::Clock::now();
   PartTimes times;
@@ -1825,7 +2190,7 @@ PackageActionResult FilesystemPackageInstaller::CopyMappings(
   if (available ? *available < required + overhead : !operations_.free_space_unverifiable)
     return Failed("space-unavailable", "insufficient verified free space for package copy");
 
-  const auto expected_stage = StageMarker(record, kit_, stage_kind);
+  const auto expected_stage = stage_text.empty() ? StageMarker(record, kit_, stage_kind) : stage_text;
   bool staging_known = false;
   const bool staging_exists = ExistsNoThrow(staging, &staging_known);
   if (!staging_known)
@@ -1837,7 +2202,8 @@ PackageActionResult FilesystemPackageInstaller::CopyMappings(
     std::error_code listing;
     if (::lstat(staging.c_str(), &existing) == 0 && S_ISDIR(existing.st_mode) && existing.st_uid == ::geteuid() &&
         fs::is_empty(staging, listing) && !listing && ::rmdir(staging.c_str()) == 0)
-      return CopyMappings(record, mappings, staging, final, stage_kind, final_marker);
+      return CopyMappings(record, mappings, staging, final, stage_kind, final_marker, stage_text, owner_text,
+                          extra_files);
   }
   if (staging_exists) {
     if (stage_kind == "template" && !IsPrivateDirectory(staging, true))
@@ -1979,7 +2345,13 @@ PackageActionResult FilesystemPackageInstaller::CopyMappings(
   }
   if (stage_kind == "template" && !operations_.validate_bottle(staging))
     return Failed("template-validation", "staged bottle failed semantic validation");
-  if (!WriteFile(staging / final_marker, OwnerMarker(record, kit_, stage_kind.c_str()), MarkerMode(stage_kind)))
+  // Files Playden writes itself (a title's runtime-root): open like the title's other files.
+  for (const auto& [relative, bytes] : extra_files)
+    if (!IsSafeRelative(relative) || fs::path(relative).parent_path() != fs::path{} ||
+        !WriteFile(staging / relative, bytes, 0666) || !SyncPath(staging / relative, false))
+      return Failed("copy-failed", "a title file could not be written");
+  if (!WriteFile(staging / final_marker, owner_text.empty() ? OwnerMarker(record, kit_, stage_kind.c_str()) : owner_text,
+                 MarkerMode(stage_kind)))
     return Failed("ownership-write", "package ownership marker could not be written");
   if (!SyncPath(staging / final_marker, false))
     return Failed("sync-failed", "package ownership marker was not durably synced");
@@ -2140,9 +2512,23 @@ PackageActionResult FilesystemPackageInstaller::StageTitle(
   // Until the new title is complete, nothing records what Playden put into it (AdoptCustomTitleArt).
   if (const auto record_path = TitleMetadataPath(record, kInstalledTitleArt); !record_path.empty())
     ::unlink(record_path.c_str());
+  // A kit that shares the runtime: the new title names the shared folder (made now if missing) instead of carrying
+  // win/. A folder that can't be made or used gives this title its own copy, as before.
+  const SharedRuntimeFolder* runtime = share_runtime_ ? SharedRuntime(record) : nullptr;
+  if (runtime) {
+    const auto ensured = EnsureRuntime(record, *runtime, false);
+    if (ensured.state == PackageActionState::kCanceled) return ensured;
+    if (ensured.state != PackageActionState::kComplete) {
+      if (operations_.log)
+        operations_.log("runtime share skipped install=" + record.install_id + " code=" + ensured.code + " " + ensured.message);
+      runtime = nullptr;
+    }
+  }
+  std::vector<std::pair<std::string, std::string>> written;
+  if (runtime) written.emplace_back(kRuntimePointer, runtime->pointer);
   if (operations_.before_title_published) operations_.before_title_published(record.title_id);
-  const auto copied = CopyMappings(record, TitleMappings(record), paths->title_staging, paths->title,
-                                  "title", kTitleOwner);
+  const auto copied = CopyMappings(record, TitleMappings(record, runtime != nullptr), paths->title_staging, paths->title,
+                                  "title", kTitleOwner, {}, {}, written);
   if (copied.state != PackageActionState::kComplete) return copied;
   // A game that moved, or came back after an uninstall, gets the art the player gave its title.
   if (!RestoreCustomTitleFiles(record, *paths))
@@ -2303,13 +2689,28 @@ PackageActionResult FilesystemPackageInstaller::RefreshTitle(const RuntimeInstal
     return Failed("refresh-ownership", "installed title and bottle are not this install's from a compatible kit");
   // The player's art in the title is kept first: the files below then leave it as it is.
   if (const auto adopted = AdoptCustomTitleArt(record); adopted.state != PackageActionState::kComplete) return adopted;
+  // Update keeps the title's layout (#1001): a title that shares the runtime gets this kit's shared folder and names
+  // it; one whose folder can't be made or used, or a kit that can't share, gets its own win/ back.
+  const bool was_shared = TitleSharesRuntime(*paths);
+  const SharedRuntimeFolder* runtime = was_shared && share_runtime_ ? SharedRuntime(record) : nullptr;
+  if (runtime) {
+    const auto ensured = EnsureRuntime(record, *runtime, false);
+    if (ensured.state == PackageActionState::kCanceled) return ensured;
+    if (ensured.state != PackageActionState::kComplete) {
+      if (operations_.log)
+        operations_.log("runtime share dropped install=" + record.install_id + " code=" + ensured.code + " " + ensured.message);
+      runtime = nullptr;
+    }
+  }
+  const auto win = paths->title / "win";
   // TitleMatches checks sizes and modes only: new metadata of the same size (an attribute3 bit) still needs copying.
-  if (title_digest == kit_.files_sha256 && TitleMatches(record, *paths) && TitleMetadataCurrent(record)) {
+  if (title_digest == kit_.files_sha256 && was_shared == (runtime != nullptr) && TitleMatches(record, *paths) &&
+      TitleMetadataCurrent(record)) {
     RecordInstalledTitleArt(record, *paths);
     return Complete();
   }
   std::vector<char> buffer(kCopyBufferBytes);  // heap: console worker stacks are small
-  const auto mappings = TitleMappings(record);
+  const auto mappings = TitleMappings(record, runtime != nullptr);
   // Progress: the title's bytes, checked or copied; a file already current counts as done.
   std::uint64_t work_total = 0;
   for (const auto& mapping : mappings)
@@ -2340,31 +2741,26 @@ PackageActionResult FilesystemPackageInstaller::RefreshTitle(const RuntimeInstal
       if (created || !IsDirectoryNoSymlink(destination.parent_path()))
         return Failed("refresh-layout", "title directory layout changed; a full upgrade is required");
     }
-    const auto temporary = destination.parent_path() / ("." + destination.filename().string() + ".refresh");
-    ::unlink(temporary.c_str());
-    const auto& source = mapping.source;
-    const int input = ::open(source.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    const int output = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
-    bool ok = input >= 0 && output >= 0 && ::fchmod(output, mapping.file->mode) == 0;
-    while (ok) {
-      const auto count = ::read(input, buffer.data(), buffer.size());
-      if (count < 0 && errno == EINTR) continue;
-      if (count <= 0) { ok = count == 0; break; }
-      for (ssize_t offset = 0; ok && offset < count;) {
-        const auto written = ::write(output, buffer.data() + offset, static_cast<std::size_t>(count - offset));
-        if (written < 0 && errno == EINTR) continue;
-        ok = written > 0; offset += written > 0 ? written : 0;
-      }
-      if (ok) report(static_cast<std::uint64_t>(count));
-    }
-    ok = ok && ::fsync(output) == 0;
-    if (input >= 0) ::close(input);
-    if (output >= 0) ok = ::close(output) == 0 && ok;
-    const auto copied = ok ? operations_.hash_file(temporary) : std::nullopt;
-    if (!copied || *copied != mapping.file->sha256 || ::rename(temporary.c_str(), destination.c_str()) != 0) {
-      ::unlink(temporary.c_str());
+    if (!ReplaceFromSource(mapping.source, destination, mapping.file->mode, mapping.file->sha256, buffer,
+                           operations_.hash_file, report))
       return Failed("refresh-copy", "a title file could not be replaced");
-    }
+  }
+  // The files are in place: the pointer now names this kit's folder and the title's own win/ goes, or (back to its
+  // own copy) win/ is complete and the pointer goes.
+  if (runtime) {
+    if (!WriteRuntimePointer(*paths, *runtime))
+      return Failed("refresh-copy", "the title's runtime-root file could not be written");
+    bool known = false;
+    if (ExistsNoThrow(win, &known) && (!IsDirectoryNoSymlink(win) || !RemoveTreeNoFollow(win.string())))
+      return Failed("refresh-copy", "the title's own copy of the runtime kit could not be removed");
+    if (!known) return Failed("refresh-copy", "native title state is unavailable");
+  } else if (was_shared) {
+    // The title's own copy is durable, every folder of it, before the pointer it would fall back from goes.
+    if (!SyncTree(win, false) || !SyncPath(paths->title, true))
+      return Failed("sync-failed", "the title's own copy of the runtime kit was not durably synced");
+    if (::unlink((paths->title / kRuntimePointer).c_str()) != 0 && errno != ENOENT)
+      return Failed("refresh-copy", "the title's runtime-root file could not be removed");
+    if (!SyncPath(paths->title, true)) return Failed("sync-failed", "the title folder was not durably synced");
   }
   // The replaced files are durable, published and verified before the markers
   // change: until then the title is not considered current, and a stop anywhere

@@ -20,6 +20,7 @@ const std::vector<DataRoot>& DataRoots() {
       {data / kArt, "Game artwork cache"},
       {data / kGames, "Bottles: each game's Windows folder and saves; <id>.kept are kept saves"},
       {data / kStaging, "Titles and bottles being built"},
+      {data / kRuntimes, "Runtime kit files the PS5 titles share, one folder per version"},
       {data / kSteamClient, "Valve's Steam client, for games with Steam features = Online"},
       {data / kExportedRecipes, "Recipes exported as files"},
       {data / kRedist, "Microsoft runtimes Playden downloads for games"},

@@ -975,7 +975,7 @@ bool SheetDecoration(const std::string& key) {
 std::string action_label(const std::string& key) {
     static const std::map<std::string, std::string> labels = {
         {"cancel", "Cancel"}, {"confirm-destructive", "Confirm"}, {"layout-template-confirm", "Use this layout"}, {"mytemplate-delete-confirm", "Delete"}, {"runtime-batch-free", "Free up space"}, {"ready-later", "Later"}, {"update-ready-later", "Not now"}, {"update-ready-play", "Play"}, {"alert-ok", "OK"}, {"not-activated-ok", "OK"}, {"alert-settings", "Game settings"}, {"start-failed-settings", "Change settings"},
-        {"start-failed-report", "Report the problem"}, {"start-failed-logs", "Open logs"}, {"runtime-cleanup-confirm", "Clean up"}, {"quit-to-home", "Play"}, {"favorite", "Favorite"},
+        {"start-failed-report", "Report the problem"}, {"start-failed-logs", "Open logs"}, {"runtime-cleanup-confirm", "Clean up"}, {"share-runtime-confirm", "Share files"}, {"quit-to-home", "Play"}, {"favorite", "Favorite"},
         {"collection", "Collections"}, {"compatibility", "Compatibility"}, {"note", "Note"}, {"verify", "Verify files"},
         {"uninstall", "Uninstall…"}, {"import-remove", "Remove from library…"}, {"uninstall-delete-saves", "Delete saves too"}, {"remove-playden-delete-saves", "Delete saves too"}, {"remove-playden-confirm", "Uninstall Playden"}, {"run-once-dont-show", "Don't show again"}, {"launcher-help-dont-show", "Don't show again"}, {"launcher-help-on", "Turn on"}, {"launcher-hint-later", "Not now"}, {"launcher-hint-on", "Turn on and play"}, {"drm-restore-later", "Not now"}, {"drm-restore-run", "Download again"}, {"folder-recipe-skip", "Don't use it"}, {"folder-recipe-use", "Use the recipe"}, {"logs", "Open logs"}, {"logs-back", "Back"},
         {"logs-pick", "Logs"}, {"log-install", "Install log"}, {"log-auth", "Sign-in log"},
@@ -3442,6 +3442,29 @@ bool Simulation::TakeRuntimeCleanupRequest() {
     const bool requested = pending_runtime_cleanup_;
     pending_runtime_cleanup_ = false;
     return requested;
+}
+
+bool Simulation::TakeShareRuntimeRequest() {
+    return std::exchange(pending_share_runtime_, false);
+}
+
+void Simulation::SetRuntimeCopies(std::size_t copies, std::uint64_t bytes, bool sharing, bool ok, const std::string& message,
+                                  std::uint64_t handled) {
+    if (!live()) return;
+    // Only a result that arrives after the first snapshot is news.
+    const bool news = runtime_shares_seen_ && handled > *runtime_shares_seen_;
+    runtime_shares_seen_ = handled;
+    if (news) {
+        pending_share_runtime_ = false;
+        push_notice({"runtime-share", ok ? "Runtime kit files shared" : "Runtime kit files shared with problems", "", false,
+                     kLiveNoticeSeconds, !ok, message, false});
+    }
+    if (state_.runtime_copies == copies && state_.runtime_copy_bytes == bytes && state_.sharing_runtime == (sharing || pending_share_runtime_))
+        return;
+    state_.runtime_copies = copies;
+    state_.runtime_copy_bytes = bytes;
+    state_.sharing_runtime = sharing || pending_share_runtime_;
+    rebuild_view();
 }
 
 void Simulation::SetRuntimeLeftovers(std::size_t count) {
@@ -11978,6 +12001,16 @@ void Simulation::rebuild_view() {
             }
         }
         heading("PS5 titles");
+        if (live() && (state_.runtime_copies > 0 || state_.sharing_runtime)) {
+            // Titles made before their runtime kit could share its files each carry a copy (#1001): one press, once.
+            auto& share = add("settings-share-runtime", RowKind::Action,
+                              state_.sharing_runtime ? "Sharing runtime kit files…" : "Share runtime kit files", "share-runtime");
+            share.subtitle = "PS5 titles made before their runtime kit could share its files carry their own copy; they can share one instead";
+            share.enabled = !state_.sharing_runtime;
+            if (!state_.sharing_runtime)
+                share.value = std::to_string(state_.runtime_copies) + (state_.runtime_copies == 1 ? " game" : " games") +
+                              (state_.runtime_copy_bytes > 0 ? " · " + format_bytes(state_.runtime_copy_bytes) : std::string());
+        }
         if (live() && state_.runtime_leftover_requests > 0) {
             // Explicit recovery: settings requests no game is using any more.
             auto& leftovers = add("settings-runtime-cleanup", RowKind::Action, "Unused game settings data", "runtime-cleanup");
@@ -12260,9 +12293,10 @@ void Simulation::rebuild_view() {
         }
     }
     // Settings: the focused row went away (a dialog deleted it, or its data changed). Focus
-    // the nearest row left in the same section, never the rail-only Quit entry.
+    // the nearest row left in the same section, never the rail-only Quit entry; with the rail focused too, so the
+    // rail stays on the section it shows.
     if (focused == view_.rows.end() && !has_overlay && state_.navigation.route == Route::Settings &&
-        !state_.navigation.settings_rail_focused && !settings_focus_section_.empty() && !view_.rows.empty() &&
+        !settings_focus_section_.empty() && !view_.rows.empty() &&
         state_.navigation.focus_key.rfind("settings-", 0) == 0) {
         const int last = static_cast<int>(view_.rows.size()) - 1;
         const int origin = std::clamp(settings_focus_index_, 0, last);
@@ -14644,6 +14678,25 @@ void Simulation::activate() {
             selected.insert(id);
     } else if (action_name == "manage-check") {
         request_update_check(true);
+    } else if (action_name == "share-runtime") {
+        if (state_.runtime_copies == 0 || state_.sharing_runtime) return;
+        const auto copies = state_.runtime_copies;
+        ModalEntry confirm{"confirmation", "Share runtime kit files?", state_.navigation.focus_key,
+                           {"cancel", "share-runtime-confirm"}, 1, false};
+        confirm.body = (copies == 1 ? std::string("1 game's PS5 title carries its own copy of the runtime kit's files. It will")
+                                    : std::to_string(copies) + " games' PS5 titles each carry their own copy of the runtime kit's files. They will") +
+                       " use one shared copy instead" +
+                       (state_.runtime_copy_bytes > 0 ? ", which frees " + format_bytes(state_.runtime_copy_bytes) + " on Console storage"
+                                                      : std::string(", and the games you install next share it too")) +
+                       ". Games, saves and settings are not touched. A game that is running, or that needs Update to the new "
+                       "runtime kit first, keeps its copy.";
+        open_modal(std::move(confirm));
+    } else if (action_name == "share-runtime-confirm") {
+        close_modal();
+        if (state_.runtime_copies == 0 || state_.sharing_runtime) return;  // the games shared meanwhile
+        pending_share_runtime_ = true;
+        state_.sharing_runtime = true;
+        push_notice({"runtime-share", "Sharing runtime kit files", "", false, 24 * 60 * 60, false, ""});
     } else if (action_name == "manage-uninstall") {
         ask_manage_uninstall();
     } else if (action_name == "manage-update") {

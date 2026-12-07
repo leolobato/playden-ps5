@@ -4172,6 +4172,82 @@ void live_manage_uninstall_finishes_unfinished_removals(const std::filesystem::p
 // Game updates says how the check stands and opens on Updates. Both read the saved result without asking Steam.
 // The Runtimes tab: what is due, what it skips and why, and a batch that goes one game at a time and stops before
 // console storage runs too low.
+// Share runtime kit files (#1001): a row in Settings › Games › PS5 titles while some titles still carry their own copy
+// of the runtime kit's files, not in the Runtimes tab; it asks once, runs on the runtime host, and its result is a notice.
+void live_share_runtime_files(const std::filesystem::path& base) {
+    using playden::homebrew::LiveRuntimeGame;
+    using playden::homebrew::TitleActivity;
+    constexpr std::int64_t kNow = 1'800'000'000;
+    constexpr std::uint64_t gb = 1'000'000'000;
+    auto model = make_live(base);
+    model.SetWallClock(kNow);
+    model.UpdateAccount({AuthState::SignedIn, "76561198000000002", "Owner", {}, {}, false});
+    check(model.UpdateLibrary({{{SteamId(10), "Ten", "", "", ""}}, false, {}, false, true, kNow}), "share: library delivered");
+    model.UpdateVolumes({{"internal", "Console storage", true, 800 * gb, 500 * gb}}, "internal");
+    model.UpdateInstalls({}, {{SteamId(10), 40 * gb, "internal", true}});
+    LiveRuntimeGame current;
+    current.game_id = SteamId(10);
+    current.status = "Ready";
+    current.prepared = current.has_title = current.can_prepare = current.ready = true;
+    current.activity = TitleActivity::Stopped;
+    model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, {current});
+    model.SetRuntimeCopies(0, 0, false, false, "", 0);
+    for (int i = 0; i < 6 && model.state().navigation.route != playden::homebrew::Route::Settings; ++i) model.action("r1");
+    check(!find_row(model, "settings-share-runtime"), "no row while every title shares the files");
+
+    // One game and no shared folder yet: its copy moves there, nothing is freed, and no size is named.
+    model.SetRuntimeCopies(1, 0, false, false, "", 0);
+    check(find_row(model, "settings-share-runtime") && find_row(model, "settings-share-runtime")->value == "1 game",
+          "no size when nothing is freed");
+    check(model.action("focus:settings-share-runtime") && model.action("cross") &&
+              model.state().navigation.modals.back().body.find("frees") == std::string::npos &&
+              model.state().navigation.modals.back().body.find("1 game's PS5 title carries its own copy") == 0 &&
+              model.state().navigation.modals.back().body.find("It will use one shared copy") != std::string::npos,
+          "the question promises no space");
+    check(model.action("circle"), "not now");
+
+    // The question was asked, then the games shared another way: the answer asks for nothing.
+    check(model.action("focus:settings-share-runtime") && model.action("cross"), "asked again");
+    model.SetRuntimeCopies(0, 0, false, false, "", 0);
+    check(model.action("cross") && !model.TakeShareRuntimeRequest() && !find_row(model, "settings-share-runtime"),
+          "a stale answer starts nothing");
+
+    model.SetRuntimeCopies(3, 1'470'000'000, false, false, "", 0);
+    activate(model, "settings-installed");
+    while (model.state().navigation.manage_tab != playden::homebrew::ManageTab::Runtimes) check(model.action("r1"), "tabs go round");
+    check(!find_row(model, "settings-share-runtime") && !find_row(model, "manage-share-runtime"),
+          "the Runtimes tab acts on the checked games only: no share button there");
+    check(model.action("circle") && model.state().navigation.route == playden::homebrew::Route::Settings, "back to Settings");
+    const auto* share = find_row(model, "settings-share-runtime");
+    check(share && share->enabled && share->title == "Share runtime kit files" && share->value == "3 games · 1.5 GB",
+          "the row says how many games and how much it frees");
+    check(model.state().navigation.focus_key == "settings-share-runtime" || find_row(model, model.state().navigation.focus_key),
+          "focus stays on a row");
+    check(model.action("focus:settings-share-runtime") && model.action("cross"), "the row opens its question");
+    check(model.state().navigation.modals.back().id == "confirmation" &&
+              model.state().navigation.modals.back().title == "Share runtime kit files?" &&
+              model.state().navigation.modals.back().body.find("1.5 GB") != std::string::npos &&
+              model.state().navigation.modals.back().body.find("3 games' PS5 titles each carry their own copy") == 0,
+          "it asks first and says what it frees");
+    check(!model.TakeShareRuntimeRequest(), "nothing runs before the answer");
+    check(model.action("cross"), "Share files confirms");
+    check(model.TakeShareRuntimeRequest() && !model.TakeShareRuntimeRequest(), "one request");
+    share = find_row(model, "settings-share-runtime");
+    check(share && !share->enabled && share->title == "Sharing runtime kit files…", "it shows that it runs");
+    model.SetRuntimeCopies(3, 1'470'000'000, true, false, "", 0);
+    const auto section = find_row(model, "settings-share-runtime")->section;
+    check(model.action("left") && model.state().navigation.settings_rail_focused, "the rail takes focus while it runs");
+    model.SetRuntimeCopies(0, 0, false, true, "3 games now share the runtime kit's files · 1.5 GB freed.", 1);
+    check(model.state().navigation.settings_rail_focused && find_row(model, model.state().navigation.focus_key) &&
+              find_row(model, model.state().navigation.focus_key)->section == section,
+          "the rail stays on the section when the row goes");
+    check(!find_row(model, "settings-share-runtime"), "nothing left to share: the row goes");
+    check(find_row(model, model.state().navigation.focus_key) != nullptr, "focus moves to a row that is there");
+    const auto& notices = model.state().notices;
+    const auto done = std::find_if(notices.begin(), notices.end(), [](const auto& notice) { return notice.id == "runtime-share"; });
+    check(done != notices.end() && done->message == "Runtime kit files shared" && done->detail.find("1.5 GB freed") != std::string::npos, "the result is a notice");
+}
+
 void live_manage_runtimes(const std::filesystem::path& base) {
     using playden::homebrew::LiveRuntimeGame;
     using playden::homebrew::MaintenanceKind;
@@ -5258,6 +5334,7 @@ int main() {
     live_manage_uninstall_finishes_unfinished_removals(base / "manage-unfinished");
     live_manage_update_selected(base / "update-selected");
     live_manage_runtimes(base / "manage-runtimes");
+    live_share_runtime_files(base / "share-runtime-files");
     live_queue_cancel_preparations(base / "queue-cancel-preparations");
     live_queue_pause_preparations(base / "queue-pause-preparations");
     live_queue_pause_gog_preparation(base / "queue-pause-gog-preparation");

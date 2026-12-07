@@ -2075,7 +2075,317 @@ void SeededForTheFirstTitleOnly() {
 }
 }  // namespace custom_art
 
+// Shared runtime folders (#1001): with title-shared-runtime, titles name one folder per runtime content instead of
+// carrying win/ each.
+namespace shared_runtime {
+namespace fs = std::filesystem;
+
+RuntimeInstall SecondRecord() {
+  auto record = Record();
+  record.install_id = "install-portal";
+  record.title_id = "FAKE78002";
+  record.runtime_number = 400;
+  record.data_root = "/data/playden/games/install-portal";
+  record.install_path = "/mnt/games/400";
+  return record;
+}
+
+struct Shared {
+  Fixture fixture;
+  RuntimeInstall first = Record();
+  RuntimeInstall second = SecondRecord();
+  Shared() {
+    fixture.view.variants.push_back({"variant-2", "FAKE78002", "titles/variant"});
+    for (auto* record : {&first, &second})
+      for (const auto& artifact : fixture.view.artifacts)
+        record->artifacts.push_back({artifact.artifact_id, artifact.identity, artifact.sha256});
+    fs::create_directories(fixture.host_data);
+  }
+  fs::path Title(const RuntimeInstall& record) const { return fixture.host_data / "homebrew" / record.title_id; }
+  std::string Pointer(const RuntimeInstall& record) const { return Read(Title(record) / "runtime-root"); }
+  fs::path Folder(const RuntimeInstall& record) const {
+    auto pointer = Pointer(record);
+    CHECK(pointer.size() > 1 && pointer.back() == '\n');
+    pointer.pop_back();
+    return fixture.host_data / fs::path(pointer).lexically_relative("/data");
+  }
+  void Prepare(FilesystemPackageInstaller& installer, const RuntimeInstall& record) {
+    const auto staged = installer.StageTitle(record);
+    if (staged.state != PackageActionState::kComplete) std::fprintf(stderr, "stage: %s %s\n", staged.code.c_str(), staged.message.c_str());
+    CHECK(staged.state == PackageActionState::kComplete);
+    CHECK(installer.CopyTemplate(record).state == PackageActionState::kComplete);
+  }
+  // The kit gains a file in win/: another runtime content, under the same kit's next respin.
+  void Respin() {
+    const std::string added = "titles/variant/win/mesa-zink/x86_64-windows/opengl32.dll";
+    Write(fixture.kit / added, "MZ zink", 0644);
+    fixture.view.files.push_back({added, 7, *TestHash(fixture.kit / added), 0644});
+    fixture.view.files_sha256 = std::string(64, 'b');
+  }
+};
+
+void NewTitlesShareOneFolder() {
+  Shared shared;
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  shared.Prepare(installer, shared.first);
+  shared.Prepare(installer, shared.second);
+  for (const auto* record : {&shared.first, &shared.second}) {
+    const auto title = shared.Title(*record);
+    CHECK(!fs::exists(title / "win") && Read(title / "eboot.bin") == "native");
+    const auto pointer = shared.Pointer(*record);
+    CHECK(pointer.rfind("/data/playden/runtimes/", 0) == 0 && pointer.size() == 23 + 64 + 1);
+    CHECK(ModeOf(title / "runtime-root") == 0666);
+    CHECK(installer.Inspect(*record).manifest_matches && installer.TitleCurrent(*record));
+    CHECK(installer.TitleRuntimeCopyBytes(*record) == 0);
+  }
+  CHECK(shared.Pointer(shared.first) == shared.Pointer(shared.second));
+  const auto folder = shared.Folder(shared.first);
+  CHECK(Read(folder / "win/wine/lib/core.prx") == "runtime" && ModeOf(folder / "win/wine/lib/core.prx") == 0755);
+  CHECK(ModeOf(folder / "win") == 0777);
+  const auto marker = Read(folder / ".playden-runtime-owner");
+  CHECK(marker.find("kind=runtime\ndigest=" + folder.filename().string() + "\n") != std::string::npos);
+  CHECK(marker.find("kit_id=kit-1\n") != std::string::npos && marker.find("runtime_revision=rev\n") != std::string::npos);
+  CHECK(std::count_if(shared.fixture.logs.begin(), shared.fixture.logs.end(),
+                      [](const std::string& line) { return line.rfind("runtime ensure", 0) == 0 && line.find("created=1") != std::string::npos; }) == 1);
+  CHECK(!fs::exists(shared.fixture.host_data / "playden/staging" / ("runtime-" + folder.filename().string())));
+  // The win/ artifact is read from the shared folder, and the settings publish as for any title.
+  CHECK(installer.ValidateArtifacts(shared.first).state == PackageActionState::kComplete);
+  CHECK(installer.PublishProfile(shared.first).state == PackageActionState::kComplete);
+  CHECK(installer.Inspect(shared.first).artifacts_valid && installer.Inspect(shared.first).profile_published);
+  // A pointer that names another folder is not this kit's title.
+  Write(shared.Title(shared.first) / "runtime-root", "/data/playden/runtimes/" + std::string(64, 'f') + "\n", 0666);
+  CHECK(!installer.Inspect(shared.first).manifest_matches);
+  // The shell takes the pointer without its newline, and a folder whose marker a player moved: so does Play.
+  auto bare = shared.Pointer(shared.second);
+  bare.pop_back();
+  Write(shared.Title(shared.first) / "runtime-root", bare, 0666);
+  fs::rename(folder / ".playden-runtime-owner", folder / "owner.moved");
+  CHECK(installer.Inspect(shared.first).manifest_matches && installer.Inspect(shared.second).manifest_matches);
+  fs::rename(folder / "owner.moved", folder / ".playden-runtime-owner");
+  Write(shared.Title(shared.first) / "runtime-root", "", 0666);
+  CHECK(!installer.Inspect(shared.first).manifest_matches);
+  Write(shared.Title(shared.first) / "runtime-root", shared.Pointer(shared.second), 0666);
+  CHECK(installer.Inspect(shared.second).manifest_matches);
+  // Without the capability nothing changes: the title carries win/.
+  Shared unshared;
+  auto plain = unshared.fixture.Installer();
+  unshared.Prepare(plain, unshared.first);
+  CHECK(fs::exists(unshared.Title(unshared.first) / "win/wine/lib/core.prx"));
+  CHECK(!fs::exists(unshared.Title(unshared.first) / "runtime-root"));
+  CHECK(!fs::exists(unshared.fixture.host_data / "playden/runtimes"));
+}
+
+void UnusableFolderGivesTheTitleItsOwnCopy() {
+  Shared shared;
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  shared.Prepare(installer, shared.first);
+  const auto folder = shared.Folder(shared.first);
+  fs::remove_all(shared.Title(shared.first));
+  // The folder is someone else's now (no marker): the next title is made whole, and the folder stays.
+  fs::remove(folder / ".playden-runtime-owner");
+  shared.Prepare(installer, shared.second);
+  CHECK(fs::exists(shared.Title(shared.second) / "win/wine/lib/core.prx"));
+  CHECK(!fs::exists(shared.Title(shared.second) / "runtime-root"));
+  CHECK(installer.Inspect(shared.second).manifest_matches);
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete && fs::exists(folder));
+}
+
+void SweepRemovesOnlyUnnamedFolders() {
+  Shared shared;
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  shared.Prepare(installer, shared.first);
+  shared.Prepare(installer, shared.second);
+  const auto folder = shared.Folder(shared.first);
+  const auto runtimes = folder.parent_path();
+  const auto foreign = runtimes / std::string(64, 'e');
+  fs::create_directories(foreign);
+  // Uninstalled: the other title still names the folder.
+  fs::remove_all(shared.Title(shared.first));
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete && fs::exists(folder));
+  // A title Playden can't read stops the pass before anything goes.
+  fs::remove_all(shared.Title(shared.second));
+  const auto unreadable = shared.fixture.host_data / "homebrew/FAKE78010";
+  fs::create_directories(unreadable / "runtime-root");
+  CHECK(installer.SweepRuntimes().state != PackageActionState::kComplete && fs::exists(folder));
+  fs::remove_all(unreadable);
+  // A title being staged that names it keeps it.
+  Write(shared.fixture.host_data / "playden/staging/title-install-x/runtime-root",
+        "/data/playden/runtimes/" + folder.filename().string() + "\n", 0666);
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete && fs::exists(folder));
+  fs::remove_all(shared.fixture.host_data / "playden/staging/title-install-x");
+  // No title left: Playden's folder goes; one without Playden's marker stays.
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete);
+  CHECK(!fs::exists(folder) && fs::exists(foreign));
+  for (const auto& entry : fs::directory_iterator(runtimes)) CHECK(entry.path() == foreign);
+}
+
+void ExistingTitleSharesOnce() {
+  Shared shared;
+  {
+    auto full = shared.fixture.Installer();
+    shared.Prepare(full, shared.first);
+    CHECK(full.TitleRuntimeCopyBytes(shared.first) == 0);  // the kit can't share
+    CHECK(full.ShareTitleRuntime(shared.first).code == "runtime-share-unavailable");
+  }
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  const auto title = shared.Title(shared.first);
+  CHECK(installer.TitleRuntimeCopyBytes(shared.first) == 7);
+  const auto result = installer.ShareTitleRuntime(shared.first);
+  if (result.state != PackageActionState::kComplete) std::fprintf(stderr, "share: %s %s\n", result.code.c_str(), result.message.c_str());
+  CHECK(result.state == PackageActionState::kComplete);
+  CHECK(!fs::exists(title / "win") && Read(shared.Folder(shared.first) / "win/wine/lib/core.prx") == "runtime");
+  CHECK(installer.Inspect(shared.first).manifest_matches && installer.TitleCurrent(shared.first));
+  CHECK(installer.TitleRuntimeCopyBytes(shared.first) == 0);
+  CHECK(installer.ShareTitleRuntime(shared.first).state == PackageActionState::kComplete);
+  // Stopped after the pointer, before win/ went: the copy still counts and goes on the next run.
+  Write(title / "win/wine/lib/core.prx", "runtime", 0755);
+  CHECK(installer.TitleRuntimeCopyBytes(shared.first) == 7);
+  CHECK(installer.ShareTitleRuntime(shared.first).state == PackageActionState::kComplete && !fs::exists(title / "win"));
+  // A title from an older kit needs Update first: its shell can't read the pointer.
+  auto other = shared.second;
+  {
+    auto full = shared.fixture.Installer();
+    shared.Prepare(full, other);
+  }
+  shared.Respin();
+  auto respun = shared.fixture.Installer();
+  respun.ShareRuntime(true);
+  CHECK(respun.TitleRuntimeCopyBytes(other) == 0);
+  CHECK(respun.ShareTitleRuntime(other).code == "title-not-current" && fs::exists(shared.Title(other) / "win"));
+}
+
+void UpdateKeepsTheLayout() {
+  Shared shared;
+  {
+    auto installer = shared.fixture.Installer();
+    installer.ShareRuntime(true);
+    shared.Prepare(installer, shared.first);
+    auto full = shared.fixture.Installer();
+    shared.Prepare(full, shared.second);  // made before the kit could share
+  }
+  const auto old_folder = shared.Folder(shared.first);
+  shared.Respin();
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  for (const auto* record : {&shared.first, &shared.second}) {
+    const auto refreshed = installer.RefreshTitle(*record);
+    if (refreshed.state != PackageActionState::kComplete) std::fprintf(stderr, "refresh: %s %s\n", refreshed.code.c_str(), refreshed.message.c_str());
+    CHECK(refreshed.state == PackageActionState::kComplete && installer.TitleCurrent(*record));
+    CHECK(installer.Inspect(*record).manifest_matches);
+  }
+  // The shared title names the new content's folder; the whole one stays whole, with the new file.
+  const auto folder = shared.Folder(shared.first);
+  CHECK(folder != old_folder && Read(folder / "win/mesa-zink/x86_64-windows/opengl32.dll") == "MZ zink");
+  CHECK(!fs::exists(shared.Title(shared.first) / "win"));
+  CHECK(Read(shared.Title(shared.second) / "win/mesa-zink/x86_64-windows/opengl32.dll") == "MZ zink");
+  CHECK(!fs::exists(shared.Title(shared.second) / "runtime-root"));
+  // The old folder is no title's now.
+  CHECK(fs::exists(old_folder) && installer.SweepRuntimes().state == PackageActionState::kComplete);
+  CHECK(!fs::exists(old_folder) && fs::exists(folder));
+
+  // A kit that can't share (an older one put back): the title gets its own win/ again, and the pointer goes.
+  shared.fixture.view.files_sha256 = std::string(64, 'c');
+  auto older = shared.fixture.Installer();
+  CHECK(older.RefreshTitle(shared.first).state == PackageActionState::kComplete);
+  CHECK(Read(shared.Title(shared.first) / "win/wine/lib/core.prx") == "runtime");
+  CHECK(!fs::exists(shared.Title(shared.first) / "runtime-root"));
+  CHECK(older.Inspect(shared.first).manifest_matches && older.TitleCurrent(shared.first));
+}
+
+void RepairPutsBackAChangedFile() {
+  Shared shared;
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  shared.Prepare(installer, shared.first);
+  const auto file = shared.Folder(shared.first) / "win/wine/lib/core.prx";
+  Write(file, "RUNTIME", 0755);  // same size: only a hash tells
+  // Start checks don't read the shared files: the game still starts.
+  CHECK(installer.Inspect(shared.first).manifest_matches);
+  CHECK(installer.RepairBottle(shared.first).state == PackageActionState::kComplete);
+  CHECK(Read(file) == "runtime" && ModeOf(file) == 0755);
+  // A missing file comes back at the next install that ensures the folder.
+  fs::remove(file);
+  shared.Prepare(installer, shared.second);
+  CHECK(Read(file) == "runtime");
+}
+
+void SweepLeavesWhatIsNotPlaydens() {
+  Shared shared;
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  // A stopped first copy is reclaimed even before any runtime folder exists.
+  const auto stage = shared.fixture.host_data / "playden/staging" / ("runtime-" + std::string(64, 'a'));
+  Write(stage / ".playden-stage-owner", "schema=1\nkind=runtime\ndigest=" + std::string(64, 'a') + "\n", 0644);
+  Write(stage / "win/wine/lib/core.prx", "runtime", 0755);
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete && !fs::exists(stage));
+  shared.Prepare(installer, shared.first);
+  const auto runtimes = shared.Folder(shared.first).parent_path();
+  // An empty runtime-root names nothing and stops nothing.
+  Write(shared.fixture.host_data / "homebrew/FAKE78011/runtime-root", "", 0666);
+  // Nor does a file beside the titles.
+  Write(shared.fixture.host_data / "homebrew/dev.conf", "app", 0666);
+  // A folder that only looks retired, or a retired name over another folder, stays.
+  fs::create_directories(runtimes / ".remove-backup");
+  fs::create_directories(runtimes / (".remove-" + std::string(64, 'd')));
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete);
+  CHECK(fs::exists(shared.Folder(shared.first)) && fs::exists(runtimes / ".remove-backup"));
+  CHECK(fs::exists(runtimes / (".remove-" + std::string(64, 'd'))));
+  // The game goes; a foreign folder sits where its retired name would be: the runtime is left, nothing deleted.
+  const auto folder = shared.Folder(shared.first);
+  fs::remove_all(shared.Title(shared.first));
+  const auto retired = runtimes / (".remove-" + folder.filename().string());
+  Write(retired / "keep", "player", 0644);
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete);
+  CHECK(fs::exists(folder) && Read(retired / "keep") == "player");
+  fs::remove_all(retired);
+  CHECK(installer.SweepRuntimes().state == PackageActionState::kComplete && !fs::exists(folder));
+}
+
+void ShareLeavesAGameStartedMeanwhile() {
+  Shared shared;
+  {
+    auto full = shared.fixture.Installer();
+    shared.Prepare(full, shared.first);
+  }
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  const auto title = shared.Title(shared.first);
+  const auto result = installer.ShareTitleRuntime(shared.first, [] { return false; });
+  CHECK(result.code == "title-running");
+  CHECK(fs::exists(title / "win/wine/lib/core.prx") && !fs::exists(title / "runtime-root"));
+  CHECK(installer.Inspect(shared.first).manifest_matches);
+}
+
+void FirstFolderIsHashed() {
+  Shared shared;
+  {
+    auto full = shared.fixture.Installer();
+    shared.Prepare(full, shared.first);
+  }
+  // The kit's file changed after admission, same size: the new folder must not take it.
+  const auto source = shared.fixture.kit / "runtime/wine/rev/lib/core.prx";
+  Write(source, "RUNTIMX", 0755);
+  auto installer = shared.fixture.Installer();
+  installer.ShareRuntime(true);
+  CHECK(installer.ShareTitleRuntime(shared.first).state != PackageActionState::kComplete);
+  CHECK(Read(shared.Title(shared.first) / "win/wine/lib/core.prx") == "runtime");
+}
+}  // namespace shared_runtime
+
 int main() {
+  shared_runtime::NewTitlesShareOneFolder();
+  shared_runtime::UnusableFolderGivesTheTitleItsOwnCopy();
+  shared_runtime::SweepRemovesOnlyUnnamedFolders();
+  shared_runtime::ExistingTitleSharesOnce();
+  shared_runtime::UpdateKeepsTheLayout();
+  shared_runtime::RepairPutsBackAChangedFile();
+  shared_runtime::SweepLeavesWhatIsNotPlaydens();
+  shared_runtime::ShareLeavesAGameStartedMeanwhile();
+  shared_runtime::FirstFolderIsHashed();
   custom_art::KeptThroughRefreshAndStage();
   custom_art::ImportedFromKeptData();
   custom_art::StalePlaydenIconIsReplaced();

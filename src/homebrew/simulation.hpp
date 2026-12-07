@@ -1196,6 +1196,11 @@ struct State {
     // empty until they choose.
     std::string queue_expanded;
     std::size_t runtime_leftover_requests = 0;          // live: unused settings requests to clean up
+    // live: games whose title still has its own copy of the runtime kit's files, the bytes Share runtime kit files
+    // frees, and whether it runs (#1001)
+    std::size_t runtime_copies = 0;
+    std::uint64_t runtime_copy_bytes = 0;
+    bool sharing_runtime = false;
     LiveKitInfo kit;                                    // live: the runtime kit in use
     LiveSelfUpdate self_update;                         // live: Playden's own update
     std::vector<LiveLeftoverTitle> leftover_titles;
@@ -1520,6 +1525,7 @@ public:
     // remembers it for the game and doesn't ask again.
     [[nodiscard]] std::set<GameId> TakeRuntimeUntestedSeen();
     [[nodiscard]] bool TakeRuntimeCleanupRequest();
+    [[nodiscard]] bool TakeShareRuntimeRequest();
     // Live mode: kept game data, deletions the player confirmed, and why an uninstall stopped.
     void UpdateKeptBottles(std::vector<LiveKeptBottle> kept);
     void UpdateKeptDeletions(std::vector<LiveKeptDelete> deletions);
@@ -1572,6 +1578,9 @@ public:
     // nothing else is open, whether to quit to the PS5 Home screen to play it.
     void NotifyReadyToPlay(GameId id);
     void SetRuntimeLeftovers(std::size_t count);
+    // The games Share runtime kit files would change, whether it runs, and its last result (handled counts results).
+    void SetRuntimeCopies(std::size_t copies, std::uint64_t bytes, bool sharing, bool ok, const std::string& message,
+                          std::uint64_t handled);
     void SetKitInfo(LiveKitInfo kit);
     // Publisher accounts and the phone sign-in screen's progress; a finished sign-in closes the
     // screen two seconds later (and starts the game it was for). Requests are the player's.
@@ -2323,6 +2332,8 @@ private:
     std::set<GameId> pending_runtime_untested_seen_;
     std::string setup_program_choice_;  // Run launcher or setup: the program the confirmation names
     bool pending_runtime_cleanup_ = false;
+    bool pending_share_runtime_ = false;
+    std::optional<std::uint64_t> runtime_shares_seen_;  // results already shown; unset until the first snapshot
     bool library_catalog_received_ = false;
     std::set<Store> catalog_sources_;  // stores whose library arrived at least once
     std::map<Store, std::uint64_t> library_revisions_;  // LibraryRevision

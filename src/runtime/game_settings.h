@@ -85,6 +85,7 @@ struct KitCapabilities {
   // The title's start check admits Playden's folders and files at any mode of its user's (#868). Counts only for a
   // title made from this kit: an older title shell still wants them owner-only.
   bool publication_open_modes = false;
+  bool title_shared_runtime = false;  // kKitTitleSharedRuntime: new titles share one runtime folder (#1001)
   bool opengl_zink = false;        // OpenGL games draw through Mesa's Zink, not the PS5 OpenGL SDK
   bool wine_mono = false;          // .NET programs start on the kit's Wine Mono
   bool vkd3d_proton = false;       // the kit's runtime carries vkd3d-proton's Direct3D 12 DLLs
@@ -1109,6 +1110,10 @@ inline constexpr const char* kKitSharedSections = "wine-shared-sections";
 // Runtime ability: the kit carries one title shell for every game (an any-title variant), so
 // Playden makes a new PS5 title per game instead of using a fixed set of titles.
 inline constexpr const char* kKitTitleAnyId = "title-any-id";
+// Runtime ability: the title shell reads /app0/runtime-root and loads the runtime kit's Wine, Mesa-Zink and OpenAL
+// (win/) from the shared folder it names instead of its own copy (#1001). Playden then makes new titles without win/
+// and keeps one folder per runtime content under /data/playden/runtimes.
+inline constexpr const char* kKitTitleSharedRuntime = "title-shared-runtime";
 // Runtime ability: launch admission accepts a game folder on a drive that records no file
 // owners or permissions, such as an exFAT USB disk (publication metadata schema 3).
 inline constexpr const char* kKitGameRootUnowned = "game-root-unowned";

@@ -22,7 +22,7 @@ KitAdmissionConfig DevelopmentKitAdmission() {
                                 kKitEnvironmentFileBudgets, kKitNsiproxySwitch, kKitTitleNotify,
                                 kKitHelperProcess, kKitTouchpadSwitch, kKitSteamLibraryPath,
                                 kKitWindowsLocale, kKitInputMap, kKitLauncherMap, kKitAmdAgs, kKitSyscallDispatch,
-                                kKitLauncherAfter};
+                                kKitLauncherAfter, kKitTitleSharedRuntime};
   std::sort(config.known_capabilities.begin(), config.known_capabilities.end());
   return config;
 }

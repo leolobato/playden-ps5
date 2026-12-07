@@ -544,6 +544,15 @@ struct RuntimeSnapshot {
   // Settings requests no install record's journal names: left by an interrupted
   // preparation, a refused request or a finished publication. They grant nothing.
   std::size_t leftover_requests = 0;
+  // Games whose PS5 title still carries its own copy of the runtime kit's files that Share runtime kit files would
+  // free (#1001), and those bytes. 0 with a runtime kit that can't share them.
+  std::size_t runtime_copies = 0;
+  std::uint64_t runtime_copy_bytes = 0;
+  // Share runtime kit files: running, and what the last run says (runtime_shares_handled counts the runs).
+  bool sharing_runtime = false;
+  bool runtime_share_ok = false;
+  std::string runtime_share_message;
+  std::uint64_t runtime_shares_handled = 0;
   // Answers to CheckActivity: the title's activity per runtime number, with the
   // check's serial so a caller can tell a fresh answer from an older one.
   std::map<std::uint32_t, std::pair<runtime::NativeActivity, std::uint64_t>> activity;
@@ -770,6 +779,8 @@ class RuntimeHost {
   runtime::NativeActivity ActivityNow(std::uint32_t runtime_number, std::chrono::milliseconds timeout);
   // Queues removal of the leftover settings requests (rechecked on the worker).
   void CleanUpRequests();
+  // Every stopped game whose title is current loads the runtime kit from one shared folder; its own copy goes (#1001).
+  void ShareRuntimeFiles();
   // The names each game's PS5 title should carry. A Ready title whose installed
   // name differs reports an update, and Prepare applies the new name.
   void SetTitleNames(std::map<std::uint32_t, std::string> names);
@@ -1046,6 +1057,10 @@ class RuntimeHost {
   std::string RunMaintenance(Composition& composition, std::uint32_t runtime_number, RuntimeMaintenance action, bool* ok);
   // RuntimeMaintenance::kRegisterAgain for a Ready, stopped record.
   std::string RegisterTitleAgain(Composition& composition, const runtime::RuntimeInstall& record, bool* ok);
+  std::string ShareRuntimes(Composition& composition, bool* ok);
+  // Removes the shared runtime folders no title names, then publishes runtime_copies.
+  void SweepRuntimes(Composition& composition);
+  void PublishRuntimeCopies(Composition& composition);
   // Asks the mounter about each game waiting for the PS5 and names the ones it lists registered (registered_waiting).
   // Only a query: an armed registration is never submitted again.
   void CheckWaitingRegistrations(Composition& composition);
@@ -1511,6 +1526,9 @@ class RuntimeHost {
   std::set<std::string> registered_named_;
   std::uint32_t report_home_start_ = 0;  // guarded by mutex_: the app ReportHomeStartsAtQuit names
   bool cleanup_requested_ = false;
+  bool share_runtime_requested_ = false;
+  // Worker only: an install, removal or maintenance ran, so a shared runtime folder may have no title left.
+  bool runtime_sweep_due_ = false;
   bool measure_requested_ = false;
   bool play_scan_requested_ = false;  // guarded by mutex_
   // Worker thread only: the play history as loaded and since changed, and whether it may be saved (it loaded).

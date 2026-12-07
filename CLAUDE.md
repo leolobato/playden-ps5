@@ -67,7 +67,8 @@ The title shell then starts Wine.
   changed. Sign-ins and credential files, and Playden's publication files and registry hives, stay 0600.
 
 On the console (0.6+): user data `/data/playden/user/`, logs `/data/playden/logs/`, bottles `/data/playden/games/`,
-game files `/data/playden-games/`, kits `/data/playden/kits/`, the app `/data/homebrew/FAKE77031`.
+game files `/data/playden-games/`, kits `/data/playden/kits/`, runtime kit files that titles share
+`/data/playden/runtimes/<digest>/` (#1001), the app `/data/homebrew/FAKE77031`.
 
 ## Console constraints
 

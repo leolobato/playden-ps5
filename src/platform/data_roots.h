@@ -40,6 +40,7 @@ inline constexpr const char* kKits = "kits";
 inline constexpr const char* kTitleRule = "title-rule";
 inline constexpr const char* kSelfUpdate = "self-update";
 inline constexpr const char* kStaging = "staging";
+inline constexpr const char* kRuntimes = "runtimes";  // runtime kit files PS5 titles share (#1001)
 inline constexpr const char* kTitleRemover = "title-remover";
 inline constexpr const char* kSteamClient = "steam-client";
 inline constexpr const char* kExportedRecipes = "exported-recipes";

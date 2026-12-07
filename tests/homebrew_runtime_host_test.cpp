@@ -4203,6 +4203,66 @@ void MaintainsReadyTitle() {
 // #73: files a player adds or changes over FTP (a mod, a world-writable folder) are theirs.
 // A kit that admits unowned game folders gets the folder as it is: Play, a settings update
 // and Repair all work, and the added files and modes stay.
+// Share runtime kit files (#1001): a game made before its runtime kit could share keeps its own copy; the action moves
+// it to the shared folder once the game is stopped, and the result says what happened.
+void SharesRuntimeFilesOfAStoppedGame() {
+  Fixture fixture;
+  auto config = fixture.Config();
+  config.host_namespace_prefix = fixture.root;
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities = {"dxvk", "game-root-unowned", "offline_bottle", "per_game_title", kKitDxvkConfig, "wow64_i386"};
+  config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  unsigned uuids = 0;
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    ++uuids; return std::string("00000000-0000-4000-8000-00000000000") + std::to_string(uuids);
+  };
+  config.session_data_root = fixture.root / "data";
+  const auto game = fixture.root / "data/homebrew/FAKE77031/games/220";
+  const auto title = fixture.root / "data/homebrew/FAKE78001";
+  Write(game / "hl2.exe", "existing-game", 0644);
+  CHECK(chmod(game.c_str(), 0755) == 0);
+
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  host.Prepare(Hl2());
+  auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(220) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  CHECK(!done.refusals.count(220) && fs::is_directory(title / "win") && !fs::exists(title / "runtime-root"));
+  CHECK(done.runtime_copies == 0);  // this kit can't share
+
+  // The same files, from a runtime kit that can share them: the title is current and carries its own copy.
+  kit.capabilities.push_back(std::string(kKitTitleSharedRuntime));
+  host.ReloadKit();
+  auto ready = WaitFor(host, [](const RuntimeSnapshot& s) { return s.runtime_copies == 1; }, 60);
+  CHECK(ready.runtime_copy_bytes == 0);  // the first game's copy moves to the new folder: nothing is freed yet
+  const auto share = [&host] {
+    const auto before = host.Snapshot().runtime_shares_handled;
+    host.ShareRuntimeFiles();
+    return WaitFor(host, [before](const RuntimeSnapshot& s) { return s.runtime_shares_handled > before && !s.sharing_runtime; }, 60);
+  };
+  fixture.activity->store(static_cast<int>(NativeActivity::kActive));
+  auto result = share();
+  CHECK(result.runtime_share_message == "No game's files were shared. 1 game is running: close it and try again.");
+  CHECK(fs::is_directory(title / "win") && !fs::exists(title / "runtime-root"));
+  fixture.activity->store(static_cast<int>(NativeActivity::kStopped));
+  result = share();
+  if (result.runtime_share_message != "1 game now shares the runtime kit's files.")
+    std::fprintf(stderr, "share: %s\n", result.runtime_share_message.c_str());
+  CHECK(result.runtime_share_ok && result.runtime_share_message == "1 game now shares the runtime kit's files.");
+  CHECK(!fs::exists(title / "win") && Read(title / "runtime-root").rfind("/data/playden/runtimes/", 0) == 0);
+  CHECK(result.runtime_copies == 0);
+}
+
 void ModdedGameFolderStillPlays() {
   Fixture fixture;
   auto config = fixture.Config();
@@ -14429,6 +14489,7 @@ int main(int argc, char** argv) {
   KeepsPlayHistoryOfPlaydenAndHomeSessions();
   ReplacedKitAsksForRestart();
   MaintainsReadyTitle();
+  SharesRuntimeFilesOfAStoppedGame();
   ModdedGameFolderStillPlays();
   KitWithoutUnownedRootsKeepsTightening();
   for (int route = 0; route <= 5; ++route) OwnedPublicationOpenedUpRecovers(route);
