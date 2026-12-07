@@ -133,6 +133,33 @@ struct PublisherRefreshSpec {
   std::uint32_t before_launch_minutes = 0;  // 0-1440: renew before placing the credential; 0 = not then
 };
 
+// How a short-lived token the player pastes from the publisher's own page becomes a sign-in (signin.exchange):
+// one fixed OAuth shape, token -> code -> tokens, all on the console.
+// - Step A: POST auth_form plus token_field=<token> to auth_url (form body; the token is never in a URL). The
+//   answer is a redirect, not followed: its Location carries code=<code>.
+// - Step B: POST token_form plus code=<code> to token_url. The answer's `fields` become the sign-in blob.
+// - display (optional, best effort): GET display.url with "Authorization: Bearer <answer's stage field>"; the first
+//   object in the answer's `list` array whose where_field is where_value gives its `field` as the account name.
+// A paste that already holds one of account.stage_extra_fields (a sign-in copied from Playden for Mac) skips it.
+struct PublisherSignInDisplaySpec {
+  std::string url;                                           // https://
+  std::vector<std::pair<std::string, std::string>> headers;  // sent as is (not Authorization, Cookie, Host...)
+  std::string list;         // "Object.Array" or "Array" in the answer
+  std::string where_field;  // "" = the first object
+  std::string where_value;
+  std::string field;        // a string member of that object
+};
+
+struct PublisherSignInExchangeSpec {
+  std::string token_field;  // the pasted page's token field, and the step A form parameter it is sent as
+  std::string auth_url;     // https://
+  std::vector<std::pair<std::string, std::string>> auth_form;
+  std::string token_url;    // https://
+  std::vector<std::pair<std::string, std::string>> token_form;
+  std::vector<std::string> fields;  // step B answer fields kept: a stage field and a stage extra field among them
+  std::optional<PublisherSignInDisplaySpec> display;
+};
+
 // A machine registry value (HKLM, both registry views) the game needs before it starts, written into the game's
 // bottle at each Play. value may use ${title_folder}: the Windows path of the title folder, without a trailing
 // backslash.
@@ -156,6 +183,7 @@ struct PublisherStageManifest {
   // A publisher without sign-in (no account and no credential_file) has an empty account: needs_account() is false.
   PublisherAccountSpec account;
   std::string signin_page;  // "" = none
+  std::optional<PublisherSignInExchangeSpec> signin_exchange;
   std::optional<PublisherRefreshSpec> refresh;
   std::optional<PublisherRuntimeSpec> runtime;
   std::map<std::string, PublisherTitleSpec> titles;  // Steam app id (decimal) -> title

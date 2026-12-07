@@ -1,4 +1,4 @@
-// publisher_refresh_fetch.hpp - HTTPS transport for a publisher pack's sign-in refresh.
+// publisher_refresh_fetch.hpp - HTTPS transport for a publisher pack's sign-in refresh and sign-in exchange.
 // Copyright (c) 2026 Playden contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
@@ -29,11 +29,13 @@ inline runtime::PublisherRefreshTransport PublisherRefreshFetch(std::string ca_b
             request.method = steam::HttpMethod::kPost;
             request.body.assign(refresh.body.begin(), refresh.body.end());
         }
-        request.timeout_ms = 15'000;
-        request.connect_timeout_ms = 8'000;
+        // A sign-in exchange sets its own, shorter budget per call (runtime/publisher_account.h).
+        request.timeout_ms = refresh.timeout_ms ? refresh.timeout_ms : 15'000;
+        request.connect_timeout_ms = std::min<std::uint32_t>(8'000, request.timeout_ms);
         request.max_response_bytes = 256 * 1024;
         const std::atomic<bool> cancel{false};
         auto response = (*client)->Perform(request, cancel);
+        // No redirect is followed (HttpClient): a sign-in exchange reads the code from the Location header.
         for (auto& [name, value] : request.headers) steam::ZeroizeSecret(value);
         std::fill(request.body.begin(), request.body.end(), std::uint8_t{0});
         runtime::PublisherRefreshAnswer answer;

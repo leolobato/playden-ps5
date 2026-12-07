@@ -10918,8 +10918,12 @@ void Simulation::rebuild_view() {
             : sign_in.state == SignIn::Failed ? (sign_in.message.empty() ? "Playden couldn't open the sign-in page." : sign_in.message)
             : "Your phone or computer needs to be on the same network as this PS5.";
         if (open || sign_in.state == SignIn::SignedIn) {
-            const char* steps[] = {"Scan the code, or type the address in a browser", "Follow the steps there to sign in",
-                                   "Playden continues here"};
+            // A sign-in the player copies from the publisher's page reads like GOG's.
+            const bool paste = publisher && publisher->paste_signin;
+            const std::string steps[] = {
+                paste ? "Scan with your phone" : "Scan the code, or type the address in a browser",
+                paste ? "Sign in to " + publisher->short_name : "Follow the steps there to sign in",
+                paste ? "Copy what " + publisher->short_name + " shows and paste it" : "Playden continues here"};
             for (int index = 0; index < 3; ++index) {
                 auto& step = row("publisher-step-" + std::to_string(index + 1), RowKind::Status, steps[index], "");
                 step.value = std::to_string(index + 1);

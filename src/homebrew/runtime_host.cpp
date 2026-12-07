@@ -1133,7 +1133,8 @@ RuntimePublisherSignIn RuntimeHost::SubmitPublisherSignInNow(rt::Publisher publi
       playden::steam::ZeroizeSecret((*queued)->credential);
       publisher_requests_.erase(queued);
     } else if (keeping_sign_in_ == outcome.serial) {
-      // Being kept right now (a quick write): the answer says how that went.
+      // Being kept right now (a write, or a sign-in exchange whose calls have their own budgets,
+      // runtime/publisher_account.h): the answer says how that went.
       published_.wait(lock, [&] { return stopping_ || answered(); });
     } else {
       withdrawn_sign_ins_.insert(outcome.serial);
@@ -9432,6 +9433,7 @@ void RuntimeHost::PublishPublishers(Composition& c) {
       if (!manifest.signin_page.empty()) view.signin_page = loaded->second.directory + "/" + manifest.signin_page;
       if (manifest.runtime) view.runtime_label = manifest.runtime->label;
       view.launcher = manifest.helper.has_value();
+      view.paste_signin = manifest.signin_exchange.has_value();
       view.needs_account = manifest.needs_account();
       for (const auto& [app, title] : manifest.titles) {
         const auto number = static_cast<std::uint32_t>(std::stoul(app));  // the parser keeps ids within 32 bits
@@ -9493,12 +9495,28 @@ void RuntimeHost::RunPublisherRequest(Composition* c, PublisherRequest& request)
     return;
   } else {
     // The credential is never logged: only whether it was taken.
-    std::string reason;
-    outcome.ok = rt::AcceptPublisherCredential(PublisherAccountRoot().string(), request.publisher, request.credential,
-                                               c->publishers.at(request.publisher).manifest.account,
-                                               static_cast<std::uint64_t>(config_.unix_time()), &outcome.display,
-                                               &reason);
-    outcome.message = reason;
+    const auto& manifest = c->publishers.at(request.publisher).manifest;
+    bool usable = true;
+    if (rt::PublisherSignInNeedsExchange(request.credential, manifest)) {
+      // A token pasted from the publisher's page becomes a sign-in here, on the console (two HTTPS calls within
+      // the phone page's wait: the waiter waits on a sign-in being kept). The log gets the step and status only.
+      auto exchange = rt::ExchangePublisherSignIn(request.credential, *manifest.signin_exchange, manifest.account,
+                                                  config_.publisher_refresh);
+      playden::steam::ZeroizeSecret(request.credential);
+      Log("publisher sign-in publisher=" + slug + " " + exchange.log);
+      usable = exchange.ok;
+      if (exchange.ok) request.credential = std::move(exchange.blob);
+      else outcome.message = exchange.message;
+      playden::steam::ZeroizeSecret(exchange.blob);
+    }
+    if (usable) {
+      std::string reason;
+      outcome.ok = rt::AcceptPublisherCredential(PublisherAccountRoot().string(), request.publisher,
+                                                 request.credential, manifest.account,
+                                                 static_cast<std::uint64_t>(config_.unix_time()), &outcome.display,
+                                                 &reason);
+      outcome.message = reason;
+    }
   }
   playden::steam::ZeroizeSecret(request.credential);
   Log("publisher sign-in publisher=" + slug + " ok=" + std::to_string(outcome.ok) +

@@ -3491,6 +3491,15 @@ void live_publisher_accounts(const std::filesystem::path& base) {
     check(find_row(model, "publisher-status")->title == "Waiting for the page to open" &&
               find_row(model, "publisher-status")->value == "Code expires in 10:00",
           "publisher: waiting, with the countdown");
+    // A publisher whose page the player copies and pastes (EA): the steps say so, like GOG's.
+    publishers.publishers[0].paste_signin = true;
+    model.SetPublishers(publishers);
+    check(find_row(model, "publisher-step-1")->title == "Scan with your phone" &&
+              find_row(model, "publisher-step-2")->title == "Sign in to Rockstar" &&
+              find_row(model, "publisher-step-3")->title == "Copy what Rockstar shows and paste it",
+          "publisher: a paste sign-in says what to copy");
+    publishers.publishers[0].paste_signin = false;
+    model.SetPublishers(publishers);
     model.SetWallClock(1'800'000'061);
     check(find_row(model, "publisher-status")->value == "Code expires in 8:59", "publisher: the countdown runs");
     publishers.sign_in.state = PublisherSignInState::Connected;

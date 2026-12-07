@@ -1092,6 +1092,7 @@ void Controller::TickPublishers() {
     item.display = view.display;
     item.obtained_at = static_cast<std::int64_t>(view.obtained_at);
     item.launcher = view.launcher;
+    item.paste_signin = view.paste_signin;
     item.needs_account = view.needs_account;
     item.pack_ready = view.pack_ready;
     item.pack_checked = view.pack_checked;

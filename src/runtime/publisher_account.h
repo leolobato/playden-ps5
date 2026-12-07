@@ -33,6 +33,7 @@ struct PublisherRefreshRequest {
   std::string url;
   std::vector<std::pair<std::string, std::string>> headers;
   std::string body;  // non-empty: POST body
+  std::uint32_t timeout_ms = 0;  // the whole request; 0 = the transport's default
 };
 struct PublisherRefreshAnswer {
   bool reached = false;  // false: no HTTP answer (network, TLS, timeout)
@@ -69,6 +70,32 @@ std::string PublisherAccountFileName(Publisher publisher);
 bool AcceptPublisherCredential(const std::string& state_root, Publisher publisher, std::string_view blob,
                                const PublisherAccountSpec& spec, std::uint64_t now, std::string* display,
                                std::string* reason);
+
+// A phone sign-in that pasted a publisher page's short-lived token (PublisherSignInExchangeSpec): whether the
+// paste goes through the exchange. Not when the manifest has none, or when the paste is a JSON object that already
+// holds one of account.stage_extra_fields (a sign-in copied from Playden for Mac): that one is accepted as it is.
+bool PublisherSignInNeedsExchange(std::string_view paste, const PublisherStageManifest& manifest);
+
+// The exchange's request budgets, per call: a code, the tokens, the account name. Together they stay within the
+// phone page's 30 s wait (RuntimeHost::SubmitPublisherSignInNow).
+inline constexpr std::uint32_t kPublisherExchangeCodeTimeoutMs = 10'000;
+inline constexpr std::uint32_t kPublisherExchangeTokenTimeoutMs = 10'000;
+inline constexpr std::uint32_t kPublisherExchangeDisplayTimeoutMs = 4'000;
+
+struct PublisherSignInExchange {
+  bool ok = false;
+  std::string blob;     // the sign-in to accept (AcceptPublisherCredential); the caller wipes it
+  std::string message;  // a fixed sentence for the player
+  std::string log;      // the step and HTTP status that failed; never a token, code, address or answer text
+};
+
+// Turns a pasted token into a sign-in: the publisher page's whole answer (JSON, with text around it), or the bare
+// token. Step A trades it for a code, step B the code for the tokens (see PublisherSignInExchangeSpec); the
+// account name is looked up last and never fails the sign-in (a bad or missing one is left out). The blob holds
+// the spec's fields and account.display_fields[0]. Every copy of a token, the code and the redirect is wiped.
+PublisherSignInExchange ExchangePublisherSignIn(std::string_view paste, const PublisherSignInExchangeSpec& exchange,
+                                                const PublisherAccountSpec& account,
+                                                const PublisherRefreshTransport& transport);
 
 // The stored account; a missing or damaged file is kSignedOut.
 PublisherAccount LoadPublisherAccount(const std::string& state_root, Publisher publisher);

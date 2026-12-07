@@ -289,6 +289,8 @@ struct LivePublisher {
     bool shown = false;
     // Its games start beside the publisher's launcher, which Steam features = Online leaves out.
     bool launcher = false;
+    // Its sign-in page asks the player to copy what the publisher shows and paste it (the TV says so).
+    bool paste_signin = false;
     // Its games need an account with the publisher; false: they start without one (Ubisoft Connect, offline).
     bool needs_account = true;
     bool pack_ready = false;  // its pack is loaded: LivePublishers::untested is known

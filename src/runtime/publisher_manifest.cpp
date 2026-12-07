@@ -548,6 +548,123 @@ bool ParseRefresh(const Value& root, const PublisherAccountSpec& account, std::o
   return true;
 }
 
+bool HttpsUrl(const std::string& url) {
+  return url.size() <= 2048 && url.rfind("https://", 0) == 0 && url.size() > 8 && !HasControl(url) &&
+         url.find(' ') == std::string::npos;
+}
+
+// A required object of form parameters: up to 16 token names with single-line values of at most 1024 bytes.
+bool FormPairs(const Value& parent, const char* key, const std::string& where,
+               std::vector<std::pair<std::string, std::string>>* out, std::string* reason) {
+  const Value* object = nullptr;
+  if (!Object(parent, key, true, &object, where, reason)) return false;
+  if (object->object().size() > kMaxFieldNames) return Fail(reason, where + key + " holds more than 16 parameters");
+  for (const auto& [name, value] : object->object()) {
+    if (!TokenName(name)) return Fail(reason, where + key + " has a parameter name the runtime refuses: " + name);
+    if (!value.is_string() || value.text().size() > 1024 || HasControl(value.text()))
+      return Fail(reason, where + key + "." + name + " must be a single line");
+    out->emplace_back(name, value.text());
+  }
+  return true;
+}
+
+bool ParseSignInDisplay(const Value& exchange, std::optional<PublisherSignInDisplaySpec>* display,
+                        std::string* reason) {
+  const Value* object = nullptr;
+  const std::string at = "signin.exchange.display.";
+  if (!Object(exchange, "display", false, &object, "signin.exchange.", reason)) return false;
+  if (!object) return true;
+  for (const auto& entry : object->object())
+    if (entry.first != "url" && entry.first != "headers" && entry.first != "list" && entry.first != "where" &&
+        entry.first != "field")
+      return Fail(reason, "unknown key " + at + entry.first);
+  PublisherSignInDisplaySpec spec;
+  if (!String(*object, "url", true, &spec.url, at, reason)) return false;
+  if (!HttpsUrl(spec.url)) return Fail(reason, at + "url must be an https:// address without spaces");
+  const Value* headers = nullptr;
+  if (!Object(*object, "headers", false, &headers, at, reason)) return false;
+  if (headers) {
+    if (headers->object().size() > kMaxFieldNames) return Fail(reason, at + "headers holds more than 16 headers");
+    for (const auto& [name, value] : headers->object()) {
+      const auto lower = Lower(name);
+      if (!TokenName(name) || lower == "authorization" || lower == "cookie" || lower == "host" ||
+          lower == "content-length")
+        return Fail(reason, at + "headers can't hold " + name);
+      if (!value.is_string() || value.text().size() > 1024 || HasControl(value.text()))
+        return Fail(reason, at + "headers." + name + " must be a single line");
+      spec.headers.emplace_back(name, value.text());
+    }
+  }
+  if (!String(*object, "list", true, &spec.list, at, reason) || !String(*object, "field", true, &spec.field, at, reason))
+    return false;
+  if (!BlobField(spec.list)) return Fail(reason, at + "list must name an answer array (Name or Object.Name)");
+  if (spec.field.find('.') != std::string::npos || !BlobField(spec.field))
+    return Fail(reason, at + "field must name a member of the list's objects");
+  const Value* where = nullptr;
+  if (!Object(*object, "where", false, &where, at, reason)) return false;
+  if (where) {
+    if (where->object().size() != 1) return Fail(reason, at + "where must hold one member");
+    const auto& [name, value] = where->object().front();
+    if (name.find('.') != std::string::npos || !BlobField(name) || !value.is_string() || value.text().size() > 256 ||
+        HasControl(value.text()))
+      return Fail(reason, at + "where must map a member name to a single-line value");
+    spec.where_field = name;
+    spec.where_value = value.text();
+  }
+  *display = std::move(spec);
+  return true;
+}
+
+bool ParseSignIn(const Value& root, const PublisherAccountSpec& account, PublisherStageManifest* result,
+                 std::string* reason) {
+  const Value* signin = nullptr;
+  if (!Object(root, "signin", false, &signin, "", reason)) return false;
+  if (!signin) return true;
+  for (const auto& entry : signin->object())
+    if (entry.first != "page" && entry.first != "exchange") return Fail(reason, "unknown key signin." + entry.first);
+  if (!Path(*signin, "page", true, &result->signin_page, "signin.", reason)) return false;
+  const Value* object = nullptr;
+  if (!Object(*signin, "exchange", false, &object, "signin.", reason)) return false;
+  if (!object) return true;
+  const std::string at = "signin.exchange.";
+  static const std::set<std::string_view> kKeys = {"token_field", "auth_url", "auth_form", "token_url",
+                                                   "token_form", "fields", "display"};
+  for (const auto& entry : object->object())
+    if (!kKeys.count(entry.first)) return Fail(reason, "unknown key " + at + entry.first);
+  PublisherSignInExchangeSpec spec;
+  if (!String(*object, "token_field", true, &spec.token_field, at, reason)) return false;
+  if (spec.token_field.find('.') != std::string::npos || !BlobField(spec.token_field))
+    return Fail(reason, at + "token_field must name a top-level field");
+  if (!String(*object, "auth_url", true, &spec.auth_url, at, reason) ||
+      !String(*object, "token_url", true, &spec.token_url, at, reason))
+    return false;
+  if (!HttpsUrl(spec.auth_url) || !HttpsUrl(spec.token_url))
+    return Fail(reason, at + "auth_url and token_url must be https:// addresses without spaces");
+  if (!FormPairs(*object, "auth_form", at, &spec.auth_form, reason) ||
+      !FormPairs(*object, "token_form", at, &spec.token_form, reason))
+    return false;
+  // Playden adds these two itself.
+  for (const auto& [name, value] : spec.auth_form)
+    if (name == spec.token_field) return Fail(reason, at + "auth_form can't hold " + name);
+  for (const auto& [name, value] : spec.token_form)
+    if (name == "code") return Fail(reason, at + "token_form can't hold code");
+  if (!Names(*object, "fields", 1, &spec.fields, at, reason)) return false;
+  for (const auto& field : spec.fields)
+    if (field.find('.') != std::string::npos || !BlobField(field))
+      return Fail(reason, at + "fields must name top-level answer fields");
+  const auto holds_one_of = [&](const std::vector<std::string>& names) {
+    return std::any_of(names.begin(), names.end(), [&](const std::string& name) {
+      return std::find(spec.fields.begin(), spec.fields.end(), name) != spec.fields.end();
+    });
+  };
+  // The sign-in it makes is placed and renewed like any other, and a paste holding a stage extra field skips it.
+  if (!holds_one_of(account.stage_fields) || !holds_one_of(account.stage_extra_fields))
+    return Fail(reason, at + "fields must hold one of account.stage_fields and one of account.stage_extra_fields");
+  if (!ParseSignInDisplay(*object, &spec.display, reason)) return false;
+  result->signin_exchange = std::move(spec);
+  return true;
+}
+
 bool ParseHelper(const Value& root, std::optional<PublisherHelperSpec>* helper, std::string* reason) {
   const Value* object = nullptr;
   if (!Object(root, "helper", false, &object, "", reason)) return false;
@@ -700,9 +817,8 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
 
   PublisherStageManifest result;
   if (!ParseAccount(*parsed, &result.account, reason)) return false;
-  const Value* signin = nullptr;
-  if (!Object(*parsed, "signin", false, &signin, "", reason)) return false;
-  if (signin && !Path(*signin, "page", true, &result.signin_page, "signin.", reason)) return false;
+  if (!ParseSignIn(*parsed, result.account, &result, reason)) return false;
+  const bool signin = parsed->Find("signin") != nullptr;
   if (!ParseRefresh(*parsed, result.account, &result.refresh, reason)) return false;
   if (!ParseRuntime(*parsed, &result.runtime, reason) || !ParseTitles(*parsed, &result.titles, &result.default_title, reason) ||
       !ParseFiles(*parsed, &result.files, reason) || !ParseIni(*parsed, result, &result.ini, reason) ||

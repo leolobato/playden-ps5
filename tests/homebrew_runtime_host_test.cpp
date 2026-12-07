@@ -12510,6 +12510,91 @@ void AgeStatusAnHour(const fs::path& status) {
   CHECK(::utimes(status.c_str(), times) == 0);
 }
 
+// A pack with a sign-in exchange: a token pasted from the publisher's page becomes a sign-in on the console. A paste
+// the exchange refuses is never stored as it is, even when it holds a stage field; a sign-in copied from Playden for
+// Mac (holding the long-lived field) skips the exchange.
+void ExchangesPastedPublisherTokenAtSignIn() {
+  PublisherFixture f;
+  auto manifest = PublisherManifest("220");
+  manifest = [&] {
+    auto text = manifest;
+    const std::string stage = R"("stage_fields": ["token"],)";
+    text.insert(text.find(stage) + stage.size(), R"( "stage_extra_fields": ["renew"],)");
+    const std::string signin = R"("signin": { "page": "page/index.html" },)";
+    text.replace(text.find(signin), signin.size(), R"("signin": { "page": "page/index.html", "exchange": {
+      "token_field": "token", "auth_url": "https://accounts.example.test/auth",
+      "auth_form": { "client_id": "desktop" }, "token_url": "https://accounts.example.test/token",
+      "token_form": { "grant_type": "authorization_code", "client_secret": "pack-secret" },
+      "fields": ["token", "renew"],
+      "display": { "url": "https://accounts.example.test/me", "list": "people", "field": "name" } } },)");
+    return text;
+  }();
+  Write(f.pack / "stage.json", manifest, 0644);
+  struct Server {
+    std::mutex mutex;
+    std::vector<std::string> urls;
+    long auth_status = 302;
+  };
+  auto server = std::make_shared<Server>();
+  f.config.publisher_refresh = [server](const PublisherRefreshRequest& request) {
+    std::lock_guard<std::mutex> lock(server->mutex);
+    server->urls.push_back(request.url);
+    PublisherRefreshAnswer answer;
+    answer.reached = true;
+    if (request.url == "https://accounts.example.test/auth") {
+      CHECK(request.body == "client_id=desktop&token=QnJvd3NlclRva2VuMTIzNDU2");
+      answer.status = server->auth_status;
+      answer.headers = {{"Location", "app:///done?code=one-time-code"}};
+    } else if (request.url == "https://accounts.example.test/token") {
+      CHECK(request.body.find("&code=one-time-code") != std::string::npos);
+      answer.status = 200;
+      answer.body = R"({"token":"bmV3dG9rZW4xMjM=","renew":"long-lived-renewal","other":"x"})";
+    } else {
+      answer.status = 200;
+      answer.body = R"({"people":[{"name":"Pilot"}]})";
+    }
+    return answer;
+  };
+  RuntimeHost host(f.config);
+  f.host = &host;
+  f.PrepareReady(host);
+  const std::string pasted = "Pretty-print\n{\"token\":\"QnJvd3NlclRva2VuMTIzNDU2\",\"expires_in\":14399}";
+
+  // Refused at step A: the paste holds a usable stage field, but nothing is stored.
+  server->auth_status = 400;
+  auto outcome = host.SubmitPublisherSignInNow(Publisher::kRockstar, R"({"token":"QnJvd3NlclRva2VuMTIzNDU2"})",
+                                               std::chrono::seconds(30));
+  CHECK(!outcome.ok && outcome.message.find("It may be old") != std::string::npos);
+  CHECK(!fs::exists(f.accounts / "publisher-account-rockstar.v1"));
+  CHECK(f.Logged("publisher sign-in publisher=rockstar exchange step=code status=400 reason=no_code"));
+
+  // Exchanged: the answer's fields and the name are kept.
+  server->auth_status = 302;
+  outcome = host.SubmitPublisherSignInNow(Publisher::kRockstar, pasted, std::chrono::seconds(30));
+  CHECK(outcome.ok && outcome.display == "Pilot");
+  {
+    std::lock_guard<std::mutex> lock(server->mutex);
+    CHECK(server->urls.size() == 4);
+  }
+  const auto stored = Read(f.accounts / "publisher-account-rockstar.v1");
+  CHECK(stored.find(R"("blob":{"token":"bmV3dG9rZW4xMjM=","renew":"long-lived-renewal","name":"Pilot"})") !=
+        std::string::npos);
+  CHECK(f.Logged("publisher sign-in publisher=rockstar exchange ok display=1"));
+  CHECK(!f.Logged("QnJvd3NlclRva2VuMTIzNDU2") && !f.Logged("one-time-code") && !f.Logged("bmV3dG9rZW4xMjM=") &&
+        !f.Logged("long-lived-renewal") && !f.Logged("pack-secret") && !f.Logged("example.test"));
+
+  // A sign-in copied from Playden for Mac: stored as it is, no call.
+  outcome = host.SubmitPublisherSignInNow(
+      Publisher::kRockstar, R"({"token":"bWFjdG9rZW4xMjM=","renew":"mac-renewal","name":"Mac"})",
+      std::chrono::seconds(30));
+  CHECK(outcome.ok && outcome.display == "Mac");
+  {
+    std::lock_guard<std::mutex> lock(server->mutex);
+    CHECK(server->urls.size() == 4);
+  }
+  host.Shutdown();
+}
+
 void RenewsPublisherSignInBeforePlayAndOnCheck() {
   PublisherFixture f;
   auto server = std::make_shared<RenewalServer>();
@@ -14669,6 +14754,7 @@ int main(int argc, char** argv) {
   LinkedRecipeAppliesUnderItsAlias();
   StagesPublisherGameAndPlaysWithAccount();
   RenewsPublisherSignInBeforePlayAndOnCheck();
+  ExchangesPastedPublisherTokenAtSignIn();
   RenewsPublisherSignInOnSchedule();
   RefusedPublisherSignInIsRenewedOnce();
   RefusedFreshSignInKeepsTheAccount();

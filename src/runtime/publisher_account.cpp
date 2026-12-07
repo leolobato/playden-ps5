@@ -272,6 +272,181 @@ std::string Rewrite(const Value& blob, const std::vector<std::pair<std::string, 
   return out + "}";
 }
 
+void AppendFormParam(std::string_view name, std::string_view value, std::string* body) {
+  if (!body->empty()) *body += '&';
+  AppendUrlEncoded(name, body);
+  *body += '=';
+  AppendUrlEncoded(value, body);
+}
+
+std::string_view TrimSpace(std::string_view text) {
+  const auto space = [](char c) { return c == ' ' || c == '\t' || c == '\r' || c == '\n'; };
+  while (!text.empty() && space(text.front())) text.remove_prefix(1);
+  while (!text.empty() && space(text.back())) text.remove_suffix(1);
+  return text;
+}
+
+// A short-lived token a publisher page shows: 16-4096 token characters.
+bool PastedTokenValue(std::string_view value) {
+  return value.size() >= 16 && value.size() <= 4096 &&
+         std::all_of(value.begin(), value.end(), [](unsigned char c) { return TokenChar(c); });
+}
+
+// A sign-in's long-lived field (account.stage_extra_fields) that a renewal can send: 1-8192 printable characters
+// without spaces. The same rule decides whether a paste already holds one and whether step B gave one.
+bool LongLivedValue(std::string_view value) {
+  return !value.empty() && value.size() <= 8192 &&
+         std::all_of(value.begin(), value.end(), [](unsigned char c) { return c > 0x20 && c < 0x7f; });
+}
+
+bool HoldsLongLivedField(const Value& object, const std::vector<std::string>& names) {
+  return std::any_of(names.begin(), names.end(), [&](const std::string& name) {
+    const auto* value = object.Find(name);
+    return value && value->is_string() && LongLivedValue(value->text());
+  });
+}
+
+// The JSON object in a paste: a phone's select-all may copy text around it. Empty when there is none.
+std::string_view PastedObject(std::string_view paste) {
+  const auto open = paste.find('{');
+  const auto close = paste.rfind('}');
+  return open != std::string_view::npos && close != std::string_view::npos && close > open
+             ? paste.substr(open, close - open + 1)
+             : std::string_view();
+}
+
+// A bare token copied with its quotes: straight, or the curly ones a phone's keyboard or notes app may add.
+std::string_view Unquoted(std::string_view text) {
+  if (text.size() >= 2 && text.front() == '"' && text.back() == '"') return text.substr(1, text.size() - 2);
+  static constexpr std::string_view kOpen = "\xE2\x80\x9C", kClose = "\xE2\x80\x9D";
+  if (text.size() >= kOpen.size() + kClose.size() && text.substr(0, kOpen.size()) == kOpen &&
+      text.substr(text.size() - kClose.size()) == kClose)
+    return text.substr(kOpen.size(), text.size() - kOpen.size() - kClose.size());
+  return text;
+}
+
+enum class Pasted { kToken, kPublisherError, kUnreadable };
+
+// The token in a paste: the page's JSON answer (a phone's select-all may copy text around it), or the bare token,
+// quoted or not. An answer without the token that names an error is the publisher asking for a sign-in first.
+Pasted ReadPastedToken(std::string_view paste, const std::string& token_field, std::string* token) {
+  paste = TrimSpace(paste);
+  if (const auto object = PastedObject(paste); !object.empty()) {
+    json::Limits limits;
+    limits.max_bytes = 64 * 1024;
+    limits.max_depth = 8;
+    WipedJson parsed;
+    parsed.value = json::Parse(object, limits);
+    if (!parsed.value || !parsed.value->is_object()) return Pasted::kUnreadable;
+    const auto* value = parsed.value->Find(token_field);
+    if (value && value->is_string() && PastedTokenValue(value->text())) {
+      *token = value->text();
+      return Pasted::kToken;
+    }
+    return value || !parsed.value->Find("error") ? Pasted::kUnreadable : Pasted::kPublisherError;
+  }
+  paste = Unquoted(paste);
+  if (!PastedTokenValue(paste)) return Pasted::kUnreadable;
+  *token = std::string(paste);
+  return Pasted::kToken;
+}
+
+int HexValue(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return -1;
+}
+
+// The code parameter of a redirect address (query or fragment), percent-decoded; *error when the redirect names an
+// error instead. Empty when there is none or it isn't 1-2048 printable characters without spaces.
+std::string RedirectCode(std::string_view location, bool* error) {
+  *error = false;
+  std::string code;
+  const auto start = location.find_first_of("?#");
+  if (start == std::string_view::npos) return code;
+  auto params = location.substr(start + 1);
+  while (!params.empty()) {
+    const auto end = params.find_first_of("&#");
+    const auto param = params.substr(0, end);
+    params = end == std::string_view::npos ? std::string_view() : params.substr(end + 1);
+    const auto equals = param.find('=');
+    const auto name = param.substr(0, equals);
+    if (name == "error") *error = true;
+    if (name != "code" || equals == std::string_view::npos || !code.empty()) continue;
+    const auto raw = param.substr(equals + 1);
+    bool malformed = false;
+    code.reserve(raw.size());
+    for (std::size_t i = 0; i < raw.size(); ++i) {
+      if (raw[i] != '%') {
+        code += raw[i] == '+' ? ' ' : raw[i];
+      } else if (i + 2 < raw.size() && HexValue(raw[i + 1]) >= 0 && HexValue(raw[i + 2]) >= 0) {
+        code += static_cast<char>(HexValue(raw[i + 1]) * 16 + HexValue(raw[i + 2]));
+        i += 2;
+      } else {
+        malformed = true;
+      }
+    }
+    if (malformed) code += ' ';  // not usable below
+  }
+  // A redirect naming an error and a code is not one Playden trusts.
+  const bool usable = !*error && !code.empty() && code.size() <= 2048 &&
+                      std::all_of(code.begin(), code.end(), [](unsigned char c) { return c > 0x20 && c < 0x7f; });
+  if (!usable) ZeroizeSecret(code);
+  return code;
+}
+
+// Wipes an answer's body and headers when it goes.
+struct WipedAnswer {
+  PublisherRefreshAnswer answer;
+  ~WipedAnswer() {
+    ZeroizeSecret(answer.body);
+    for (auto& [name, value] : answer.headers) ZeroizeSecret(value);
+  }
+};
+
+// Sends a request and wipes it: its headers and body hold secrets.
+void Send(const PublisherRefreshTransport& transport, PublisherRefreshRequest& request, WipedAnswer* out) {
+  if (transport) out->answer = transport(request);
+  for (auto& [name, value] : request.headers) ZeroizeSecret(value);
+  ZeroizeSecret(request.body);
+}
+
+// The account name the display lookup gives; "" when it fails or the name isn't one Playden keeps.
+std::string LookUpDisplay(const PublisherSignInDisplaySpec& display, const std::string& bearer,
+                          const PublisherRefreshTransport& transport) {
+  PublisherRefreshRequest request;
+  request.url = display.url;
+  request.headers = display.headers;
+  request.headers.emplace_back("Authorization", "Bearer " + bearer);
+  request.timeout_ms = kPublisherExchangeDisplayTimeoutMs;
+  WipedAnswer reply;
+  Send(transport, request, &reply);
+  if (!reply.answer.reached || reply.answer.status != 200) return {};
+  json::Limits limits;
+  limits.max_bytes = 256 * 1024;
+  limits.max_values = 20000;
+  limits.max_depth = 15;
+  WipedJson parsed;
+  parsed.value = json::Parse(reply.answer.body, limits);
+  if (!parsed.value || !parsed.value->is_object()) return {};
+  const auto* list = FindField(*parsed.value, display.list);
+  if (!list || !list->is_array()) return {};
+  for (const auto& item : list->array()) {
+    if (!item.is_object()) continue;
+    if (!display.where_field.empty()) {
+      const auto* match = item.Find(display.where_field);
+      if (!match || !match->is_string() || match->text() != display.where_value) continue;
+    }
+    const auto* name = item.Find(display.field);
+    if (!name || !name->is_string()) return {};
+    const auto& text = name->text();
+    const bool control = std::any_of(text.begin(), text.end(), [](unsigned char c) { return c < 0x20 || c == 0x7f; });
+    return text.empty() || text.size() > kMaxDisplayBytes || control ? std::string() : text;
+  }
+  return {};
+}
+
 }  // namespace
 
 const char* PublisherRefreshResultName(PublisherRefreshResult result) {
@@ -326,6 +501,167 @@ bool AcceptPublisherCredential(const std::string& state_root, Publisher publishe
   if (!Write(state_root, publisher, text, reason)) return false;
   if (display) *display = name;
   return true;
+}
+
+
+bool PublisherSignInNeedsExchange(std::string_view paste, const PublisherStageManifest& manifest) {
+  if (!manifest.signin_exchange) return false;
+  json::Limits limits;
+  limits.max_bytes = std::max<std::size_t>(manifest.account.max_bytes, 1);
+  limits.max_values = 16000;
+  limits.max_depth = 15;
+  WipedJson parsed;
+  parsed.value = json::Parse(PastedObject(paste), limits);
+  return !parsed.value || !parsed.value->is_object() ||
+         !HoldsLongLivedField(*parsed.value, manifest.account.stage_extra_fields);
+}
+
+PublisherSignInExchange ExchangePublisherSignIn(std::string_view paste, const PublisherSignInExchangeSpec& exchange,
+                                                const PublisherAccountSpec& account,
+                                                const PublisherRefreshTransport& transport) {
+  PublisherSignInExchange result;
+  const auto& name = account.name;
+  const auto fail = [&](std::string message, std::string log) {
+    result.message = std::move(message);
+    result.log = std::move(log);
+    return result;
+  };
+  const auto status = [](const PublisherRefreshAnswer& answer) {
+    return answer.reached ? std::to_string(answer.status) : std::string("none");
+  };
+  const auto unreachable = "Playden couldn't reach " + name + ". Check your PS5's connection, then send it again.";
+
+  std::string token;
+  struct WipeText {
+    std::string& text;
+    ~WipeText() { ZeroizeSecret(text); }
+  } wipe_token{token};
+  switch (ReadPastedToken(paste, exchange.token_field, &token)) {
+    case Pasted::kToken: break;
+    case Pasted::kPublisherError:
+      return fail(name + " asked you to sign in first. Sign in, then open the " + name + " sign-in again.",
+                  "exchange step=paste reason=publisher_error");
+    case Pasted::kUnreadable:
+      return fail("That isn't what " + name + " shows. Open the " + name + " sign-in again and copy the whole page.",
+                  "exchange step=paste reason=unreadable");
+  }
+
+  // Step A: the token for a code, read from the redirect.
+  std::string code;
+  WipeText wipe_code{code};
+  {
+    PublisherRefreshRequest request;
+    request.url = exchange.auth_url;
+    request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+    for (const auto& [param, value] : exchange.auth_form) AppendFormParam(param, value, &request.body);
+    AppendFormParam(exchange.token_field, token, &request.body);
+    request.timeout_ms = kPublisherExchangeCodeTimeoutMs;
+    WipedAnswer reply;
+    Send(transport, request, &reply);
+    if (!reply.answer.reached) return fail(unreachable, "exchange step=code status=none");
+    bool error = false;
+    if (reply.answer.status >= 300 && reply.answer.status < 400)
+      for (const auto& [header, value] : reply.answer.headers)
+        if (SameText(header, "location")) {
+          code = RedirectCode(value, &error);
+          break;
+        }
+    if (code.empty())
+      return fail(name + " didn't take that sign-in. It may be old: open the " + name +
+                      " sign-in again and copy the new page.",
+                  "exchange step=code status=" + status(reply.answer) +
+                      (error ? " reason=refused" : " reason=no_code"));
+  }
+
+  // Step B: the code for the tokens.
+  std::vector<std::pair<std::string, std::string>> kept;  // field -> JSON text
+  struct WipeList {
+    std::vector<std::pair<std::string, std::string>>& list;
+    ~WipeList() {
+      for (auto& [field, value] : list) ZeroizeSecret(value);
+    }
+  } wipe_kept{kept};
+  std::string bearer;
+  WipeText wipe_bearer{bearer};
+  {
+    PublisherRefreshRequest request;
+    request.url = exchange.token_url;
+    request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+    for (const auto& [param, value] : exchange.token_form) AppendFormParam(param, value, &request.body);
+    AppendFormParam("code", code, &request.body);
+    ZeroizeSecret(code);
+    request.timeout_ms = kPublisherExchangeTokenTimeoutMs;
+    WipedAnswer reply;
+    Send(transport, request, &reply);
+    if (!reply.answer.reached) return fail(unreachable, "exchange step=token status=none");
+    const auto refused = name + " refused the sign-in. Open the " + name + " sign-in again and send it once more.";
+    if (reply.answer.status != 200) return fail(refused, "exchange step=token status=" + status(reply.answer));
+    // The answer holds more than the sign-in keeps (an id token, for one): only the kept part must fit max_bytes.
+    json::Limits limits;
+    limits.max_bytes = 64 * 1024;
+    limits.max_values = 16000;
+    limits.max_depth = 15;
+    WipedJson parsed;
+    parsed.value = json::Parse(reply.answer.body, limits);
+    if (!parsed.value || !parsed.value->is_object() || !UniqueKeys(*parsed.value))
+      return fail(refused, "exchange step=token status=200 reason=not_json");
+    for (const auto& field : exchange.fields) {
+      const auto* value = parsed.value->Find(field);
+      if (!value) continue;
+      std::string text;
+      text.reserve(value->text().size() + 64);  // grows once at most, so no partial copy is freed unwiped
+      Serialize(*value, text);
+      kept.emplace_back(field, std::move(text));
+    }
+    const auto* stage = FirstString(*parsed.value, account.stage_fields);
+    const auto* extra = FirstString(*parsed.value, account.stage_extra_fields);
+    const auto kept_field = [&](const Value* value, const std::vector<std::string>& names) {
+      return std::any_of(names.begin(), names.end(), [&](const std::string& field) {
+        return parsed.value->Find(field) == value &&
+               std::find(exchange.fields.begin(), exchange.fields.end(), field) != exchange.fields.end();
+      });
+    };
+    if (!stage || !StageValueMatches(stage->text(), account) || !kept_field(stage, account.stage_fields) || !extra ||
+        !LongLivedValue(extra->text()) || !kept_field(extra, account.stage_extra_fields))
+      return fail(refused, "exchange step=token status=200 reason=fields");
+    bearer = stage->text();
+  }
+
+  // The name is a nicety: without one the account shows no name.
+  std::string display;
+  if (exchange.display && !account.display_fields.empty()) display = LookUpDisplay(*exchange.display, bearer, transport);
+  ZeroizeSecret(bearer);
+
+  // Built in place, in storage sized up front: no copy of a token is left in freed memory.
+  std::size_t size = 2;
+  for (const auto& [field, value] : kept) size += JsonString(field).size() + value.size() + 2;
+  const auto name_member = display.empty() ? std::string()
+                                           : "," + JsonString(account.display_fields.front()) + ':' + JsonString(display);
+  std::string blob;
+  blob.reserve(size + name_member.size());
+  blob += '{';
+  for (const auto& [field, value] : kept) {
+    if (blob.size() > 1) blob += ',';
+    blob += JsonString(field);
+    blob += ':';
+    blob += value;
+  }
+  // The name is left out when the answer already has that field, or when it would make the sign-in too large.
+  const bool named = !name_member.empty() && blob.size() > 1 && blob.size() + name_member.size() + 1 <= account.max_bytes &&
+                     std::none_of(kept.begin(), kept.end(), [&](const auto& entry) {
+                       return entry.first == account.display_fields.front();
+                     });
+  if (named) blob += name_member;
+  blob += '}';
+  if (blob.size() > account.max_bytes) {
+    ZeroizeSecret(blob);
+    return fail(name + " refused the sign-in. Open the " + name + " sign-in again and send it once more.",
+                "exchange step=token status=200 reason=too_large");
+  }
+  result.ok = true;
+  result.blob = std::move(blob);
+  result.log = std::string("exchange ok display=") + (named ? "1" : "0");
+  return result;
 }
 
 PublisherAccount LoadPublisherAccount(const std::string& state_root, Publisher publisher) {
