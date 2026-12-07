@@ -270,11 +270,12 @@ int main(int argc, char** argv) {
     }
   }
 
-  // The pinned releases: Rockstar's archive and Ubisoft Connect's console archive.
-  CHECK(PinnedPublisherReleases().size() == 2);
-  CHECK(PinnedPublisherRelease(Publisher::kRockstar)->archive == "playden-rgschost-20261202.10.tzst");
-  CHECK(PinnedPublisherRelease(Publisher::kUbisoft)->archive == "playden-ubisoft-ps5-20261202.10.tzst");
-  CHECK(std::string(kPublisherPackVersion) == "20261202.10");
+  // The pinned releases: Rockstar's archive and the Ubisoft Connect and EA console archives.
+  CHECK(PinnedPublisherReleases().size() == 3);
+  CHECK(PinnedPublisherRelease(Publisher::kRockstar)->archive == "playden-rgschost-20261207.1.tzst");
+  CHECK(PinnedPublisherRelease(Publisher::kUbisoft)->archive == "playden-ubisoft-ps5-20261207.1.tzst");
+  CHECK(PinnedPublisherRelease(Publisher::kEA)->archive == "playden-ea-ps5-20261207.1.tzst");
+  CHECK(std::string(kPublisherPackVersion) == "20261207.1");
   // dependencies.lock.json (read by the upload tool) pins the same pack.
   if (argc > 1) {
     playden::steam::json::Limits limits;
