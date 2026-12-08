@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#include "ea/api.h"
+
+#include "steam/backend/json.h"
+#include "steam/secret.h"
+
+#include <cstdio>
+#include <memory>
+#include <utility>
+
+namespace playden::ea {
+namespace {
+
+namespace json = steam::json;
+
+constexpr json::Limits kAnswerLimits{8 * 1024 * 1024, 32, 400'000, 256 * 1024};
+
+void AppendJsonString(std::string& out, std::string_view text) {
+  out.push_back('"');
+  for (const char c : text) {
+    const auto u = static_cast<unsigned char>(c);
+    switch (c) {
+      case '"': out += "\\\""; break;
+      case '\\': out += "\\\\"; break;
+      case '\n': out += "\\n"; break;
+      case '\r': out += "\\r"; break;
+      case '\t': out += "\\t"; break;
+      default:
+        if (u < 0x20) {
+          char escaped[8];
+          std::snprintf(escaped, sizeof(escaped), "\\u%04x", u);
+          out += escaped;
+        } else {
+          out.push_back(c);
+        }
+    }
+  }
+  out.push_back('"');
+}
+
+std::string Text(const json::Value* object, std::string_view key) {
+  if (!object || !object->is_object()) return {};
+  const auto* value = object->Find(key);
+  return value && value->is_string() ? value->text() : std::string();
+}
+
+bool Bool(const json::Value* object, std::string_view key) {
+  if (!object || !object->is_object()) return false;
+  const auto* value = object->Find(key);
+  return value && value->is_bool() && value->boolean();
+}
+
+std::string LowerAscii(std::string_view text) {
+  std::string out(text);
+  for (auto& c : out)
+    if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+  return out;
+}
+
+// The answer's data.<field>, or a status when there is none: GraphQL errors with no data are kGraphql, or
+// kUnauthorized when one says the token is missing or no good.
+ApiStatus DataField(const std::optional<json::Value>& root, std::string_view field, const json::Value** out) {
+  *out = nullptr;
+  if (!root || !root->is_object()) return ApiStatus::kMalformed;
+  const auto* data = root->Find("data");
+  if (data && data->is_object()) {
+    const auto* value = data->Find(field);
+    if (value && !value->is_null()) {
+      *out = value;
+      return ApiStatus::kOk;
+    }
+  }
+  const auto* errors = root->Find("errors");
+  if (errors && errors->is_array() && !errors->array().empty()) {
+    for (const auto& error : errors->array()) {
+      const auto message = LowerAscii(Text(&error, "message"));
+      const auto* extensions = error.is_object() ? error.Find("extensions") : nullptr;
+      const auto code = LowerAscii(Text(extensions, "code"));
+      if (message.find("unauthor") != std::string::npos || message.find("authenticat") != std::string::npos ||
+          message.find("token") != std::string::npos || code.find("unauthor") != std::string::npos ||
+          code.find("unauthenticated") != std::string::npos)
+        return ApiStatus::kUnauthorized;
+    }
+    return ApiStatus::kGraphql;
+  }
+  return ApiStatus::kMalformed;
+}
+
+const char kOwnedGamesQuery[] =
+    "query getOwnedGames($next: String, $limit: Int, $type: [GameProductType!]!, $storefronts: "
+    "[UserGameProductStorefront!], $platforms: [GamePlatform!]!) { me { ownedGameProducts(storefronts: $storefronts, "
+    "paging: {limit: $limit, next: $next}, productFound: true, orderBy: {field: NAME, direction: ASC}, type: $type, "
+    "downloadableOnly: false, platforms: $platforms) { next totalCount items { originOfferId status product { id name "
+    "downloadable gameSlug baseItem(availabilities: [VISIBLE]) { title gameType } } } } } }";
+
+const char kLegacyOffersQuery[] =
+    "query getLegacyCatalogDefs($offerIds: [String!]!) { legacyOffers(offerIds: $offerIds) { offerId: id contentId "
+    "displayName installationDirectory executePathOverride installCheckOverride executeParameters softwareId "
+    "softwarePlatform downloadPackageType dipManifestRelativePath processorArchitecture isDownloadable downloads { "
+    "downloadType version gameVersion } } }";
+
+}  // namespace
+
+Transport ClientTransport(std::string ca_bundle) {
+  auto client = std::make_shared<steam::HttpClient>(std::move(ca_bundle));
+  return [client](const steam::HttpRequest& request, const std::atomic<bool>& cancel) {
+    return client->Perform(request, cancel);
+  };
+}
+
+const char* ApiStatusName(ApiStatus status) {
+  switch (status) {
+    case ApiStatus::kOk: return "ok";
+    case ApiStatus::kNetwork: return "network";
+    case ApiStatus::kUnauthorized: return "unauthorized";
+    case ApiStatus::kHttp: return "http";
+    case ApiStatus::kGraphql: return "graphql";
+    case ApiStatus::kMalformed: return "malformed";
+    case ApiStatus::kCanceled: return "canceled";
+  }
+  return "malformed";
+}
+
+std::string GraphqlBody(std::string_view operation, std::string_view query, std::string_view variables_json) {
+  std::string body = "{\"operationName\":";
+  AppendJsonString(body, operation);
+  body += ",\"query\":";
+  AppendJsonString(body, query);
+  body += ",\"variables\":";
+  body += variables_json.empty() ? std::string_view("{}") : variables_json;
+  body += "}";
+  return body;
+}
+
+CallResult CallServiceLayer(Transport& transport, std::string_view access_token, std::string_view body,
+                            const std::atomic<bool>& cancel) {
+  CallResult result;
+  steam::HttpRequest request;
+  request.method = steam::HttpMethod::kPost;
+  request.url = kServiceLayerUrl;
+  request.headers.emplace_back("Authorization", "Bearer " + std::string(access_token));
+  request.headers.emplace_back("Content-Type", "application/json");
+  request.headers.emplace_back("Accept", "application/json");
+  request.body.assign(body.begin(), body.end());
+  request.timeout_ms = 30'000;
+  request.connect_timeout_ms = 10'000;
+  request.max_response_bytes = 8 * 1024 * 1024;
+  auto response = transport(request, cancel);
+  for (auto& [name, value] : request.headers) steam::ZeroizeSecret(value);
+  if (cancel.load()) {
+    result.status = ApiStatus::kCanceled;
+    return result;
+  }
+  if (!response.ok()) {
+    result.status = response.error == steam::HttpError::kCanceled ? ApiStatus::kCanceled : ApiStatus::kNetwork;
+    return result;
+  }
+  result.http_status = response.status_code;
+  result.body.assign(response.body.begin(), response.body.end());
+  if (response.status_code == 401) {
+    result.status = ApiStatus::kUnauthorized;
+  } else if (response.status_code != 200) {
+    result.status = ApiStatus::kHttp;
+  } else {
+    result.status = ApiStatus::kOk;
+  }
+  return result;
+}
+
+std::string OwnedGamesBody(std::string_view next, std::uint32_t limit) {
+  std::string variables = "{\"limit\":" + std::to_string(limit);
+  if (!next.empty()) {
+    variables += ",\"next\":";
+    AppendJsonString(variables, next);
+  }
+  variables +=
+      ",\"type\":[\"DIGITAL_FULL_GAME\",\"PACKAGED_FULL_GAME\"],\"storefronts\":[\"EA\",\"STEAM\",\"EPIC\"],"
+      "\"platforms\":[\"PC\"]}";
+  return GraphqlBody("getOwnedGames", kOwnedGamesQuery, variables);
+}
+
+OwnedGamesPage ParseOwnedGames(std::string_view body) {
+  OwnedGamesPage page;
+  const auto root = json::Parse(body, kAnswerLimits);
+  const json::Value* me = nullptr;
+  page.status = DataField(root, "me", &me);
+  if (page.status != ApiStatus::kOk) return page;
+  const auto* products = me->is_object() ? me->Find("ownedGameProducts") : nullptr;
+  if (!products || !products->is_object()) {
+    page.status = ApiStatus::kMalformed;
+    return page;
+  }
+  page.next = Text(products, "next");
+  if (const auto* total = products->Find("totalCount"); total && total->AsUint64()) page.total = *total->AsUint64();
+  const auto* items = products->Find("items");
+  if (!items || !items->is_array()) {
+    page.status = ApiStatus::kMalformed;
+    return page;
+  }
+  for (const auto& item : items->array()) {
+    OwnedProduct owned;
+    owned.offer_id = Text(&item, "originOfferId");
+    owned.status = Text(&item, "status");
+    const auto* product = item.is_object() ? item.Find("product") : nullptr;
+    owned.name = Text(product, "name");
+    owned.slug = Text(product, "gameSlug");
+    owned.downloadable = Bool(product, "downloadable");
+    const auto* base = product && product->is_object() ? product->Find("baseItem") : nullptr;
+    owned.base_title = Text(base, "title");
+    if (owned.offer_id.empty()) continue;  // a product with no Origin offer can't be downloaded
+    page.items.push_back(std::move(owned));
+  }
+  return page;
+}
+
+std::string LegacyOffersBody(const std::vector<std::string>& offer_ids) {
+  std::string variables = "{\"offerIds\":[";
+  for (std::size_t i = 0; i < offer_ids.size(); ++i) {
+    if (i) variables.push_back(',');
+    AppendJsonString(variables, offer_ids[i]);
+  }
+  variables += "]}";
+  return GraphqlBody("getLegacyCatalogDefs", kLegacyOffersQuery, variables);
+}
+
+LegacyOffersResult ParseLegacyOffers(std::string_view body) {
+  LegacyOffersResult result;
+  const auto root = json::Parse(body, kAnswerLimits);
+  const json::Value* offers = nullptr;
+  result.status = DataField(root, "legacyOffers", &offers);
+  if (result.status != ApiStatus::kOk) return result;
+  if (!offers->is_array()) {
+    result.status = ApiStatus::kMalformed;
+    return result;
+  }
+  for (const auto& value : offers->array()) {
+    if (!value.is_object()) continue;
+    LegacyOffer offer;
+    offer.offer_id = Text(&value, "offerId");
+    offer.content_id = Text(&value, "contentId");
+    offer.display_name = Text(&value, "displayName");
+    offer.installation_directory = Text(&value, "installationDirectory");
+    offer.execute_path_override = Text(&value, "executePathOverride");
+    offer.install_check_override = Text(&value, "installCheckOverride");
+    offer.execute_parameters = Text(&value, "executeParameters");
+    offer.software_id = Text(&value, "softwareId");
+    offer.software_platform = Text(&value, "softwarePlatform");
+    offer.download_package_type = Text(&value, "downloadPackageType");
+    offer.dip_manifest_relative_path = Text(&value, "dipManifestRelativePath");
+    offer.processor_architecture = Text(&value, "processorArchitecture");
+    offer.downloadable = Bool(&value, "isDownloadable");
+    if (const auto* downloads = value.Find("downloads"); downloads && downloads->is_array()) {
+      for (const auto& download : downloads->array()) {
+        OfferBuild build;
+        build.version = Text(&download, "version");
+        build.game_version = Text(&download, "gameVersion");
+        build.download_type = Text(&download, "downloadType");
+        offer.downloads.push_back(std::move(build));
+      }
+    }
+    if (offer.offer_id.empty()) continue;
+    result.offers.push_back(std::move(offer));
+  }
+  return result;
+}
+
+std::string InstallRelativePath(std::string_view ea_path) {
+  std::string_view rest = ea_path;
+  if (!rest.empty() && rest.front() == '[') {
+    // "[<registry value that holds the install folder>]<path below it>"
+    const auto close = rest.find(']');
+    if (close == std::string_view::npos) return {};
+    const auto key = LowerAscii(rest.substr(1, close - 1));
+    if (key.rfind("hkey_", 0) != 0) return {};
+    rest = rest.substr(close + 1);
+  }
+  std::string out;
+  out.reserve(rest.size());
+  for (const char c : rest) out.push_back(c == '\\' ? '/' : c);
+  while (!out.empty() && out.front() == '/') out.erase(out.begin());
+  if (out.empty() || out.find(':') != std::string::npos) return {};
+  std::size_t start = 0;
+  while (start <= out.size()) {
+    auto slash = out.find('/', start);
+    if (slash == std::string::npos) slash = out.size();
+    const auto part = std::string_view(out).substr(start, slash - start);
+    if (part.empty() || part == "." || part == "..") return {};
+    start = slash + 1;
+  }
+  return out;
+}
+
+}  // namespace playden::ea

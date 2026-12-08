@@ -1,0 +1,110 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+// EA's service aggregation layer (the GraphQL endpoint the EA app reads): the account's games, their catalog
+// definitions (content ID, program, install folder). Every call carries the player's EA access token (the publisher account's sign-in, runtime/publisher_account.h). Built on
+// steam::HttpClient, so neither the token, the addresses nor the answers enter a log.
+
+#include "steam/backend/http_client.h"
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace playden::ea {
+
+inline constexpr char kServiceLayerUrl[] = "https://service-aggregation-layer.juno.ea.com/graphql";
+
+using Transport = std::function<steam::HttpResponse(const steam::HttpRequest&, const std::atomic<bool>&)>;
+Transport ClientTransport(std::string ca_bundle);
+
+enum class ApiStatus {
+  kOk,
+  kNetwork,       // no HTTP answer
+  kUnauthorized,  // 401, or a GraphQL error that says the token is missing, invalid or expired
+  kHttp,          // another HTTP status
+  kGraphql,       // an answer with errors and no usable data
+  kMalformed,     // an answer Playden can't read
+  kCanceled,
+};
+const char* ApiStatusName(ApiStatus status);
+
+// The JSON body of a GraphQL POST: operationName, query and variables (a JSON object, written by the caller).
+std::string GraphqlBody(std::string_view operation, std::string_view query, std::string_view variables_json);
+
+struct CallResult {
+  ApiStatus status = ApiStatus::kNetwork;
+  long http_status = 0;
+  std::string body;  // the answer, when there was one; never logged
+};
+// POSTs a GraphQL body with "Authorization: Bearer <token>". 401 is kUnauthorized; other non-200 statuses are kHttp.
+CallResult CallServiceLayer(Transport& transport, std::string_view access_token, std::string_view body,
+                            const std::atomic<bool>& cancel);
+
+// --- The account's games ---------------------------------------------------------------------------------------
+
+struct OwnedProduct {
+  std::string offer_id;    // the game's Origin offer ID ("Origin.OFR.50.0001452"): what every later call names
+  std::string name;        // the product's name
+  std::string slug;        // the game's slug ("titanfall-2")
+  std::string base_title;  // the base game's title, when the product names one
+  std::string status;      // the account's status for it ("ACTIVE", ...)
+  bool downloadable = false;
+};
+
+struct OwnedGamesPage {
+  ApiStatus status = ApiStatus::kMalformed;
+  std::vector<OwnedProduct> items;
+  std::string next;  // the next page's cursor; empty on the last page
+  std::uint64_t total = 0;
+};
+
+inline constexpr std::uint32_t kOwnedGamesPageSize = 100;
+// One page of the account's PC full games from EA's own store, Steam and Epic (`next` empty: the first page).
+std::string OwnedGamesBody(std::string_view next, std::uint32_t limit = kOwnedGamesPageSize);
+OwnedGamesPage ParseOwnedGames(std::string_view body);
+
+// --- Catalog definitions ---------------------------------------------------------------------------------------
+
+struct OfferBuild {
+  std::string version;        // the download's version
+  std::string game_version;   // the game's own version, when EA lists it
+  std::string download_type;  // "LIVE", ...
+};
+
+struct LegacyOffer {
+  std::string offer_id;
+  std::string content_id;              // "1039093": what the game's installerdata.xml and the EA stand-in name
+  std::string display_name;
+  std::string installation_directory;  // the folder name the EA app installs into ("Titanfall2")
+  std::string execute_path_override;   // the program, as the EA app writes it ("[HKEY_...\Install Dir]Titanfall2.exe")
+  std::string install_check_override;  // the file whose presence means "installed", in the same form
+  std::string execute_parameters;
+  std::string software_id;
+  std::string software_platform;       // "PCWIN"
+  std::string download_package_type;   // "DownloadInPlace", ...
+  std::string dip_manifest_relative_path;  // "__Installer/installerdata.xml"
+  std::string processor_architecture;
+  bool downloadable = false;
+  std::vector<OfferBuild> downloads;
+};
+
+struct LegacyOffersResult {
+  ApiStatus status = ApiStatus::kMalformed;
+  std::vector<LegacyOffer> offers;
+};
+
+// At most kMaxOffersPerCall offer IDs per call.
+inline constexpr std::size_t kMaxOffersPerCall = 100;
+std::string LegacyOffersBody(const std::vector<std::string>& offer_ids);
+LegacyOffersResult ParseLegacyOffers(std::string_view body);
+
+// Turns "[HKEY_LOCAL_MACHINE\SOFTWARE\Respawn\Titanfall2\Install Dir]Titanfall2.exe" (or a plain relative path) into
+// the path below the install folder, with '/' separators ("Titanfall2.exe"). Empty when it can't (an absolute path,
+// "..", another root).
+std::string InstallRelativePath(std::string_view ea_path);
+
+}  // namespace playden::ea
