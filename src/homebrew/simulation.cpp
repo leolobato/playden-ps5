@@ -1026,7 +1026,7 @@ std::string action_label(const std::string& key) {
         {"compat-filter-partial", "Partial"}, {"compat-filter-broken", "Broken"}, {"compat-filter-refused", "Refused"},
         {"compat-filter-unlisted", "Untested"}, {"compat-picker", "Compatibility"}, {"store-picker", "Store"}, {"compat-notes", "Compatibility notes"}, {"compat-notes-close", "Close"},
         {"drm-notices", "DRM and anti-cheat…"}, {"drm-notices-close", "Close"},
-        {"store-filter-any", "Any"}, {"store-filter-steam", "Steam"}, {"store-filter-gog", "GOG"}, {"store-filter-epic", "Epic"}, {"store-filter-imported", "Imported"},
+        {"store-filter-any", "Any"}, {"store-filter-steam", "Steam"}, {"store-filter-gog", "GOG"}, {"store-filter-epic", "Epic"}, {"store-filter-ea", "EA"}, {"store-filter-imported", "Imported"},
         {"divider", ""},
         {"sort-name", "Name"}, {"sort-recent-played", "Recently played"}, {"sort-recent-added", "Recently added"},
         {"sort-playtime", "Playtime"}, {"sort-install-size", "Install size"}, {"filter-installed", "Installed"},
@@ -2226,6 +2226,8 @@ std::vector<GameId> Simulation::manage_list(ManageTab tab) const {
         // Epic without its features.txt line has no runner to update, move or delete its games' files: they stay off
         // every list, so an uninstall can't remove the title and leave the files.
         if (id.store == Store::kEpic && !epic_store_enabled_) continue;
+        // EA has no runner yet (its games are imported): its library lists games, never installations.
+        if (id.store == Store::kEa) continue;
         // Move: imported games have their own Copy/Move into Playden; Move from lists one drive's games.
         if (tab == ManageTab::Move && !Traits(id.store).downloads) continue;
         if (tab == ManageTab::Move && !manage_move_from_id_.empty() && installation.volume_id != manage_move_from_id_) continue;
@@ -4675,6 +4677,7 @@ bool Simulation::startup_undecided() const {
     // With GOG or Epic, saved sign-ins restore before Startup offers to sign in.
     if (gog_store_enabled_ && state_.account(Store::kGog).authentication == AuthState::Restoring) return true;
     if (epic_store_enabled_ && state_.account(Store::kEpic).authentication == AuthState::Restoring) return true;
+    if (ea_store_enabled_ && state_.account(Store::kEa).authentication == AuthState::Restoring) return true;
     // Only a store's first answer counts: a later refresh (an import from the welcome) leaves the welcome up.
     return std::any_of(loading_sources_.begin(), loading_sources_.end(), [this](Store store) {
         return store != Store::kSteam && !answered_sources_.count(store);
@@ -4822,8 +4825,9 @@ void Simulation::UpdateAccount(AccountUpdate update) {
             // The player signed out: its saved library went with it. An expiry keeps everything.
             account.last_sync = 0;
             account.cache_available = false;
+            // EA's sign-out comes from Publishers: the controller signs this store out too (Signing out, then Signed out).
             if (update.store == Store::kGog) forget_gog_games();
-            else if (update.store == Store::kEpic) forget_epic_games();
+            else if (update.store == Store::kEpic || update.store == Store::kEa) forget_store_games(update.store);
         }
         if (update.authentication == AuthState::SignedIn || update.authentication == AuthState::Offline) {
             if (update.store == Store::kGog) {
@@ -6239,6 +6243,13 @@ bool Simulation::ApplyOrganization(std::uint64_t account, PersistenceLoadToken t
     apply_organization_snapshot(merged);
     // Epic without its features.txt line: a saved Epic scope or store filter would leave the Library empty, or waiting
     // for Epic collections that never come, so the Library opens on All with any store instead.
+    // EA without its features.txt line: the same for an EA scope or store filter.
+    if (!ea_store_enabled_) {
+        const bool ea_scope = state_.library.scope == "ea";
+        if (ea_scope) state_.library.scope = "all";
+        if (state_.library.filters.erase("store-ea") > 0 || ea_scope)
+            reconcile_applied_organization_selection(state_.navigation.selected_game_id);
+    }
     if (!epic_store_enabled_) {
         const bool epic_scope = state_.library.scope == "epic" || state_.library.scope.rfind("epic-collection:", 0) == 0;
         if (epic_scope) state_.library.scope = "all";
@@ -11853,7 +11864,7 @@ void Simulation::rebuild_view() {
             return added;
         };
         heading("Stores");
-        const bool other_stores = gog_store_enabled_ || epic_store_enabled_;
+        const bool other_stores = gog_store_enabled_ || epic_store_enabled_ || ea_store_enabled_;
         auto& account = add("settings-account", RowKind::Action, other_stores ? "Steam" : "Account", "account");
         account.value = state_.account().display_name;
         account.subtitle = state_.account().authentication == AuthState::Offline ? "Cached library · Offline"
@@ -11873,6 +11884,12 @@ void Simulation::rebuild_view() {
             auto& epic = add("settings-store-epic", RowKind::Action, "Epic", "epic-account");
             epic.value = state_.account(Store::kEpic).display_name;
             epic.subtitle = epic_row_subtitle();
+        }
+        if (ea_store_enabled_) {
+            // Signed in once, under Publishers: the row opens that account's sheet.
+            auto& ea = add("settings-store-ea", RowKind::Action, "EA", "publisher-account:ea");
+            ea.value = state_.account(Store::kEa).display_name;
+            ea.subtitle = ea_row_subtitle();
         }
         // Online play (online-steam): a notification as an Online game starts, naming the Steam account it signed in as.
         if (live() && rt::OnlineSteamEnabled()) {
@@ -15075,7 +15092,7 @@ void Simulation::activate() {
                 state_.account(Store::kEpic).authentication = AuthState::SigningOut;
             } else {
                 state_.account(Store::kEpic) = {};
-                forget_epic_games();
+                forget_store_games(Store::kEpic);
             }
         }
         else if (pending_destructive_action_ == "account-switch") {
@@ -18639,6 +18656,12 @@ void Simulation::SetGogStoreEnabled(bool enabled) {
     rebuild_view();
 }
 
+void Simulation::SetEaStoreEnabled(bool enabled) {
+    if (ea_store_enabled_ == enabled) return;
+    ea_store_enabled_ = enabled;
+    rebuild_view();
+}
+
 void Simulation::SetEpicStoreEnabled(bool enabled) {
     if (epic_store_enabled_ == enabled) return;
     epic_store_enabled_ = enabled;
@@ -18652,8 +18675,8 @@ void Simulation::SetStoreInstalls(Store store, bool enabled) {
 
 bool Simulation::StoreInstalls(Store store) const {
     if (const auto found = store_installs_.find(store); found != store_installs_.end()) return found->second;
-    // GOG and Epic installs come when their store services enable them.
-    return store != Store::kGog && store != Store::kEpic;
+    // GOG and Epic installs come when their store services enable them. EA has none yet: its games are imported.
+    return store != Store::kGog && store != Store::kEpic && store != Store::kEa;
 }
 
 std::string Simulation::gog_row_subtitle() const {
@@ -18787,6 +18810,19 @@ void Simulation::forget_gog_games() {
     else if (state_.navigation.route == Route::Library && state_.navigation.modals.empty()) reconcile_library_selection(state_);
 }
 
+std::string Simulation::ea_row_subtitle() const {
+    const auto& account = state_.account(Store::kEa);
+    switch (account.authentication) {
+        case AuthState::SignedIn: return !live() || account.last_sync > 0 ? "Signed in · Synced" : "Signed in";
+        case AuthState::Offline: return "Offline · Cached library";
+        case AuthState::Restoring: return "Restoring your sign-in…";
+        case AuthState::SigningOut: return "Signing out…";
+        case AuthState::Expired:
+        case AuthState::Failed: return account.error.empty() ? std::string("Sign in under Publishers") : account.error;
+        default: return "Sign in under Publishers";
+    }
+}
+
 std::string Simulation::epic_row_subtitle() const {
     const auto& account = state_.account(Store::kEpic);
     switch (account.authentication) {
@@ -18899,18 +18935,18 @@ void Simulation::end_epic_sign_in() {
     }
 }
 
-void Simulation::forget_epic_games() {
+void Simulation::forget_store_games(Store store) {
     const auto kept = [this](GameId id) {
         return std::any_of(state_.installations.begin(), state_.installations.end(),
                            [id](const Installation& item) { return item.game_id == id; }) ||
                std::any_of(state_.jobs.begin(), state_.jobs.end(), [id](const Job& job) { return job.game_id == id; });
     };
     const auto before = state_.games.size();
-    std::erase_if(state_.games, [&](const Game& game) { return game.id.store == Store::kEpic && !kept(game.id); });
+    std::erase_if(state_.games, [&](const Game& game) { return game.id.store == store && !kept(game.id); });
     // The signed-out account's collections go with its library: known to be none until the next account's come, so a
     // chosen one falls back now and another account never sees them.
-    std::erase_if(state_.store_collections, [](const StoreCollection& value) { return value.store == Store::kEpic; });
-    state_.store_collections_known.insert(Store::kEpic);
+    std::erase_if(state_.store_collections, [store](const StoreCollection& value) { return value.store == store; });
+    state_.store_collections_known.insert(store);
     if (reconcile_store_collection_scope(state_)) save_profile();
     if (state_.games.size() == before) {
         if (state_.navigation.route == Route::Library && state_.navigation.modals.empty())

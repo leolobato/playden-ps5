@@ -22,6 +22,7 @@
 #include "runtime/game_settings.h"
 #include "runtime/settings_storage.h"
 #include "runtime/writable_folders.h"
+#include "homebrew/ea_wiring.hpp"
 #include "homebrew/runtime_host.hpp"
 #include "homebrew/program_icon.hpp"
 #include "homebrew/sharing_service.hpp"
@@ -1350,6 +1351,16 @@ int main() {
             return std::nullopt;
         };
         const auto epic = playden::homebrew::MakeEpicServices(std::move(epic_config));
+        // The EA store (ea-store line): its account is the EA publisher account the runtime host keeps.
+        playden::homebrew::EaWiringConfig ea_config;
+        ea_config.enabled = features.ea_store;
+        ea_config.ca_bundle = paths.trust_store;
+        ea_config.log_directory = log_root;
+        ea_config.library_storage = &library_storage;
+        ea_config.runtime = runtime_host.get();
+        const auto ea = playden::homebrew::MakeEaServices(std::move(ea_config));
+        if (features.ea_store && !ea)
+            playden::app::AppendLogLine(log_root, "launch.log", "ea-store off: the runtime services are unavailable");
         // Workshop items (#856) go into the game's bottle; none until the runtime host knows the game's installs.
         const auto workshop_bottle = [host = runtime_host.get()](std::uint32_t app) -> std::optional<std::string> {
             if (!host) return std::nullopt;
@@ -1446,6 +1457,7 @@ int main() {
         stores.Add(std::make_unique<playden::stores::SteamDetailsSource>(app_details));
         if (gog) gog->Register(stores, simulation);
         if (epic) epic->Register(stores, simulation);
+        if (ea) ea->Register(stores, simulation);
         // Imported games: imports.json next to installs.json in the runtime state folder; their
         // folders in /data/playden-import and playden/import on each drive (a drive counts while mounted).
         // Recipe files from a paired browser, and the playden/recipe.json in a game's folder when it is added: kept through the

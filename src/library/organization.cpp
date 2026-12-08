@@ -107,9 +107,11 @@ bool BuiltInScope(const std::string& value) {
   return value == "all" || value == "favorites" || value == "hidden";
 }
 
-// The Library rails of installed games and of each store's games (Steam, GOG, Epic, imported): scopes, never collection IDs.
+// The Library rails of installed games and of each store's games (Steam, GOG, Epic, EA, imported): scopes, never
+// collection IDs. An older build reads a scope it doesn't know ("ea") as "all".
 bool RailScope(const std::string& value) {
-  return value == "installed" || value == "steam" || value == "gog" || value == "epic" || value == "imported";
+  return value == "installed" || value == "steam" || value == "gog" || value == "epic" || value == "ea" ||
+         value == "imported";
 }
 
 // A store's own collection (#536): "steam-collection:<id>", "gog-tag:<id>" or "epic-collection:<id>"
@@ -133,7 +135,8 @@ bool ValidSort(const std::string& value) {
 
 // The Library's Store filter: one store's games only ("store-imported" for imported ones). Version 2 only.
 bool StoreFilter(const std::string& value) {
-  return value == "store-steam" || value == "store-gog" || value == "store-epic" || value == "store-imported";
+  return value == "store-steam" || value == "store-gog" || value == "store-epic" || value == "store-ea" ||
+         value == "store-imported";
 }
 
 // The Compatibility filter: how the community's compatibility list has a game, or "unlisted".
