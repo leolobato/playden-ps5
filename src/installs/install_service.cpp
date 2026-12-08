@@ -93,10 +93,10 @@ std::vector<InstallRequest> ParseInstallRequests(const std::string& text) {
       id = token();
     }
     if (malformed || id.empty() || !token().empty() || malformed) continue;
-    if (id.rfind("gog-", 0) == 0 || id.rfind("epic-", 0) == 0) {
-      // A GOG or Epic game by its key: install, uninstall or cancel, as a Steam game.
+    if (id.rfind("gog-", 0) == 0 || id.rfind("epic-", 0) == 0 || id.rfind("ea-", 0) == 0) {
+      // A GOG, Epic or EA game by its key: install, uninstall or cancel, as a Steam game.
       const auto game = ParseKey(id);
-      if (!game || (game->store != Store::kGog && game->store != Store::kEpic)) continue;
+      if (!game || (game->store != Store::kGog && game->store != Store::kEpic && game->store != Store::kEa)) continue;
       request.game = *game;
       requests.push_back(std::move(request));
       continue;

@@ -22,10 +22,10 @@ namespace playden::web {
 // A game the Files tab offers, as the controller reports it. No path comes from a request: a request names a game's
 // id and one of its roots, and these fields say where those are.
 struct FileGame {
-  std::string id;    // "steam-220", "gog-<product id>", "epic-<catalog item id>", "local-<uuid>"
+  std::string id;    // "steam-220", "gog-<product id>", "epic-<catalog item id>", "ea-<content id>", "local-<uuid>"
   std::string name;
-  std::string kind;  // FileGameKind: "steam", "gog", "epic" or "imported"
-  std::uint32_t app = 0;  // a Steam game's app ID; 0: none (GOG, Epic and imported games)
+  std::string kind;  // FileGameKind: "steam", "gog", "epic", "ea" or "imported"
+  std::uint32_t app = 0;  // a Steam game's app ID; 0: none (GOG, Epic, EA and imported games)
   std::string bottle;       // the private bottle (holding drive_c), as this process opens it; empty: none yet
   std::string game_folder;  // the game's folder, as this process opens it; empty: not installed
   std::string game_folder_shown;  // the same, as the console names it
@@ -39,11 +39,13 @@ struct FileGame {
   std::optional<std::string> physx_needed;          // needs PhysX: the version, empty when it isn't known
 };
 
-// The page's name for a game's store: "imported" for a game the player added, else the store's own ("steam", "gog", "epic").
+// The page's name for a game's store: "imported" for a game the player added, else the store's own ("steam", "gog",
+// "epic", "ea").
 inline const char* FileGameKind(Store store) {
   switch (store) {
     case Store::kGog: return "gog";
     case Store::kEpic: return "epic";
+    case Store::kEa: return "ea";
     case Store::kLocal: return "imported";
     case Store::kSteam: break;
   }

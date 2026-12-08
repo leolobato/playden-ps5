@@ -727,8 +727,8 @@ bool UsesGeneratedLaunch(const GameRecipe& recipe);
 // locks nothing. With graphics "dxvk", BuildEffectiveSettings adds kDxvkOverrides.
 // A Steam game's generated recipe id, "steam-<app id>-auto" (playden::GeneratedRecipeId).
 std::string GeneratedRecipeId(std::uint32_t app_id);
-// "steam-<app id>-auto", "gog-<product id>-auto", "epic-<catalog item id>-auto" or "local-<uuid>-auto"; the GOG, Epic
-// and Local ones name a valid game.
+// "steam-<app id>-auto", "gog-<product id>-auto", "epic-<catalog item id>-auto", "ea-<content id>-auto" or
+// "local-<uuid>-auto"; the GOG, Epic, EA and Local ones name a valid game.
 bool IsGeneratedRecipeId(std::string_view id);
 // A generated recipe set up with older defaults for its engine (DefaultsRevision) takes the current ones from its
 // program's files: arguments, graphics and what those imply. Its id, version and programs stay, and what the player
