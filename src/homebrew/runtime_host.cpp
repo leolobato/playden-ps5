@@ -4435,6 +4435,14 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     const auto cached = c.install_publishers.find(record.install_id);
     return cached != c.install_publishers.end() && cached->second.listed_by.has_value();
   }();
+  // And a game whose recipe took the pack's program after it was prepared (AdoptPublisherProgram): its next Play
+  // starts that program, unless the player chose one (GTA IV, #1471: Steam's stub only starts an installer).
+  const bool publisher_program_candidate =
+      usual && !refresh_player_preset && applied && rt::IsGeneratedRecipeId(applied->id) &&
+      record.launch_entry_id != rt::kPublisherEntryId && !saved.overrides.count("launch_option") &&
+      !saved.overrides.count("program") &&
+      std::any_of(applied->launch_entries.begin(), applied->launch_entries.end(),
+                  [](const rt::LaunchEntry& entry) { return entry.id == rt::kPublisherEntryId; });
   // A community recipe never changes in place, but DRM system calls = Automatic can follow a page read since: only
   // when the title takes the switch, the row is left at Automatic, and the published profile disagrees with the page.
   const bool drm_candidate = [&] {
@@ -4472,7 +4480,8 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     return names_launcher != EpicSignIn(c, record, {});
   }();
   const bool refresh_recipe = usual && !refresh_player_preset && c.kit && applied && saved.revision == record.settings_revision &&
-                              ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate)) ||
+                              ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate ||
+                                                          publisher_program_candidate)) ||
                                drm_candidate || epic_candidate);
   bool refresh_armed = false;
   bool refresh_steps_ran = false;
@@ -4621,6 +4630,7 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     if (refresh_recipe)
       Log("settings refresh app=" + std::to_string(record.runtime_number) + " publishes again: the profile from recipe " +
           record.recipe_id + " differs from the published one" + (publisher_candidate ? " (Ubisoft Connect)" : "") +
+          (publisher_program_candidate ? " (the publisher's program)" : "") +
           (drm_candidate ? " store_drm=" + record.store_drm : std::string()) +
           (epic_candidate ? " (Epic sign-in)" : ""));
   }
@@ -9022,18 +9032,28 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
     return chosen ? std::string()
                   : "The " + name + " game program " + program + " is missing or not a Windows program; verify the download.";
   }
+  // A program of the other architecture (GTA IV's 32-bit game after Steam's 64-bit stub, #1471) becomes the recipe's,
+  // as a program the player picks does: every title runs wine-wow64, so the title needs no new preparation. A recipe
+  // the player's own program starts keeps its architecture.
   if (architecture != recipe->architecture) {
     Log("publisher program app=" + std::to_string(record.runtime_number) + " program=" + program + " architecture=" +
-        architecture + " recipe=" + recipe->architecture);
-    return chosen ? std::string()
-                  : "The " + name + " game program " + program + " is " + (architecture == "pe64" ? "64-bit" : "32-bit") +
-                        " but this game's PS5 title was made for another program. Remove the PS5 title and prepare the "
-                        "game again.";
+        architecture + " recipe=" + recipe->architecture + (chosen ? " (kept for the player's program)" : ""));
+    if (chosen) return {};
   }
   auto amended = *recipe;
   auto& entries = amended.launch_entries;
+  // A recipe has one architecture: Steam's entries of the other one go, as they do from a recipe prepared with the
+  // program (the stub stays a choice of Program).
+  const bool other = architecture != recipe->architecture;
+  amended.architecture = architecture;
   entries.erase(std::remove_if(entries.begin(), entries.end(),
-                               [](const rt::LaunchEntry& entry) { return entry.id == rt::kPublisherEntryId; }),
+                               [&](const rt::LaunchEntry& entry) {
+                                 if (entry.id == rt::kPublisherEntryId) return true;
+                                 if (!other) return false;
+                                 const auto path = steam::RelativeGamePath(entry.executable);
+                                 return !path || rt::GameProgramArchitecture(HostPath(record.install_path).string(),
+                                                                             *path) != architecture;
+                               }),
                 entries.end());
   const auto slash = program.rfind('/');
   rt::LaunchEntry entry{rt::kPublisherEntryId, slash == std::string::npos ? program : program.substr(slash + 1), program,

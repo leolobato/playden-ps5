@@ -261,21 +261,25 @@ int main(int argc, char** argv) {
                                                                 : order(kPublisherPackVersion);
       CHECK(order(pin.version) < newest);
       previous[pin.release.publisher] = order(pin.version);
-      CHECK(pin.release.archive == std::string(pin.release.publisher == Publisher::kUbisoft ? "playden-ubisoft-ps5-"
-                                                                                            : "playden-rgschost-") +
-                                       pin.version + ".tzst");
+      const char* prefix = pin.release.publisher == Publisher::kUbisoft ? "playden-ubisoft-ps5-"
+                           : pin.release.publisher == Publisher::kEA    ? "playden-ea-ps5-"
+                                                                        : "playden-rgschost-";
+      CHECK(pin.release.archive == std::string(prefix) + pin.version + ".tzst");
       CHECK(!PinnedPublisherRelease(pin.release.publisher) ||
             pin.release.archive != PinnedPublisherRelease(pin.release.publisher)->archive);
       CHECK(pin.release.sha256.size() == 64 && pin.release.tree_sha256.size() == 64 && pin.release.size > 0);
     }
+    // Every publisher this build pins keeps an earlier pack, so a console offline with only the one before still plays.
+    for (const auto& pinned : PinnedPublisherReleases())
+      CHECK(previous.count(pinned.publisher));
   }
 
   // The pinned releases: Rockstar's archive and the Ubisoft Connect and EA console archives.
   CHECK(PinnedPublisherReleases().size() == 3);
-  CHECK(PinnedPublisherRelease(Publisher::kRockstar)->archive == "playden-rgschost-20261207.1.tzst");
-  CHECK(PinnedPublisherRelease(Publisher::kUbisoft)->archive == "playden-ubisoft-ps5-20261207.1.tzst");
-  CHECK(PinnedPublisherRelease(Publisher::kEA)->archive == "playden-ea-ps5-20261207.1.tzst");
-  CHECK(std::string(kPublisherPackVersion) == "20261207.1");
+  CHECK(PinnedPublisherRelease(Publisher::kRockstar)->archive == "playden-rgschost-20261208.1.tzst");
+  CHECK(PinnedPublisherRelease(Publisher::kUbisoft)->archive == "playden-ubisoft-ps5-20261208.1.tzst");
+  CHECK(PinnedPublisherRelease(Publisher::kEA)->archive == "playden-ea-ps5-20261208.1.tzst");
+  CHECK(std::string(kPublisherPackVersion) == "20261208.1");
   // dependencies.lock.json (read by the upload tool) pins the same pack.
   if (argc > 1) {
     playden::steam::json::Limits limits;

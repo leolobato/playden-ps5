@@ -153,9 +153,9 @@ class PublisherUploadTests(unittest.TestCase):
     def test_the_lock_names_the_pinned_pack(self):
         lock = json.loads((ROOT / 'dependencies.lock.json').read_text())
         pack = lock['publisher_pack']
-        self.assertEqual(pack['version'], '20261207.1')
-        self.assertEqual(list(pack['archives']), ['playden-rgschost-20261207.1.tzst', 'playden-ubisoft-ps5-20261207.1.tzst',
-                                                  'playden-ea-ps5-20261207.1.tzst'])
+        self.assertEqual(pack['version'], '20261208.1')
+        self.assertEqual(list(pack['archives']), ['playden-rgschost-20261208.1.tzst', 'playden-ubisoft-ps5-20261208.1.tzst',
+                                                  'playden-ea-ps5-20261208.1.tzst'])
 
 
 if __name__ == '__main__':

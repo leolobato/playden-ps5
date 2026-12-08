@@ -14183,6 +14183,26 @@ void PublisherProgramStartsAFreshlyPreparedGame() {
     host.Shutdown();
   }
   {
+    // GTA IV (#1471): Steam's only entry is a 64-bit stub that starts the Rockstar Games Launcher installer as a second
+    // process, and the pack names the 32-bit game in a subfolder. The game is the program that starts, and the recipe
+    // takes its architecture: the 64-bit stub isn't kept as a second entry.
+    PublisherProgramFixture p("GTAIV/GTAIV.exe");
+    std::string pe32(0x80 + 26, '\0');
+    pe32[0] = 'M'; pe32[1] = 'Z'; pe32[0x3c] = 0x40; pe32[0x40] = 'P'; pe32[0x41] = 'E';
+    pe32[0x44] = 0x4c; pe32[0x45] = 0x01; pe32[0x40 + 24] = 0x0b; pe32[0x40 + 25] = 0x01;
+    Write(p.game / "GTAIV/GTAIV.exe", pe32 + "gtaiv", 0644);
+    RuntimeHost host(p.f.config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    const auto done = PublisherProgramFixture::Prepared(host);
+    CHECK(done.installs.size() == 1 && done.installs[0].state == PreparationState::kReady);
+    CHECK(done.installs[0].launch_entry_id == "publisher" && done.installs[0].launch_path == "GTAIV/GTAIV.exe");
+    CHECK(done.generated_recipes.size() == 1 && done.generated_recipes[0].launch_entries.size() == 1);
+    CHECK(done.generated_recipes[0].launch_entries[0].executable == "GTAIV/GTAIV.exe");
+    CHECK(done.generated_recipes[0].architecture == "pe32" && done.generated_recipes[0].runtime == "wine-wow64");
+    host.Shutdown();
+  }
+  {
     // A program the pack names but the game lacks: refused, saying which.
     PublisherProgramFixture p("Game/game64.exe", false);
     RuntimeHost host(p.f.config);
@@ -14197,7 +14217,7 @@ void PublisherProgramStartsAFreshlyPreparedGame() {
 }
 
 // A game prepared before its pack named a program gets it on the next Play: the recipe lists it
-// first, and the next settings update starts it, unless the player chose a program.
+// first, and that Play starts it, unless the player chose a program.
 void PublisherProgramReachesAPreparedGame() {
   {
     PublisherProgramFixture p("");
@@ -14214,7 +14234,7 @@ void PublisherProgramReachesAPreparedGame() {
     RuntimeHost host(p.f.config);
     CHECK(host.Start());
     WaitFor(host, [](const RuntimeSnapshot& s) { return Started(s) && !s.generated_recipes.empty(); });
-    // Play with unchanged settings: the recipe gets the program (and keeps its id and version).
+    // Play with unchanged settings: the recipe gets the program (and keeps its id and version), and the title starts it.
     auto played = PublisherProgramFixture::Played(host);
     CHECK(played.generated_recipes.size() == 1 && played.generated_recipes[0].launch_entries.size() == 2);
     CHECK(played.generated_recipes[0].launch_entries[0].id == "publisher");
@@ -14223,7 +14243,7 @@ void PublisherProgramReachesAPreparedGame() {
     const auto saved_recipe = Read(p.f.fixture.root / "data/runtime-state/recipe-steam-4300-auto.json");
     CHECK(saved_recipe.find("Game/game64.exe") != std::string::npos);
     CHECK(p.f.Logged("publisher program app=4300 program=Game/game64.exe added to recipe=steam-4300-auto"));
-    // A settings update publishes it as the program that starts.
+    // A settings update keeps it as the program that starts.
     GameSettingsRecord record;
     record.revision = played.installs[0].settings_revision + 1;
     (*p.saved)[4300] = record;
@@ -14241,6 +14261,47 @@ void PublisherProgramReachesAPreparedGame() {
     const auto reloaded = WaitFor(restarted, [](const RuntimeSnapshot& s) { return Started(s) && !s.generated_recipes.empty(); });
     CHECK(reloaded.generated_recipes[0].launch_entries[0].id == "publisher");
     restarted.Shutdown();
+  }
+  {
+    // GTA IV (#1471): prepared while the pack named no program, so from Steam's 64-bit stub, which only starts the
+    // Rockstar Games Launcher's installer. The newer pack names the 32-bit game: the next Play starts it, without
+    // preparing the game again.
+    PublisherProgramFixture p("");
+    std::string pe32(0x80 + 26, '\0');
+    pe32[0] = 'M'; pe32[1] = 'Z'; pe32[0x3c] = 0x40; pe32[0x40] = 'P'; pe32[0x41] = 'E';
+    pe32[0x44] = 0x4c; pe32[0x45] = 0x01; pe32[0x40 + 24] = 0x0b; pe32[0x40 + 25] = 0x01;
+    Write(p.game / "GTAIV/GTAIV.exe", pe32 + "gtaiv", 0644);
+    {
+      RuntimeHost host(p.f.config);
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+      const auto done = PublisherProgramFixture::Prepared(host);
+      CHECK(done.installs.size() == 1 && done.installs[0].launch_path == "Start.exe");
+      CHECK(done.generated_recipes.size() == 1 && done.generated_recipes[0].architecture == "pe64");
+      host.Shutdown();
+    }
+    p.WriteManifest("GTAIV/GTAIV.exe");
+    RuntimeHost host(p.f.config);
+    CHECK(host.Start());
+    WaitFor(host, [](const RuntimeSnapshot& s) { return Started(s) && !s.generated_recipes.empty(); });
+    CHECK(host.SubmitPublisherSignInNow(Publisher::kRockstar, R"({"token":"c2VjcmV0dG9rZW4=","name":"Player"})",
+                                        std::chrono::seconds(30)).ok);
+    auto played = PublisherProgramFixture::Played(host);
+    if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+    CHECK(!played.play_refusals.count(4300));
+    CHECK(played.generated_recipes.size() == 1 && played.generated_recipes[0].architecture == "pe32");
+    CHECK(played.generated_recipes[0].launch_entries[0].id == "publisher" &&
+          played.generated_recipes[0].launch_entries[0].executable == "GTAIV/GTAIV.exe");
+    // Steam's 64-bit stub can't stay in a 32-bit recipe (it is still a choice of Program).
+    CHECK(played.generated_recipes[0].launch_entries.size() == 1);
+    CHECK(played.installs[0].launch_entry_id == "publisher" && played.installs[0].launch_path == "GTAIV/GTAIV.exe");
+    CHECK(played.installs[0].settings_revision == 0);
+    CHECK(p.f.Logged("program switch app=4300 from=launch-1:Start.exe to=publisher:GTAIV/GTAIV.exe"));
+    CHECK(p.f.Logged("differs from the published one (the publisher's program)"));
+    const auto profile = Read(p.f.fixture.root / "data/playden/games/steam-4300/library/profiles/playden-steam-4300.profile");
+    CHECK(profile.find("\narchitecture = pe32\n") != std::string::npos);
+    CHECK(profile.find("GTAIV.exe") != std::string::npos && profile.find("Start.exe") == std::string::npos);
+    host.Shutdown();
   }
   {
     // The player's saved choice of Steam's entry stays.
