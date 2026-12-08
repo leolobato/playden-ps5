@@ -365,6 +365,9 @@ struct RuntimeInstallView {
   // A publisher whose files Playden places in the game folder (RuntimeSnapshot::publishers),
   // found in the game's files; nothing for other games.
   std::optional<runtime::Publisher> publisher;
+  // The pack's key for the game (RuntimePublisherView::listed_titles): its runtime number, or the Steam app ID of the
+  // title an EA copy from another store was found under by its content IDs. 0 without a publisher.
+  std::uint32_t publisher_listed_as = 0;
 };
 
 // Work on a prepared game's files, run while its PS5 title is stopped.

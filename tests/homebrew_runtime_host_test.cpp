@@ -13324,6 +13324,125 @@ void ImportedEaCopyIsServedByItsContentIds() {
   }
 }
 
+// The pack decides an imported EA copy by its content IDs, so a newer pack decides again while Playden runs: a copy
+// an earlier pack didn't list is served at its next Play, with the pack's DLL overrides in its published profile.
+// Removed while no pack can be loaded, what Playden placed still leaves the player's folder, from its record. A pack
+// program the copy doesn't have gives way to the one its installerdata.xml names.
+void ImportedEaCopyFollowsItsPack() {
+  // Without a program the player chose, and with one (the import's).
+  for (const bool picked : {false, true}) {
+    PublisherFixture f;
+    if (picked) {
+      // As the import does: the player's program, which stays the default when the pack's program is added.
+      GameSettingsRecord saved;
+      saved.revision = 1;
+      saved.overrides["launch_option"] = "program";
+      saved.overrides["program"] = "Bin/Game.exe";
+      f.config.settings_record = [saved](const playden::GameId&) { return std::optional<GameSettingsRecord>(saved); };
+    }
+    const auto earlier = f.fixture.root / "earlier-pack";
+    fs::create_directories(earlier);
+    const auto stage = [](const std::string& vars) {
+      return R"({ "version": 1,
+    "titles": { "1237970": { "arch": "x64", "args": "", "program": "Titanfall2.exe", "dll_overrides": "wintrust=n,b",
+                             "vars": { )" + vars + R"( } } },
+    "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ],
+    "ini": { "target": "standin.ini", "lines": ["app=${app}"] }
+  })";
+    };
+    Write(earlier / "stage.json", stage(R"("title": "Titanfall 2")"), 0644);
+    Write(earlier / "wintrust.dll", "stand-in", 0644);
+    Write(f.pack / "stage.json", stage(R"("content_ids": "1039093")"), 0644);
+    Write(f.pack / "wintrust.dll", "stand-in", 0644);
+    // 0: an earlier pack that lists no content IDs, 1: this build's pack, 2: none.
+    auto which = std::make_shared<std::atomic<int>>(0);
+    f.config.publisher_release = [pack = f.pack, earlier, which](Publisher publisher) {
+      if (publisher != Publisher::kEA || which->load() == 2) return PublisherReleaseResult{false, {}, "no pack"};
+      if (which->load() == 0) return PublisherReleaseResult{true, earlier.string(), {}, "20261101.1"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    const auto folder = f.fixture.root / fs::path(kImportedRoot).relative_path();
+    WriteImportedGame(folder);
+    Write(folder / "__Installer/installerdata.xml", R"(<?xml version="1.0" encoding="utf-8"?>
+  <DiPManifest version="4.0">
+    <contentIDs><contentID>1039093</contentID></contentIDs>
+    <gameTitles><gameTitle locale="en_US">Titanfall 2</gameTitle></gameTitles>
+  </DiPManifest>
+  )", 0644);
+    RuntimeHost host(f.config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    const auto number = *host.RuntimeNumberFor(playden::GameId::Local(kImportedId));
+    const auto app = std::to_string(number);
+    host.Prepare(ImportedRequest(number, kImportedRoot));
+    const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+      return !s.preparing_app &&
+             (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    CHECK(!ready.refusals.count(number) && ready.installs.size() == 1 && !ready.installs[0].publisher);
+    CHECK(f.Logged("publisher app=" + app + " publisher=ea left as it is: the pack lists none of content_ids=1039093"));
+    CHECK(!fs::exists(folder / "Bin/wintrust.dll"));
+    const auto profiles = f.fixture.root / ("data/playden/games/local-" + std::string(kImportedId) + "/library/profiles");
+    const auto profile = [&] {
+      std::string text;
+      std::error_code error;
+      for (fs::directory_iterator it(profiles, error), end; !error && it != end; it.increment(error))
+        if (it->path().extension() == ".profile") text += Read(it->path());
+      return text;
+    };
+    CHECK(profile().find("wintrust=n,b") == std::string::npos);
+
+    // This build's pack arrives (its download finished): the next Play serves the copy.
+    which->store(1);
+    host.RefreshPublishers();
+    WaitFor(host, [](const RuntimeSnapshot& s) {
+      // The copy shows as the pack's game (its markers) once the check found the pack, before any Play.
+      return s.installs.size() == 1 && s.installs[0].publisher == Publisher::kEA &&
+             s.installs[0].publisher_listed_as == 1237970;
+    }, 30);
+    host.Play(number);
+    const auto played = WaitFor(host, [number](const RuntimeSnapshot& s) {
+      return s.handoff_ready || s.play_refusals.count(number);
+    }, 30);
+    if (played.play_refusals.count(number)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(number).c_str());
+    CHECK(played.handoff_ready);
+    CHECK(f.Logged("publisher app=" + app + " publisher=ea folder=Bin content_ids=1039093 listed_as=1237970"));
+    // The pack names the program where Steam's copy has it; this copy has it where its installerdata.xml says.
+    CHECK(f.Logged("publisher program app=" + app + " program=Titanfall2.exe not in this copy: installerdata.xml names Bin/Game.exe"));
+    CHECK(Read(folder / "Bin/wintrust.dll") == "stand-in");
+    CHECK(Read(folder / "Bin/standin.ini") == "app=1237970\r\n");
+    CHECK(profile().find("wintrust=n,b") != std::string::npos);
+    const auto served = host.Snapshot();
+    CHECK(served.installs.size() == 1 && served.installs[0].publisher == Publisher::kEA &&
+          served.installs[0].publisher_listed_as == 1237970);
+
+    host.Shutdown();
+
+    // Playden starts again without a pack, and the PS5 title is removed: the stand-in leaves the folder; the game's own
+    // files stay.
+    which->store(2);
+    f.config.removal_confirm_polls = 3;
+    f.config.removal_poll_interval = std::chrono::milliseconds(1);
+    f.config.unregister_title = [fixture = &f.fixture](const std::string&, const std::string&) {
+      fixture->registered = false; fixture->submitted = false;
+      return TitleRemoverResult{true, 0, "answered"};
+    };
+    RuntimeHost restarted(f.config);
+    CHECK(restarted.Start());
+    CHECK(WaitFor(restarted, Started).kit_available);
+    const auto before = restarted.Snapshot().removals_handled;
+    restarted.Remove(number, false);
+    const auto removed =
+        WaitFor(restarted, [before](const RuntimeSnapshot& s) { return s.removals_handled > before; }, 60);
+    if (removed.removal_failures.count(number))
+      std::fprintf(stderr, "Remove: %s\n", removed.removal_failures.at(number).c_str());
+    CHECK(removed.installs.empty());
+    CHECK(!fs::exists(folder / "Bin/wintrust.dll") && !fs::exists(folder / "Bin/standin.ini"));
+    CHECK(fs::exists(folder / "Bin/Game.exe") && fs::exists(folder / "__Installer/installerdata.xml"));
+    restarted.Shutdown();
+  }
+}
+
 // A title the pack marks "untested": the first Play is refused with the untested code (the UI says so, with no
 // "Can't play"), before the sign-in is asked for or anything placed. Play past the notice is remembered for the
 // game, so later Plays and the sign-in's go straight on. A start from Home never asks.
@@ -15072,6 +15191,7 @@ int main(int argc, char** argv) {
   ExtractsPublisherRuntimeFromTheGamesInstaller();
   PublisherGamesThePackDoesNotCoverAreUntouched();
   ImportedEaCopyIsServedByItsContentIds();
+  ImportedEaCopyFollowsItsPack();
   PublisherHelperKeptOnTitleBehind();
   UntestedPublisherTitleAsksOnceBeforePlay();
   UntestedPublisherTitleStartsFromHome();
