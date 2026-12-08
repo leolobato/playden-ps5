@@ -156,6 +156,13 @@ void Refs() {
   CHECK(!SharingGameRef(bad_epic, 0, "Darkwood") && !SharingGameRef(bad_epic, 274520, "Darkwood"));
   CHECK(RecipeStoreOf(Store::kLocal) == "imported" && RecipeStoreOf(Store::kSteam) == "steam" &&
         RecipeStoreOf(Store::kGog) == "gog" && RecipeStoreOf(Store::kEpic) == "epic");
+  // Community recipes have no EA store yet: an EA game matches by the Steam app ID it has, like an imported game, and
+  // shares what an imported copy shares; without one it matches and shares nothing (it has no imported/<name> ref).
+  const auto ea_edition = GameId::Ea("1039093");
+  CHECK(!MatchingGameRef(ea_edition, 0) && MatchingGameRef(ea_edition, 1237970) == GameRef::Steam(1237970));
+  CHECK(!SharingGameRef(ea_edition, 0, "Titanfall 2") &&
+        SharingGameRef(ea_edition, 1237970, "Titanfall 2") == GameRef::Steam(1237970));
+  CHECK(RecipeStoreOf(Store::kEa) == "imported");
 }
 
 // The chooser's search by game name: the NameKey way of normalising, words of any script, every query word the start

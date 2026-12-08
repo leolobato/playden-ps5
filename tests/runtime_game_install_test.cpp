@@ -883,6 +883,53 @@ void GogRecordsLoadAndKeepTheirBytes() {
   }
 }
 
+constexpr const char* kEaRegistry =
+    R"({"schema_version":1,"reservations":[{"install_id":"ea-1039093","title_id":"FAKE78000"}],"installs":[{"schema_version":1,"install_id":"ea-1039093","title_id":"FAKE78000","app_id":4026531841,"store":"ea","game":"1039093","data_root":"/data/playden/games/ea-1039093","default_profile_id":"game","runtime_bundle_id":"prospero-win-e16ec8f","recipe_id":"ea-1039093-auto","recipe_version":"1","settings_revision":7,"exit_policy":"exit-title","launch_entry_id":"0","launch_path":"Titanfall2.exe","launch_arguments":"","launch_working_directory":"","install_path":"/data/playden-games/ea-1039093","volume_id":"internal","state":"ready","artifacts":[],"last_failure":null,"journal":null}],"next_runtime_number":4026531842})";
+
+// An EA game's record (key ea-<content id>) loads, saves back unchanged, and a new one is written with its store.
+void EaRecordsLoadAndKeepTheirBytes() {
+  TemporaryDirectory directory;
+  playden::Storage storage(directory.path);
+  CHECK(storage.EnsureRootDirectory().ok());
+  const auto path = directory.path + "/installs.json";
+  const auto ea = playden::GameId::Ea("1039093");
+  WriteText(path, kEaRegistry);
+  {
+    RuntimeInstallRepository repository(storage, "installs.json", Free);
+    CHECK(repository.Load().ok());
+    const auto found = repository.Find("ea-1039093");
+    CHECK(found && found->game == ea && found->runtime_number == 0xF0000001u &&
+          found->state == PreparationState::kReady && found->recipe_id == "ea-1039093-auto");
+    CHECK(repository.RuntimeNumberFor(ea).value() == 0xF0000001u);
+    CHECK(repository.Save().ok());
+    CHECK(ReadText(path) == kEaRegistry);
+  }
+  {
+    TemporaryDirectory fresh;
+    playden::Storage fresh_storage(fresh.path);
+    CHECK(fresh_storage.EnsureRootDirectory().ok());
+    RuntimeInstallRepository repository(fresh_storage, "installs.json", Free);
+    CHECK(repository.Load().ok());
+    const auto number = repository.RuntimeNumberFor(ea);
+    CHECK(number.ok() && number.value() == 0xF0000000u);
+    CHECK(repository.Reserve(LocalRequest(ea, number.value())).ok());
+    const auto text = ReadText(fresh.path + "/installs.json");
+    CHECK(text.find("\"install_id\":\"ea-1039093\"") != std::string::npos &&
+          text.find("\"app_id\":4026531840,\"store\":\"ea\",\"game\":\"1039093\",") != std::string::npos);
+    RuntimeInstallRepository restarted(fresh_storage, "installs.json", Free);
+    CHECK(restarted.Load().ok() && restarted.Find("ea-1039093")->game == ea);
+  }
+  // A Steam app's number, or a game that isn't a content ID value, is damage.
+  for (const auto& [from, to] : {std::pair<std::string, std::string>{"\"app_id\":4026531841,", "\"app_id\":4000,"},
+                                 std::pair<std::string, std::string>{"\"game\":\"1039093\",", "\"game\":\"71715_pc\","}}) {
+    std::string edited = kEaRegistry;
+    edited.replace(edited.find(from), from.size(), to);
+    WriteText(path, edited);
+    RuntimeInstallRepository repository(storage, "installs.json", Free);
+    CHECK(!repository.Load().ok());
+  }
+}
+
 constexpr const char* kEpicRegistry =
     R"({"schema_version":1,"reservations":[{"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78000"}],"installs":[{"schema_version":1,"install_id":"epic-0f8fad5bd9cb469fa16570867728950e","title_id":"FAKE78000","app_id":4026531841,"store":"epic","game":"0f8fad5bd9cb469fa16570867728950e","data_root":"/data/playden/games/epic-0f8fad5bd9cb469fa16570867728950e","default_profile_id":"game","runtime_bundle_id":"prospero-win-e16ec8f","recipe_id":"epic-0f8fad5bd9cb469fa16570867728950e-auto","recipe_version":"1","settings_revision":7,"exit_policy":"exit-title","launch_entry_id":"0","launch_path":"Game.exe","launch_arguments":"","launch_working_directory":"","install_path":"/data/playden-games/epic-0f8fad5bd9cb469fa16570867728950e","volume_id":"internal","state":"ready","artifacts":[],"last_failure":null,"journal":null}],"next_runtime_number":4026531842})";
 
@@ -1109,6 +1156,7 @@ int main() {
   SteamRegistryBytesAreUnchanged();
   GogRecordsLoadAndKeepTheirBytes();
   EpicRecordsLoadAndKeepTheirBytes();
+  EaRecordsLoadAndKeepTheirBytes();
   ForeignRecordsLoadAndStayReserved();
   ForeignRecordsAreWrittenBackUnchanged();
   ForeignRecordsStillNeedAnIdentity();
