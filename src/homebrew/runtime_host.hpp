@@ -15,6 +15,7 @@
 #include "runtime/online_session.h"
 #include "runtime/package_installer.h"
 #include "runtime/publisher_account.h"
+#include "steam/secret.h"
 #include "runtime/publisher_manifest.h"
 #include "runtime/publisher_pack.h"
 #include "runtime/recipe_choice.h"
@@ -442,6 +443,23 @@ struct RuntimePublisherSignIn {
   bool ok = false;
   std::string display;  // the account's name on success
   std::string message;  // why not, for the player
+};
+
+// A signed-in publisher account's access token, for a store that reads the account's library (EA's). Never in the
+// snapshot: only the caller of RuntimeHost::PublisherAccessToken gets it, and wipes it.
+struct RuntimePublisherToken {
+  enum class Status {
+    kOk,
+    kSignedOut,  // no account, or the pack can't be read
+    kExpired,    // the account is expired, or the renewal just found it so
+    kFailed,     // a renewal asked for didn't go through (no answer from the publisher): the token is not given
+    kBusy,       // the worker didn't take the request in time, or Playden is closing
+  };
+  Status status = Status::kSignedOut;
+  std::string token;              // the stage field (the access token), when kOk
+  std::uint64_t obtained_at = 0;  // the sign-in's time: another value is another sign-in
+  std::string display;            // the account's name, when signed in or expired
+  ~RuntimePublisherToken() { playden::steam::ZeroizeSecret(token); }
 };
 
 // RuntimeSnapshot::play_refusal_codes: Play needs the player to sign in to the game's publisher.
@@ -896,6 +914,11 @@ class RuntimeHost {
   void CheckPublisher(runtime::Publisher publisher);
   // Checks the publisher pack again (an upload while Playden runs) and reloads the accounts.
   void RefreshPublishers();
+  // The signed-in account's access token, read on the worker, waiting up to `timeout`. With renew, the account is
+  // renewed first, as a scheduled renewal would (a token the store just refused): a refused renewal marks it expired.
+  // One the worker hasn't taken by then is withdrawn and answers kBusy. Called from a store's worker, never the UI.
+  RuntimePublisherToken PublisherAccessToken(runtime::Publisher publisher, bool renew,
+                                             std::chrono::milliseconds timeout);
   // Application thread only: starts the title of a prepared launch session.
   // Returns false when no session is waiting.
   bool Handoff();
@@ -1534,6 +1557,9 @@ class RuntimeHost {
   // worker is keeping now, which its waiter waits for instead.
   std::set<std::uint64_t> withdrawn_sign_ins_;
   std::uint64_t keeping_sign_in_ = 0;
+  // PublisherAccessToken and the worker, guarded by mutex_: answers by serial, and the requests whose waiter gave up.
+  std::map<std::uint64_t, RuntimePublisherToken> publisher_tokens_;
+  std::set<std::uint64_t> withdrawn_tokens_;
   int work_percent_ = -1;  // worker thread only: the published work percent, -1 for none
   bool launch_poll_ = false;
   // More games to publish for a USB drive that changed places, and when to try next. Guarded by mutex_.

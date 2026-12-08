@@ -12723,6 +12723,61 @@ void RenewsPublisherSignInBeforePlayAndOnCheck() {
   host.Shutdown();
 }
 
+// A store that reads the account's library (EA's) gets the access token from the worker: none when signed out; the
+// stage field and the sign-in's time when signed in; renewed first when the store refused it, through the same
+// renewal as Play's; and none once the renewal finds the account expired. The token never enters the log.
+void GivesPublisherAccessTokenToAStore() {
+  PublisherFixture f;
+  auto server = std::make_shared<RenewalServer>();
+  auto clock = std::make_shared<std::atomic<std::int64_t>>(1760000000);
+  PlaceRenewalRecipe(f, server, clock);
+  f.config.publisher_renew_first_check = std::chrono::hours(1);  // no scheduled check in this test
+  RuntimeHost host(f.config);
+  f.host = &host;
+  f.PrepareReady(host);
+  using Status = RuntimePublisherToken::Status;
+  CHECK(host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30)).status == Status::kSignedOut);
+
+  CHECK(host.SubmitPublisherSignInNow(Publisher::kRockstar, kRenewableSignIn, std::chrono::seconds(30)).ok);
+  {
+    const auto token = host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30));
+    CHECK(token.status == Status::kOk && token.token == "c2VjcmV0dG9rZW4=" && token.obtained_at == 1760000000 &&
+          token.display == "Player");
+    std::lock_guard<std::mutex> lock(server->mutex);
+    CHECK(server->calls == 0);
+  }
+  // Refused by the store: renewed right away, whatever its age.
+  clock->store(1760000000 + 60);
+  {
+    const auto token = host.PublisherAccessToken(Publisher::kRockstar, true, std::chrono::seconds(30));
+    CHECK(token.status == Status::kOk && token.token == "bmV3dG9rZW4xMjM=" && token.obtained_at == 1760000000);
+    std::lock_guard<std::mutex> lock(server->mutex);
+    CHECK(server->calls == 1 && server->cookie == "Access=access-1");
+  }
+  CHECK(f.Logged("publisher refresh publisher=rockstar before=store age_s=60 result=refreshed status=200"));
+  // The renewal doesn't reach the server: no token, and the account stays signed in.
+  {
+    std::lock_guard<std::mutex> lock(server->mutex);
+    server->status = 503;
+  }
+  CHECK(host.PublisherAccessToken(Publisher::kRockstar, true, std::chrono::seconds(30)).status == Status::kFailed);
+  CHECK(host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30)).status == Status::kOk);
+  // The server refuses the renewal: the account is expired, and the token is not given.
+  {
+    std::lock_guard<std::mutex> lock(server->mutex);
+    server->status = 401;
+  }
+  {
+    const auto token = host.PublisherAccessToken(Publisher::kRockstar, true, std::chrono::seconds(30));
+    CHECK(token.status == Status::kExpired && token.token.empty() && token.display == "Player");
+  }
+  CHECK(host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30)).status == Status::kExpired);
+  CHECK(!f.Logged("c2VjcmV0dG9rZW4=") && !f.Logged("bmV3dG9rZW4xMjM=") && !f.Logged("access-1") && !f.Logged("access-2"));
+  host.Shutdown();
+  // Closed: answered busy at once.
+  CHECK(host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30)).status == Status::kBusy);
+}
+
 void RenewsPublisherSignInOnSchedule() {
   PublisherFixture f;
   auto server = std::make_shared<RenewalServer>();
@@ -15185,6 +15240,7 @@ int main(int argc, char** argv) {
   RenewsPublisherSignInBeforePlayAndOnCheck();
   ExchangesPastedPublisherTokenAtSignIn();
   RenewsPublisherSignInOnSchedule();
+  GivesPublisherAccessTokenToAStore();
   RefusedPublisherSignInIsRenewedOnce();
   RefusedFreshSignInKeepsTheAccount();
   CredentialCarriesTheSignInsExtraValue();
