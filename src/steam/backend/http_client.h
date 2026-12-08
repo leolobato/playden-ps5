@@ -102,12 +102,15 @@ struct HttpResponse {
   // The server's numeric address from the console's resolver, for logs (empty on host builds, where
   // curl resolves): a DNS server that blocks a host answers one no server listens on.
   std::string address;
+  // The console's resolver failed or timed out before the request was sent (a DNS problem, not the server's).
+  bool lookup_failed = false;
 
   bool ok() const { return error == HttpError::kNone; }
 };
 
 // HttpErrorName plus the transport code and the server's address when there are, such as
-// "connection_failed curl=7 addr=203.0.113.5".
+// "connection_failed curl=7 addr=203.0.113.5", and " at=lookup" when the console's resolver failed ("timeout curl=28
+// at=lookup": the DNS server didn't answer).
 std::string HttpFailureName(const HttpResponse& response);
 
 // One worker thread owns each instance and calls Perform synchronously. The cancel flag may be

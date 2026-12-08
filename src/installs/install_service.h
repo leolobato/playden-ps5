@@ -236,6 +236,8 @@ class InstallRunner {
   virtual std::string DownloadServerName() const { return {}; }
   // An uninstalled game whose folder is missing: forgotten with nothing to delete (on the worker).
   virtual void Forget(const GameId& id) { (void)id; }
+  // A new install or update job for the game joined the queue: nothing an earlier job met carries over to it.
+  virtual void Queued(const GameId& id) { (void)id; }
 };
 
 // A move's switch marker in its copy, written before the game's title is asked to follow the copy:

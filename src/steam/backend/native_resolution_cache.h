@@ -66,6 +66,7 @@ class NativeResolutionCache {
                             const std::atomic<bool>& cancel, curl_slist** active,
                             Clock::time_point now) {
     address_.clear();
+    lookup_failed_ = false;
     if (!easy || !active) return NativeResolveError::kFailed;
     curl_slist_free_all(*active);
     *active = nullptr;
@@ -88,6 +89,8 @@ class NativeResolutionCache {
         const std::string refused = (*active)->data;
         address_ = refused.substr(refused.rfind(':') + 1);
       }
+      // Only the resolver's own failure is a DNS problem; the failures below are local (a curl allocation).
+      lookup_failed_ = error == NativeResolveError::kFailed || error == NativeResolveError::kTimeout;
       if (error != NativeResolveError::kNone) return error;
       // Host builds deliberately leave the list null and use curl's normal resolver.
       if (!*active) return NativeResolveError::kNone;
@@ -131,6 +134,8 @@ class NativeResolutionCache {
   // The numeric address the last Attach gave curl, or the unusable one it refused; empty when the
   // resolver left the choice to curl (host builds) or failed.
   const std::string& address() const { return address_; }
+  // The last Attach failed because the resolver failed or timed out (not for a local reason).
+  bool lookup_failed() const { return lookup_failed_; }
 
  private:
   struct Entry { std::string key, resolution; Clock::time_point expires; };
@@ -138,6 +143,7 @@ class NativeResolutionCache {
   Resolver resolver_;
   std::vector<Entry> entries_;
   std::string address_;
+  bool lookup_failed_ = false;
 };
 
 }  // namespace playden::steam::internal

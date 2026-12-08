@@ -280,6 +280,7 @@ std::string HttpFailureName(const HttpResponse& response) {
   std::string name = HttpErrorName(response.error);
   if (response.transport_code != 0) name += " curl=" + std::to_string(response.transport_code);
   if (!response.ok() && !response.address.empty()) name += " addr=" + response.address;
+  if (!response.ok() && response.lookup_failed) name += " at=lookup";
   return name;
 }
 
@@ -396,6 +397,7 @@ class HttpClient::Impl {
     }
     if (resolve_error != internal::NativeResolveError::kNone) {
       canceled = resolve_error == internal::NativeResolveError::kCanceled;
+      transfer.response.lookup_failed = resolution_cache_.lookup_failed();
       result = canceled ? CURLE_ABORTED_BY_CALLBACK
                         : (resolve_error == internal::NativeResolveError::kTimeout
                                ? CURLE_OPERATION_TIMEDOUT

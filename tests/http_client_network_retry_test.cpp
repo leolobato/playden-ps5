@@ -64,17 +64,21 @@ int main() {
   failing_checks = 2;
   HttpClient client("unused-ca-bundle.pem");
   Check(checks == 1, "the client checks the native network when it is made");
-  Check(client.Perform(request, cancel).error == HttpError::kInitializationFailed,
-        "a request fails while the check fails");
+  const auto unready_response = client.Perform(request, cancel);
+  Check(unready_response.error == HttpError::kInitializationFailed, "a request fails while the check fails");
+  Check(!unready_response.lookup_failed, "a request that never reached the resolver is no lookup failure");
   Check(checks == 2, "a request on a client that isn't ready checks again");
   Check(resolves == 0, "a request on a client that isn't ready doesn't reach the resolver");
   Check(client.Perform(request, cancel).error == HttpError::kNameResolutionFailed && resolves == 1,
         "a request after the check passes reaches the resolver on the same client");
   Check(checks == 3, "the passing check runs once");
 
-  // A ready client doesn't check again.
-  Check(client.Perform(request, cancel).error == HttpError::kNameResolutionFailed && resolves == 2,
-        "a ready client keeps reaching the resolver");
+  // A ready client doesn't check again. The resolver's failure is a lookup failure, named so in the log (#1476).
+  const auto failed = client.Perform(request, cancel);
+  Check(failed.error == HttpError::kNameResolutionFailed && resolves == 2, "a ready client keeps reaching the resolver");
+  Check(failed.lookup_failed, "a resolver failure marks the response as a lookup failure");
+  Check(playden::steam::HttpFailureName(failed).find(" at=lookup") != std::string::npos,
+        "a lookup failure's name says at=lookup");
   Check(checks == 3, "a ready client does not check again");
 
   // A canceled request on a client that isn't ready doesn't run the check.

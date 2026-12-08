@@ -273,9 +273,26 @@ bool EpicInstallRunner::SessionReady(const std::atomic<bool>& cancel, const std:
   return false;
 }
 
-epic::EpicInstaller EpicInstallRunner::MakeInstaller() {
+epic::EpicInstaller EpicInstallRunner::MakeInstaller(std::shared_ptr<NetworkTrace> trace) {
   epic::EpicInstaller::Hooks hooks;
-  hooks.make_transport = make_transport_;
+  // Each transport notes its last failure for the run's log line: a stop for the network says what failed (#1476).
+  hooks.make_transport = [make = make_transport_, trace]() -> epic::Transport {
+    epic::Transport inner = make ? make() : epic::Transport{};
+    if (!inner) return inner;
+    return [inner = std::move(inner), trace](const steam::HttpRequest& request, const std::atomic<bool>& cancel) {
+      auto response = inner(request, cancel);
+      if (response.ok() && response.status_code == 200 && request.url.find(".chunk") != std::string::npos)
+        trace->chunks.fetch_add(1);
+      const bool failed = !response.ok() && response.error != steam::HttpError::kCanceled;
+      if (failed || response.status_code == 429 || response.status_code >= 500) {
+        std::lock_guard<std::mutex> lock(trace->mutex);
+        trace->last_failure =
+            failed ? steam::HttpFailureName(response) : "status=" + std::to_string(response.status_code);
+        trace->lookup_failed = failed && response.lookup_failed;
+      }
+      return response;
+    };
+  };
   hooks.config = [this] { return session_.config(); };
   hooks.token = [this](const std::atomic<bool>& flag) { return session_.Token(flag); };
   hooks.account_id = [this] { return session_.identity().account_id; };
@@ -321,11 +338,51 @@ bool EpicInstallRunner::Stopped(Error error, const std::atomic<bool>& cancel, Re
   }
 }
 
+std::string EpicInstallRunner::LastFailure(NetworkTrace& trace) {
+  std::lock_guard<std::mutex> lock(trace.mutex);
+  return trace.last_failure.empty() ? std::string() : " last=" + trace.last_failure;
+}
+
+void EpicInstallRunner::Queued(const GameId& id) {
+  std::lock_guard<std::mutex> lock(network_mutex_);
+  network_stops_.erase(ToKey(id));
+}
+
+void EpicInstallRunner::CountNetworkStop(const std::string& key, const std::string& game, NetworkTrace& trace,
+                                         Result* result) {
+  const bool progressed = trace.chunks.load() > 0;
+  const bool network_wait = result->retry_later && result->waiting == kWaitingForEpic;
+  int stops = 0;
+  {
+    std::lock_guard<std::mutex> lock(network_mutex_);
+    if (!network_wait) {
+      network_stops_.erase(key);
+      return;
+    }
+    // A run that downloaded something starts a new count: the network came back in between.
+    stops = progressed ? 1 : network_stops_[key] + 1;
+    if (stops >= kNetworkStopsBeforeFailing) network_stops_.erase(key);
+    else network_stops_[key] = stops;
+  }
+  if (stops < kNetworkStopsBeforeFailing) return;
+  bool lookup = false;
+  {
+    std::lock_guard<std::mutex> lock(trace.mutex);
+    lookup = trace.lookup_failed;
+  }
+  // Tried for minutes with nothing downloaded: said once, and Retry download tries again (the download is kept).
+  Log(game + " step=download result=unreachable stops=" + std::to_string(stops) + " lookup=" + (lookup ? "1" : "0"));
+  result->retry_later = false;
+  result->waiting.clear();
+  result->failure = lookup ? kCantFindEpic : kCantReachEpic;
+}
+
 installs::InstallRunner::Result EpicInstallRunner::Run(
     const GameId& id, const std::string& root, const installs::InstallOptions& options, const std::atomic<bool>& cancel,
     const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress) {
   Result result;
   const std::string game = "epic install game=" + ToKey(id);
+  const auto trace = std::make_shared<NetworkTrace>();
   // A resumed download shows what it kept at once, while the session may still be restoring (#1469).
   if (progress) {
     epic::EpicInstaller::Target saved;
@@ -333,7 +390,11 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
     saved.root = root;
     if (const auto p = epic::EpicInstaller::SavedProgress(saved)) progress(p->done, p->total, p->held);
   }
-  if (!SessionReady(cancel, game, &result)) return result;
+  if (!SessionReady(cancel, game, &result)) {
+    // A token refresh that can't reach Epic counts too.
+    CountNetworkStop(ToKey(id), game, *trace, &result);
+    return result;
+  }
 
   std::string steam_language = options.language;
   if (steam_language.empty() && content_language_) steam_language = content_language_();
@@ -343,16 +404,19 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
   target.catalog_item_id = id.value;
   target.root = root;
 
-  auto installer = MakeInstaller();
+  auto installer = MakeInstaller(trace);
   const auto outcome = installer.Run(
       target, cancel,
       progress ? std::function<void(const epic::EpicInstaller::Progress&)>(
                      [&progress](const epic::EpicInstaller::Progress& p) { progress(p.done, p.total, p.held); })
                : std::function<void(const epic::EpicInstaller::Progress&)>{});
   if (Stopped(outcome.error, cancel, &result)) {
-    Log(game + " step=download result=stopped" + StoppedDetail(outcome));
+    Log(game + " step=download result=stopped" + StoppedDetail(outcome) +
+        (outcome.error == Error::kNetwork ? LastFailure(*trace) : std::string()));
+    CountNetworkStop(ToKey(id), game, *trace, &result);
     return result;
   }
+  CountNetworkStop(ToKey(id), game, *trace, &result);
   return Finish(id, root, steam_language, outcome);
 }
 
@@ -415,6 +479,7 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
     const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply) {
   Result result;
   const std::string game = "epic update game=" + ToKey(id);
+  const auto trace = std::make_shared<NetworkTrace>();
   const auto waiting_for_game = [&] {
     Log(game + " step=apply result=game_running");
     Result waiting;
@@ -465,7 +530,11 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
       saved.update = true;
       if (const auto p = epic::EpicInstaller::SavedProgress(saved)) progress(p->done, p->total, p->held);
     }
-    if (!SessionReady(cancel, game, &result)) return result;
+    if (!SessionReady(cancel, game, &result)) {
+      // A token refresh that can't reach Epic counts too.
+      CountNetworkStop(ToKey(id), game, *trace, &result);
+      return result;
+    }
     if ((::mkdir(work.c_str(), 0777) != 0 && errno != EEXIST) || !IsRealFolder(work)) {
       Log(game + " step=plan result=storage");
       result.failure = InstallerFailure(Error::kStorage);
@@ -494,7 +563,7 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
     target.catalog_item_id = id.value;
     target.root = root;
     target.update = true;
-    auto installer = MakeInstaller();
+    auto installer = MakeInstaller(trace);
     const auto outcome = installer.Run(target, cancel, [&](const epic::EpicInstaller::Progress& p) {
       if (!downloading.exchange(true) && step) step(InstallStep::kDownloading);
       if (progress) progress(p.done, p.total, p.held);
@@ -508,9 +577,12 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
                     static_cast<unsigned long long>(outcome.removed_files),
                     static_cast<unsigned long long>(outcome.hashed_files),
                     static_cast<unsigned long long>(outcome.download_bytes));
-      Log(game + line + (outcome.error == Error::kNone ? std::string() : StoppedDetail(outcome)));
+      Log(game + line + (outcome.error == Error::kNone ? std::string() : StoppedDetail(outcome)) +
+          (outcome.error == Error::kNetwork ? LastFailure(*trace) : std::string()));
     }
-    if (Stopped(outcome.error, cancel, &result)) return result;
+    const bool stopped = Stopped(outcome.error, cancel, &result);
+    CountNetworkStop(ToKey(id), game, *trace, &result);
+    if (stopped) return result;
 
     // (c) The new record, before the phase leaves staging: an apply that is interrupted finishes from it.
     const bool written = WriteSynced(work, record_path, RecordText(id, outcome, language, &*record->epic));

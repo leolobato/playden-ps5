@@ -866,6 +866,7 @@ void InstallService::Install(GameId id, std::optional<std::uint64_t> estimated_b
   job.options = Registrable(options, id);
   Admit(job, target, estimated_bytes);
   jobs_.push_back(job);
+  RunnerFor(id.store)->Queued(id);
   Publish();
   wake_.notify_all();
 }
@@ -902,6 +903,7 @@ std::string InstallService::Update(GameId id, const InstallOptions& options, std
   // the room it needs. A DLC change is refused as an install is.
   Admit(job, game->volume_id, job.options.workshop ? std::nullopt : estimated_bytes, job.options.dlc_choice);
   jobs_.push_back(job);
+  RunnerFor(id.store)->Queued(id);
   Publish();
   wake_.notify_all();
   return {};
@@ -1576,13 +1578,19 @@ void InstallService::Run() {
       }
     }
 
-    const auto progress = [this, runner, id = *next](std::uint64_t done, std::uint64_t total, std::uint64_t held) {
+    // The least the run has reported: what earlier runs kept (a resumed download shows it before reaching the store),
+    // or less once a new build drops it.
+    std::optional<std::uint64_t> least_done;
+    const auto progress = [this, runner, id = *next, &least_done](std::uint64_t done, std::uint64_t total,
+                                                                  std::uint64_t held) {
       // On this worker, inside runner->Install.
       auto server = runner->DownloadServerName();
       std::lock_guard<std::mutex> lock(mutex_);
       if (auto* job = Find(id)) {
-        // Under way: a later wait starts short again.
-        job->retry_delay = std::chrono::milliseconds{0};
+        // Under way, once it downloads more than it had: a later wait starts short again. A run that only shows what
+        // it kept, or reports a step, and then can't reach the store waits longer each time (#1476).
+        if (!least_done || done < *least_done) least_done = done;
+        else if (done > *least_done) job->retry_delay = std::chrono::milliseconds{0};
         if (job->view.state == InstallJobState::kRunning) job->rate.Record(done, RateNowMs());
         job->view.done_bytes = done;
         job->view.total_bytes = total;
@@ -1593,7 +1601,6 @@ void InstallService::Run() {
     };
     const auto step = [this, id = *next](InstallStep step) {
       std::lock_guard<std::mutex> lock(mutex_);
-      if (auto* job = Find(id)) job->retry_delay = std::chrono::milliseconds{0};
       if (auto* job = Find(id); job && job->view.step != step) {
         job->view.step = step;
         job->view.step_since = std::chrono::steady_clock::now();

@@ -52,6 +52,8 @@ class Runner final : public SessionInstallRunner {
   std::atomic<int> installs{0};
   std::atomic<int> canceled{0};
   std::atomic<int> unreachable{0};  // this many runs find Steam out of reach
+  // An unreachable run first reports its step and what an earlier run kept, as a resumed Epic download does (#1476).
+  std::atomic<bool> report_before_unreachable{false};
   std::mutex mutex;
   std::vector<std::string> removed;
   std::vector<std::string> install_roots;
@@ -66,7 +68,14 @@ class Runner final : public SessionInstallRunner {
       install_roots.push_back(root);
       install_options.push_back(options);
     }
-    if (unreachable > 0) { --unreachable; return {false, false, "Could not reach Steam.", 0, true}; }
+    if (unreachable > 0) {
+      --unreachable;
+      if (report_before_unreachable) {
+        step(InstallStep::kDownloading);
+        progress(40, 100, held);
+      }
+      return {false, false, "Could not reach Steam.", 0, true};
+    }
     if (checking_licenses) {
       step(InstallStep::kCheckingLicenses);
       while (checking_licenses) {
@@ -401,6 +410,32 @@ void UnreachableSteamWaits(const std::filesystem::path& root) {
   CHECK(runner.installs == 2);
   service.Resume(SteamId(80));  // the player's request ends the wait at once
   AwaitAt(__LINE__, service, [](const InstallSnapshot& s) { return Installed(s, SteamId(80)) && s.jobs.empty(); });
+  std::filesystem::remove_all(root);
+}
+
+int AttemptsAt(Runner& runner, const std::filesystem::path& root);
+
+// A run that reports its step and what an earlier run kept, then can't reach the store, waits longer each time: only
+// downloading more than it had starts the wait short again (#1476: a resumed Epic download retried every 30 s for an
+// hour while DNS was down).
+void UnreachableAfterReportBacksOff(const std::filesystem::path& root) {
+  std::filesystem::remove_all(root);
+  Sessions sessions;
+  Runner runner(sessions);
+  runner.unreachable = 1000;
+  runner.report_before_unreachable = true;
+  InstallService service(runner, root.string());
+  service.SetRetryDelays(20ms, 10s);
+  service.Install(SteamId(80));
+  // Doubling waits (20, 40, 80, 160, 320 ms...) allow about 6 tries in 700 ms; waits that start short each time
+  // would allow about 30.
+  std::this_thread::sleep_for(700ms);
+  const int tries = AttemptsAt(runner, root / "80");
+  CHECK(tries >= 3 && tries <= 8);
+  CHECK(JobOf(service.Snapshot(), SteamId(80)) != nullptr);
+  runner.unreachable = 0;
+  service.Resume(SteamId(80));
+  AwaitAt(__LINE__, service, [](const InstallSnapshot& s) { return Installed(s, SteamId(80)); });
   std::filesystem::remove_all(root);
 }
 
@@ -2259,6 +2294,8 @@ int main() {
   UpdateReservesItsChangedFiles(std::filesystem::temp_directory_path() / ("playden-update-reserve-service-" + std::to_string(::getpid())));
   LiveTelemetryDecaysWithoutCallbacks(std::filesystem::temp_directory_path() / ("playden-rate-service-" + std::to_string(::getpid())));
   UnreachableSteamWaits(std::filesystem::temp_directory_path() / ("playden-unreachable-service-" + std::to_string(::getpid())));
+  UnreachableAfterReportBacksOff(std::filesystem::temp_directory_path() /
+                                 ("playden-backoff-service-" + std::to_string(::getpid())));
   WaitingJobsDontBlockTheQueue(std::filesystem::temp_directory_path() / ("playden-waiting-service-" + std::to_string(::getpid())));
   LateCancelKeepsTheInstall(std::filesystem::temp_directory_path() / ("playden-late-cancel-service-" + std::to_string(::getpid())));
   SignInEndsSteamWait(std::filesystem::temp_directory_path() / ("playden-signin-wait-service-" + std::to_string(::getpid())));

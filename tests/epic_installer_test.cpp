@@ -383,6 +383,11 @@ struct StubState {
   int location_gets = 0;
   int cancel_after_chunk_gets = 0;
   std::atomic<bool>* cancel_to_trigger = nullptr;
+  // The console's DNS stops answering (#1476): every request times out in its lookup, from the start or once this
+  // many chunks have been fetched.
+  bool lookups_time_out = false;
+  int lookups_time_out_after_chunk_gets = 0;
+  int timed_out_lookups = 0;
 };
 
 std::string ManifestLocationJson(const SyntheticBuild& b, int token_epoch) {
@@ -399,6 +404,14 @@ std::string ManifestLocationJson(const SyntheticBuild& b, int token_epoch) {
 Transport MakeStubTransport(StubState& st) {
   return [&st](const steam::HttpRequest& req, const std::atomic<bool>&) -> steam::HttpResponse {
     std::unique_lock<std::mutex> lk(st.mu);
+    if (st.lookups_time_out) {
+      ++st.timed_out_lookups;
+      steam::HttpResponse timed_out;
+      timed_out.error = steam::HttpError::kTimeout;
+      timed_out.transport_code = 28;
+      timed_out.lookup_failed = true;
+      return timed_out;
+    }
     if (st.network_down) {
       steam::HttpResponse down;
       down.error = steam::HttpError::kConnectionFailed;
@@ -457,6 +470,9 @@ Transport MakeStubTransport(StubState& st) {
           ++st.chunk_gets_by_path[rel];
           if (st.cancel_after_chunk_gets > 0 && st.chunk_gets >= st.cancel_after_chunk_gets && st.cancel_to_trigger) {
             st.cancel_to_trigger->store(true);
+          }
+          if (st.lookups_time_out_after_chunk_gets > 0 && st.chunk_gets >= st.lookups_time_out_after_chunk_gets) {
+            st.lookups_time_out = true;
           }
           Bytes out = raw;
           if (st.corrupt_all_chunks && !out.empty()) out.back() ^= 0xffu;
@@ -1434,6 +1450,232 @@ int main(int argc, char** argv) {
     installer_thread.join();
     CHECK(late_res.ok);
     CHECK(fs::is_regular_file(vol_internal / "late" / "Bin/Game.exe"));
+  }
+
+  // 8. The console's DNS stops answering mid-download (#1476). The download waits and tries again, each try logging
+  //    what failed; after kNetworkStopsBeforeFailing tries in a row with nothing downloaded it stops and says the PS5
+  //    couldn't find Epic's servers. Retried once DNS answers again: new links, and what was downloaded is kept.
+  {
+    stores::EpicInstallRunner::Tuning serial = tuning;
+    serial.parallel = 1;
+    runner.SetTuning(serial);
+    const fs::path dns_dir = vol_internal / "dns";
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.chunk_gets = 0;
+      stub.chunk_gets_by_path.clear();
+      stub.lookups_time_out_after_chunk_gets = 1;
+    }
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      install_logs.clear();
+    }
+    std::uint64_t first_done = 0;
+    bool reported = false;
+    const auto progress = [&](std::uint64_t done, std::uint64_t, std::uint64_t) {
+      if (!reported) first_done = done;
+      reported = true;
+    };
+    const auto first = runner.Install(GameId::Epic(kCatalogId), dns_dir.string(), {}, no_cancel, progress, {});
+    CHECK(!first.ok && first.retry_later && first.waiting == stores::EpicInstallRunner::kWaitingForEpic);
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      // The chunk's lookups timed out: the log says so, not just "timeout".
+      CHECK(install_logs.find("result=chunk_network chunk=ChunksV") != std::string::npos);
+      CHECK(install_logs.find("step=download result=stopped error=network") != std::string::npos);
+      CHECK(install_logs.find(" last=timeout curl=28 at=lookup") != std::string::npos);
+    }
+    int lookups_before = 0;
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out_after_chunk_gets = 0;
+      lookups_before = stub.timed_out_lookups;
+    }
+    // The first try downloaded a chunk; the next ones get nowhere. Each asks Epic again (a lookup each), and the
+    // kNetworkStopsBeforeFailing-th stop in a row ends the wait.
+    for (int attempt = 2; attempt < stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+      reported = false;
+      const auto again = runner.Install(GameId::Epic(kCatalogId), dns_dir.string(), {}, no_cancel, progress, {});
+      CHECK(!again.ok && again.retry_later && again.waiting == stores::EpicInstallRunner::kWaitingForEpic);
+      CHECK(reported && first_done > 0);  // what the first try downloaded is shown at once
+    }
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      CHECK(stub.timed_out_lookups > lookups_before);
+    }
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      CHECK(install_logs.find("error=network corrupt_retries=0 stalls=0 links=0 redone=0 last=timeout curl=28 "
+                              "at=lookup") != std::string::npos);
+      CHECK(install_logs.find("result=unreachable") == std::string::npos);
+    }
+    const auto gave_up = runner.Install(GameId::Epic(kCatalogId), dns_dir.string(), {}, no_cancel, progress, {});
+    CHECK(!gave_up.ok && !gave_up.retry_later && gave_up.failure == stores::EpicInstallRunner::kCantFindEpic);
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      CHECK(install_logs.find("step=download result=unreachable stops=" +
+                              std::to_string(stores::EpicInstallRunner::kNetworkStopsBeforeFailing) + " lookup=1") !=
+            std::string::npos);
+    }
+    // A retry after that: the count started again, so it waits as before.
+    const auto resumed_down = runner.Install(GameId::Epic(kCatalogId), dns_dir.string(), {}, no_cancel, progress, {});
+    CHECK(!resumed_down.ok && resumed_down.retry_later);
+
+    // DNS answers again: a new link, the rest downloaded, the first chunk not fetched again.
+    std::map<std::string, int> gets_before;
+    int locations_before = 0;
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = false;
+      gets_before = stub.chunk_gets_by_path;
+      locations_before = stub.location_gets;
+    }
+    CHECK(gets_before.size() == 1);
+    const auto done = runner.Install(GameId::Epic(kCatalogId), dns_dir.string(), {}, no_cancel, progress, {});
+    CHECK(done.ok);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      CHECK(stub.location_gets > locations_before);
+      for (const auto& [rel, count] : gets_before) CHECK(stub.chunk_gets_by_path[rel] == count);
+    }
+    for (const auto& [rel, text] : stub.active_build.expected_files) CHECK(ReadAllBytes(dns_dir / rel) == text);
+    CHECK(runner.Remove(dns_dir.string()).empty());
+    runner.SetTuning(tuning);
+  }
+
+  // 8a. Without any download between them, the stops count up; one that downloads something starts the count again.
+  {
+    const fs::path flaky_dir = vol_internal / "flaky";
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = true;
+    }
+    for (int attempt = 1; attempt < stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+      const auto down = runner.Install(GameId::Epic(kCatalogId), flaky_dir.string(), {}, no_cancel, {}, {});
+      CHECK(!down.ok && down.retry_later);
+    }
+    // Epic is reached for a moment: a chunk is downloaded before the lookups fail again.
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = false;
+      stub.chunk_gets = 0;
+      stub.lookups_time_out_after_chunk_gets = 1;
+    }
+    stores::EpicInstallRunner::Tuning serial = tuning;
+    serial.parallel = 1;
+    runner.SetTuning(serial);
+    const auto partial = runner.Install(GameId::Epic(kCatalogId), flaky_dir.string(), {}, no_cancel,
+                                        [](std::uint64_t, std::uint64_t, std::uint64_t) {}, {});
+    CHECK(!partial.ok && partial.retry_later);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out_after_chunk_gets = 0;
+    }
+    // Another kNetworkStopsBeforeFailing - 2 stops still wait.
+    for (int attempt = 2; attempt < stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+      const auto down = runner.Install(GameId::Epic(kCatalogId), flaky_dir.string(), {}, no_cancel, {}, {});
+      CHECK(!down.ok && down.retry_later);
+    }
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = false;
+    }
+    CHECK(runner.Install(GameId::Epic(kCatalogId), flaky_dir.string(), {}, no_cancel, {}, {}).ok);
+    CHECK(runner.Remove(flaky_dir.string()).empty());
+    runner.SetTuning(tuning);
+  }
+
+  // 8b. A stop for an Epic that answers 503 says "Can't reach Epic", not DNS.
+  {
+    const fs::path busy_dir = vol_internal / "busy";
+    stub.chunk_status = 503;
+    stores::EpicInstallRunner::Result last;
+    for (int attempt = 1; attempt <= stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+      last = runner.Install(GameId::Epic(kCatalogId), busy_dir.string(), {}, no_cancel, {}, {});
+    CHECK(!last.ok && !last.retry_later && last.failure == stores::EpicInstallRunner::kCantReachEpic);
+    stub.chunk_status = 0;
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      CHECK(install_logs.find(" last=status=503") != std::string::npos);
+      CHECK(install_logs.find("lookup=0") != std::string::npos);
+    }
+    CHECK(runner.Remove(busy_dir.string()).empty());
+  }
+
+  // 8c. A canceled job's stops don't carry over: the game queued again starts its own count.
+  {
+    const fs::path again_dir = vol_internal / "requeued";
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = true;
+    }
+    for (int attempt = 1; attempt < stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+      CHECK(runner.Install(GameId::Epic(kCatalogId), again_dir.string(), {}, no_cancel, {}, {}).retry_later);
+    runner.Queued(GameId::Epic(kCatalogId));
+    for (int attempt = 1; attempt < stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+      CHECK(runner.Install(GameId::Epic(kCatalogId), again_dir.string(), {}, no_cancel, {}, {}).retry_later);
+    const auto last = runner.Install(GameId::Epic(kCatalogId), again_dir.string(), {}, no_cancel, {}, {});
+    CHECK(!last.retry_later && last.failure == stores::EpicInstallRunner::kCantFindEpic);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = false;
+    }
+    CHECK(runner.Remove(again_dir.string()).empty());
+  }
+
+  // 8d. DNS fails while the access token needs refreshing: those stops count too, for an install and an update.
+  {
+    const fs::path expired_root = scratch / "expired-user";
+    fs::create_directories(expired_root);
+    epic::SessionStore expired_store({expired_root.string(), true, {}});
+    CHECK(expired_store.Save(seed_session).ok);
+    std::atomic<std::int64_t> clock{1000};
+    epic::Session::Options opts;
+    opts.user_root = expired_root.string();
+    opts.now_seconds = [&clock] { return clock.load(); };
+    epic::Session expiring(expired_store, MakeStubTransport(stub), std::move(opts));
+    CHECK(expiring.Restore(no_cancel).kind == RestoreOutcome::Kind::kSignedIn);
+    stores::EpicInstallRunner expiring_runner(
+        expiring, [&] { return MakeStubTransport(stub); }, [] { return std::string("brazilian"); },
+        bundled_exe.string(), append_log, [&](const std::string&) { return fake_free_bytes; });
+    expiring_runner.SetTuning(tuning);
+    const fs::path expired_dir = vol_internal / "expired";
+    CHECK(expiring_runner.Install(GameId::Epic(kCatalogId), expired_dir.string(), {}, no_cancel, {}, {}).ok);
+    clock += 100000;  // the access token has expired
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = true;
+    }
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      install_logs.clear();
+    }
+    const fs::path other_dir = vol_internal / "expired-other";
+    for (int attempt = 1; attempt < stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+      const auto down = expiring_runner.Install(GameId::Epic(kCatalogId), other_dir.string(), {}, no_cancel, {}, {});
+      CHECK(down.retry_later && down.waiting == stores::EpicInstallRunner::kWaitingForEpic);
+    }
+    const auto install_gave_up =
+        expiring_runner.Install(GameId::Epic(kCatalogId), other_dir.string(), {}, no_cancel, {}, {});
+    CHECK(!install_gave_up.retry_later && install_gave_up.failure == stores::EpicInstallRunner::kCantReachEpic);
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      CHECK(install_logs.find("step=plan result=network") != std::string::npos);
+      CHECK(install_logs.find("result=unreachable stops=" +
+                              std::to_string(stores::EpicInstallRunner::kNetworkStopsBeforeFailing)) !=
+            std::string::npos);
+    }
+    stores::EpicInstallRunner::Result update_last;
+    for (int attempt = 1; attempt <= stores::EpicInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+      update_last = expiring_runner.Update(GameId::Epic(kCatalogId), expired_dir.string(), {}, no_cancel, {}, {},
+                                           [] { return true; });
+    CHECK(!update_last.retry_later && update_last.failure == stores::EpicInstallRunner::kCantReachEpic);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.lookups_time_out = false;
+    }
+    CHECK(expiring_runner.Remove(expired_dir.string()).empty());
+    expiring_runner.Remove(other_dir.string());
   }
 
   {
