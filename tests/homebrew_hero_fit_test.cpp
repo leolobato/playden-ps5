@@ -40,6 +40,13 @@ int main() {
   const auto same = HeroPicture(band, 1920, 620);
   CHECK(Near(same.x, 0.0F) && Near(same.y, 0.0F) && Near(same.w, 1920.0F) && Near(same.h, 620.0F));
 
+  // EA's key art keeps more of its top: a quarter of the 460 px overflow above, the rest below.
+  const auto ea = HeroPicture(band, 1280, 720, playden::homebrew::kEaHeroAbove);
+  CHECK(Near(ea.w, 1920.0F) && Near(ea.h, 1080.0F) && Near(ea.x, 0.0F) && Near(ea.y, -115.0F));
+  // Kept at its top, or a picture no taller than the band: nothing clipped above.
+  CHECK(Near(HeroPicture(band, 1280, 720, 0.0F).y, 0.0F));
+  CHECK(Near(HeroPicture(band, 3840, 620, 0.0F).y, 0.0F) && Near(HeroPicture(band, 3840, 620, 0.0F).x, -960.0F));
+
   // Unknown size: the band, as before.
   const auto unknown = HeroPicture(band, 0, 0);
   CHECK(Near(unknown.w, 1920.0F) && Near(unknown.h, 620.0F));

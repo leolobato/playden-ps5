@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ea/api.h"
 
+#include <algorithm>
+#include <cctype>
+
 #include "steam/backend/json.h"
 #include "steam/secret.h"
 
@@ -101,8 +104,9 @@ const char kLegacyOffersQuery[] =
 
 // One game's page fields, repeated under an alias per slug (GameDetailsBody).
 const char kGameDetailsFields[] =
-    "{ title shortDescription genres { name } publisher { name } studio { name } keyArt { aspect16x9Image { path } } "
-    "packArt { aspect9x16Image { path } } }";
+    "{ title shortDescription genres { name } publisher { name } studio { name } keyArt { aspect16x9Image { path "
+    "width height } } packArt { aspect9x16Image { path width height } } systemRequirements { platform minimum "
+    "recommended } }";
 
 }  // namespace
 
@@ -225,6 +229,66 @@ TokenInfo ParseTokenInfo(std::string_view body) {
   return info;
 }
 
+std::optional<std::uint64_t> EaStorageBytes(std::string_view requirements) {
+  // One line at a time: "<br>" (any case, with or without '/') or a line break ends one.
+  std::string lower(requirements.substr(0, 64 * 1024));
+  for (auto& c : lower) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  std::size_t start = 0;
+  while (start < lower.size()) {
+    std::size_t end = lower.size();
+    for (const std::string_view stop : {std::string_view("<br"), std::string_view("</li"), std::string_view("\n")})
+      if (const auto at = lower.find(stop, start); at != std::string::npos) end = std::min(end, at);
+    // The line without its tags.
+    std::string text;
+    bool tag = false;
+    for (std::size_t i = start; i < end; ++i) {
+      if (lower[i] == '<') tag = true;
+      else if (lower[i] == '>') tag = false;
+      else if (!tag) text.push_back(lower[i]);
+    }
+    // Past the tag that ended the line, or its line break.
+    if (end == lower.size()) start = end;
+    else if (lower[end] != '<') start = end + 1;
+    else if (const auto close = lower.find('>', end); close != std::string::npos) start = close + 1;
+    else start = lower.size();
+    const auto colon = text.find(':');
+    if (colon == std::string::npos) continue;
+    const std::string label = text.substr(0, colon);
+    if (label.find("storage") == std::string::npos && label.find("hard drive") == std::string::npos &&
+        label.find("hard-drive") == std::string::npos && label.find("disk") == std::string::npos &&
+        label.find("hdd") == std::string::npos)
+      continue;
+    // The first number with a unit after it.
+    for (std::size_t i = colon + 1; i < text.size(); ++i) {
+      if (!std::isdigit(static_cast<unsigned char>(text[i]))) continue;
+      std::size_t j = i;
+      double whole = 0, scale = 0;
+      while (j < text.size() && (std::isdigit(static_cast<unsigned char>(text[j])) || text[j] == '.' || text[j] == ',')) {
+        if (text[j] == '.' || text[j] == ',') {
+          if (scale != 0) break;
+          scale = 1;
+        } else if (scale == 0) {
+          whole = whole * 10 + (text[j] - '0');
+        } else {
+          scale /= 10;
+          whole += (text[j] - '0') * scale;
+        }
+        if (whole > 1'000'000) break;
+        ++j;
+      }
+      while (j < text.size() && text[j] == ' ') ++j;
+      const auto unit = text.substr(j, 2);
+      const double factor = unit == "tb" ? 1e12 : unit == "gb" ? 1e9 : unit == "mb" ? 1e6 : 0;
+      if (factor == 0 || whole <= 0 || whole > 100'000) {
+        i = j;
+        continue;
+      }
+      return static_cast<std::uint64_t>(whole * factor);
+    }
+  }
+  return std::nullopt;
+}
+
 std::string GameDetailsBody(const std::vector<std::string>& slugs) {
   std::string parameters = "$locale: Locale!";
   std::string selections;
@@ -257,6 +321,18 @@ GameDetailsResult ParseGameDetails(std::string_view body, std::size_t count) {
     const auto* inner = outer && outer->is_object() ? outer->Find(image) : nullptr;
     return Text(inner, "path");
   };
+  const auto size = [](const json::Value* object, std::string_view rendition, std::string_view image,
+                       std::uint32_t* width, std::uint32_t* height) {
+    const auto* outer = object && object->is_object() ? object->Find(rendition) : nullptr;
+    const auto* inner = outer && outer->is_object() ? outer->Find(image) : nullptr;
+    const auto dimension = [inner](std::string_view key) -> std::uint32_t {
+      const auto* value = inner && inner->is_object() ? inner->Find(key) : nullptr;
+      const auto number = value ? value->AsUint64() : std::nullopt;
+      return number && *number <= 1'000'000 ? static_cast<std::uint32_t>(*number) : 0;
+    };
+    *width = dimension("width");
+    *height = dimension("height");
+  };
   const auto name = [](const json::Value* object, std::string_view key) {
     const auto* value = object && object->is_object() ? object->Find(key) : nullptr;
     return Text(value, "name");
@@ -277,6 +353,17 @@ GameDetailsResult ParseGameDetails(std::string_view body, std::size_t count) {
         if (auto text = Text(&genre, "name"); !text.empty()) details.genres.push_back(std::move(text));
     details.cover = path(game, "packArt", "aspect9x16Image");
     details.hero = path(game, "keyArt", "aspect16x9Image");
+    size(game, "packArt", "aspect9x16Image", &details.cover_width, &details.cover_height);
+    size(game, "keyArt", "aspect16x9Image", &details.hero_width, &details.hero_height);
+    // The PC requirements: the larger of the minimum and recommended sizes (a game's recommended one is often the
+    // installed size, its minimum an older one).
+    if (const auto* requirements = game->Find("systemRequirements"); requirements && requirements->is_array())
+      for (const auto& platform : requirements->array()) {
+        if (Text(&platform, "platform").find("PC") == std::string::npos) continue;
+        for (const char* level : {"minimum", "recommended"})
+          if (const auto bytes = EaStorageBytes(Text(&platform, level)))
+            details.storage_bytes = std::max(details.storage_bytes.value_or(0), *bytes);
+      }
   }
   result.status = ApiStatus::kOk;
   return result;

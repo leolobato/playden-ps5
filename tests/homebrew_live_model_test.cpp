@@ -1881,6 +1881,41 @@ void live_my_presets_from_game(const std::filesystem::path& base) {
     }
 }
 
+// EA's size estimate (its system requirements) is an EA game's size while nothing else gives one, and stays across
+// library refreshes; without one the game has no size.
+void live_ea_size_estimate(const std::filesystem::path& base) {
+    std::filesystem::create_directories(base);
+    auto model = make_live(base);
+    model.SetEaStoreEnabled(true);
+    AccountUpdate account;
+    account.store = playden::Store::kEa;
+    account.authentication = AuthState::SignedIn;
+    account.id = "account";
+    account.display_name = "Owner";
+    model.UpdateAccount(account);
+    const auto ea = playden::GameId::Ea("1039093");
+    const auto deliver = [&] {
+        playden::GameSummary game;
+        game.id = ea;
+        game.title = "Titanfall 2";
+        playden::homebrew::LibraryUpdate update;
+        update.source = playden::Store::kEa;
+        update.games = {game};
+        update.cache_available = true;
+        update.retrieved_at = 100;
+        return model.UpdateLibrary(std::move(update));
+    };
+    const auto size = [&]() -> std::optional<std::uint64_t> {
+        for (const auto& game : model.state().games)
+            if (game.id == ea) return game.install_bytes;
+        return std::nullopt;
+    };
+    check(deliver() && !size(), "ea size: none before the store says");
+    model.UpdateStoreDetails(ea, "A game.", {"Shooter"}, "", false, "", "", 45'000'000'000ULL);
+    check(size() == 45'000'000'000ULL, "ea size: the store's estimate");
+    check(deliver() && size() == 45'000'000'000ULL, "ea size: kept across a library refresh");
+}
+
 // Steam's default only starts the game, so Playden starts a program found in the game's files: the game page says which
 // and where to change it, and the note goes once the player picks Steam's option.
 // The same note for an Epic game names Epic's default program, not Steam's.
@@ -5445,6 +5480,7 @@ int main() {
     live_my_presets_sheets(base / "my-presets-sheets");
     live_names_program_found_instead_of_steam_default(base);
     live_names_program_found_instead_of_epic_default(base / "epic-swap");
+    live_ea_size_estimate(base / "ea-size");
     live_runs_setup_program_once(base);
     live_imported_game_steam_app_id(base);
     live_linked_long_recipe_id(base / "linked");

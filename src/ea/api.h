@@ -10,6 +10,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -94,7 +95,17 @@ struct GameDetails {
   std::vector<std::string> genres;
   std::string cover;           // the 9:16 pack art's address (app-images.ea.com), as EA gives it
   std::string hero;            // the 16:9 key art's address
+  // Each picture's size as EA gives it (0 when it doesn't say): one small enough is fetched as it is (ea/art_url.h).
+  std::uint32_t cover_width = 0, cover_height = 0;
+  std::uint32_t hero_width = 0, hero_height = 0;
+  // The PC disk space EA's system requirements ask for (EaStorageBytes); nothing when they don't say.
+  std::optional<std::uint64_t> storage_bytes;
 };
+
+// The disk space one of EA's system requirements (HTML, a "<b>Label:</b> value" line each) asks for: the first size
+// ("45GB", "50 GB", "At least 25 GB", "1.5 TB") on a line whose label names storage or a hard drive, in bytes
+// (decimal units). Nothing when no such line has a size.
+std::optional<std::uint64_t> EaStorageBytes(std::string_view requirements);
 
 struct GameDetailsResult {
   ApiStatus status = ApiStatus::kMalformed;

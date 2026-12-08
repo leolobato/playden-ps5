@@ -1660,10 +1660,11 @@ public:
                           std::vector<GameVersion> versions = {}, GameUpdate update = {}, bool updates_known = true,
                           std::string install_unavailable = {});
     // Live mode: the Steam store's description, genres, controller support, whether it uses Valve Anti-Cheat and its
-    // DRM and account notices, for one game; kept across library refreshes.
+    // DRM and account notices, for one game; kept across library refreshes. `size_estimate`: another store's estimate
+    // of the disk space it takes (EA's), the game's size while nothing else gives one.
     void UpdateStoreDetails(GameId id, std::string description, std::vector<std::string> genres,
                             std::string controller_support, bool vac = false, std::string drm_notice = {},
-                            std::string account_notice = {});
+                            std::string account_notice = {}, std::optional<std::uint64_t> size_estimate = {});
     PersistenceLoadToken BeginOrganizationLoad(std::uint64_t account);
     bool ApplyOrganization(std::uint64_t account, PersistenceLoadToken token,
                            std::optional<playden::OrganizationSnapshot> loaded);
@@ -2421,6 +2422,7 @@ private:
         bool vac = false;
         std::string drm_notice;
         std::string account_notice;
+        std::optional<std::uint64_t> size_estimate;
     };
     // The store says the game uses Valve Anti-Cheat (known once its details were fetched this run).
     [[nodiscard]] bool uses_vac(GameId id) const;

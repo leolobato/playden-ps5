@@ -3160,7 +3160,7 @@ void Controller::TickStoreDetails() {
       store_drm_[details.id] = runtime::StoreNoticeNamesDenuvo(details.drm_notice) ? "denuvo" : "none";
     model_.UpdateStoreDetails(details.id, std::move(details.description), std::move(details.genres),
                               std::move(details.controller_support), details.vac, std::move(details.drm_notice),
-                              std::move(details.account_notice));
+                              std::move(details.account_notice), details.size_estimate_bytes);
   }
 }
 void Controller::TickAppDetails() {

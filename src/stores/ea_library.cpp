@@ -82,8 +82,13 @@ std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
 
 void ApplyEaGameDetails(GameSummary& game, const ea::GameDetails& details) {
   if (!details.found) return;
-  if (ea::IsAllowedEaImageUrl(details.cover)) game.artwork_source = details.cover;
-  if (ea::IsAllowedEaImageUrl(details.hero)) game.hero_source = details.hero;
+  // The address to fetch: the picture as it is when EA's size for it fits, else resized (ea/art_url.h).
+  if (auto cover = ea::MakeEaArtUrl(details.cover, ea::EaArtKind::kCover, details.cover_width, details.cover_height);
+      !cover.empty())
+    game.artwork_source = std::move(cover);
+  if (auto hero = ea::MakeEaArtUrl(details.hero, ea::EaArtKind::kHero, details.hero_width, details.hero_height);
+      !hero.empty())
+    game.hero_source = std::move(hero);
   // Within the saved library's limits (LibraryCache).
   if (details.description.size() <= 65536) game.description = details.description;
   if (details.studio.size() <= 4096) game.developer = details.studio;

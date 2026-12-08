@@ -501,6 +501,29 @@ void ExpiredCacheIsReplacedByANewCover() {
 
 }  // namespace
 
+// An EA picture fetched as it is (no resize query): a cover taller than 2:3 (EA's 9:16 pack art) is cropped to its
+// middle at 2:3, a wide hero is left as it is, and each is cached under its own name.
+void EaOriginalCoverIsCroppedToPortrait() {
+  // 2x6, each row's red 40 more than the one above (0, 40, ... 200).
+  const std::vector<std::uint8_t> tall = {0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x06, 0x08, 0x02, 0x00, 0x00, 0x00, 0x66, 0x45, 0xd8, 0x65, 0x00, 0x00, 0x00, 0x1c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x60, 0x80, 0x00, 0x0d, 0x30, 0x62, 0x08, 0x00, 0x23, 0x86, 0x0a, 0x30, 0x62, 0x58, 0x00, 0x46, 0x0c, 0x27, 0xc0, 0x08, 0x00, 0x41, 0x02, 0x04, 0xb1, 0x6e, 0x51, 0xb4, 0x86, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82};
+  CacheFolder folder;
+  FakeCdn cdn;
+  cdn.answer = [&](const std::string& url) {
+    return EndsWith(url, "/cover.jpg") ? Status(200, tall) : Status(200, SmallPng());
+  };
+  HttpArtworkBackend backend(cdn.perform(), folder.art.string());
+  std::atomic<bool> cancel{false};
+  const auto game = playden::GameId::Ea("1039093");
+  const auto cover = backend.Load({1, game, "https://app-images.ea.com/x/cover.jpg"}, cancel);
+  assert(cover && cover->width == 2 && cover->height == 3 && cover->rgba.size() == 2 * 3 * 4);
+  assert(cover->rgba[0] == 40 && cover->rgba[(2 * 2) * 4] == 120);  // rows 1 to 3
+  const auto hero = backend.Load({1, game, "https://app-images.ea.com/x/hero.jpg"}, cancel);
+  assert(hero && hero->width == 2 && hero->height == 1);
+  // A resized cover (a 2:3 answer here) is not cropped, and an address with another query is refused.
+  assert(!backend.Load({1, game, "https://app-images.ea.com/x/cover.jpg?w=4"}, cancel));
+  assert(cdn.urls.size() == 2);
+}
+
 int main(int argc, char** argv) {
   if (argc == 3 && std::string(argv[1]) == "--live-smoke") {
     HttpArtworkBackend backend(argv[2]);
@@ -530,4 +553,5 @@ int main(int argc, char** argv) {
   OtherFailuresKeepTheCachedCover();
   BadDownloadKeepsTheCachedCover();
   ExpiredCacheIsReplacedByANewCover();
+  EaOriginalCoverIsCroppedToPortrait();
 }

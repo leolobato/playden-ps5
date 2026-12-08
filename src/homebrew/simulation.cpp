@@ -5570,11 +5570,11 @@ bool Simulation::UpdateAppDetails(GameId id, std::optional<std::uint64_t> downlo
 
 void Simulation::UpdateStoreDetails(GameId id, std::string description, std::vector<std::string> genres,
                                     std::string controller_support, bool vac, std::string drm_notice,
-                                    std::string account_notice) {
+                                    std::string account_notice, std::optional<std::uint64_t> size_estimate) {
     if (!live()) return;
     auto& facts = store_facts_[id];
     facts = {std::move(description), std::move(genres), std::move(controller_support), vac, std::move(drm_notice),
-             std::move(account_notice)};
+             std::move(account_notice), size_estimate};
     for (auto& game : state_.games) {
         if (game.id != id) continue;
         if (!facts.description.empty()) game.description = facts.description;
@@ -5583,6 +5583,7 @@ void Simulation::UpdateStoreDetails(GameId id, std::string description, std::vec
         game.vac = facts.vac;
         game.drm_notice = facts.drm_notice;
         game.account_notice = facts.account_notice;
+        if (facts.size_estimate && !game.install_bytes) game.install_bytes = facts.size_estimate;
     }
     refresh_drm_notices_row();
     rebuild_view();
@@ -5678,6 +5679,7 @@ bool Simulation::UpdateLibrary(LibraryUpdate update) {
                 game.vac = facts->second.vac;
                 game.drm_notice = facts->second.drm_notice;
                 game.account_notice = facts->second.account_notice;
+                if (facts->second.size_estimate) game.install_bytes = facts->second.size_estimate;
             }
             projected.push_back(std::move(game));
         }
