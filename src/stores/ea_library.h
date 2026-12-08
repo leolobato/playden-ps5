@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -65,6 +66,9 @@ class EaLibrarySource final : public LibrarySource {
   // EA's pages are 100 games: a library of more than kMaxOwnedPages pages is read up to there.
   static constexpr std::size_t kMaxOwnedPages = 50;
 
+  // The EA game slug of a listed game (its EA value), from this run's last refresh: what its page asks EA for.
+  std::optional<std::string> SlugOf(const std::string& value) const;
+
  private:
   enum class Command { kRefresh, kLoadCached, kClear };
   struct Job {
@@ -115,13 +119,22 @@ class EaLibrarySource final : public LibrarySource {
   bool clear_barrier_ = false;
   bool stopping_ = false;
   bool joined_ = false;
+  // value -> slug, from the last refresh (guarded by mutex_).
+  std::map<std::string, std::string> slugs_;
   std::thread worker_;
 };
 
 // The games an account's products and their catalog definitions make (EaLibrarySource's grouping, for tests): one
 // per content ID, active, downloadable Windows games only, named by the shortest title among its offers. *skipped
 // counts the products left out.
+// *slugs (when given) receives each game's EA slug, from the product it is named by (another of its products when that
+// one has none).
 std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
-                                   const std::vector<ea::LegacyOffer>& offers, std::size_t* skipped = nullptr);
+                                   const std::vector<ea::LegacyOffer>& offers, std::size_t* skipped = nullptr,
+                                   std::map<std::string, std::string>* slugs = nullptr);
+
+// Fills a game from its EA page (ea::ParseGameDetails): its cover and hero addresses when they are EA's image server's
+// (ea/art_url.h), its description and studio. Nothing for a slug EA didn't know.
+void ApplyEaGameDetails(GameSummary& game, const ea::GameDetails& details);
 
 }  // namespace playden::stores

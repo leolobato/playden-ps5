@@ -83,6 +83,29 @@ inline constexpr std::uint32_t kOwnedGamesPageSize = 100;
 std::string OwnedGamesBody(std::string_view next, std::uint32_t limit = kOwnedGamesPageSize);
 OwnedGamesPage ParseOwnedGames(std::string_view body);
 
+// --- A game's page: its pictures and facts ---------------------------------------------------------------------
+
+struct GameDetails {
+  bool found = false;          // EA knows the slug
+  std::string title;
+  std::string description;     // EA's short description
+  std::string studio;
+  std::string publisher;
+  std::vector<std::string> genres;
+  std::string cover;           // the 9:16 pack art's address (app-images.ea.com), as EA gives it
+  std::string hero;            // the 16:9 key art's address
+};
+
+struct GameDetailsResult {
+  ApiStatus status = ApiStatus::kMalformed;
+  std::vector<GameDetails> games;  // one per slug asked for, in that order
+};
+
+inline constexpr std::size_t kMaxGamesPerCall = 20;
+// Up to kMaxGamesPerCall games by slug in one call (one alias each, the slugs as variables), in English.
+std::string GameDetailsBody(const std::vector<std::string>& slugs);
+GameDetailsResult ParseGameDetails(std::string_view body, std::size_t count);
+
 // --- Catalog definitions ---------------------------------------------------------------------------------------
 
 struct OfferBuild {

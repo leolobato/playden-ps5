@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 #include "homebrew/store_art.hpp"
 
+#include "ea/art_url.h"
 #include "epic/art_url.h"
 #include "gog/art_url.h"
 #include "homebrew/simulation.hpp"
@@ -28,6 +29,8 @@ std::string CoverUrl(const Game& game) {
                                                                                          : std::string();
   if (game.id.store == Store::kEpic)
     return game.id.valid() ? epic::MakeEpicArtUrl(game.artwork_source, epic::EpicArtKind::kCover) : std::string();
+  if (game.id.store == Store::kEa)
+    return game.id.valid() ? ea::MakeEaArtUrl(game.artwork_source, ea::EaArtKind::kCover) : std::string();
   return CoverUrl(game.id);
 }
 std::string HeroUrl(const Game& game) {
@@ -35,6 +38,8 @@ std::string HeroUrl(const Game& game) {
     return game.id.valid() && gog::IsArtUrl(game.hero_source, gog::ArtKind::kHero) ? game.hero_source : std::string();
   if (game.id.store == Store::kEpic)
     return game.id.valid() ? epic::MakeEpicArtUrl(game.hero_source, epic::EpicArtKind::kHero) : std::string();
+  if (game.id.store == Store::kEa)
+    return game.id.valid() ? ea::MakeEaArtUrl(game.hero_source, ea::EaArtKind::kHero) : std::string();
   return HeroUrl(game.id);
 }
 std::string LogoUrl(const Game& game) { return LogoUrl(game.id); }

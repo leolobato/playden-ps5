@@ -99,6 +99,11 @@ const char kLegacyOffersQuery[] =
     "softwarePlatform downloadPackageType dipManifestRelativePath processorArchitecture isDownloadable downloads { "
     "downloadType version gameVersion } } }";
 
+// One game's page fields, repeated under an alias per slug (GameDetailsBody).
+const char kGameDetailsFields[] =
+    "{ title shortDescription genres { name } publisher { name } studio { name } keyArt { aspect16x9Image { path } } "
+    "packArt { aspect9x16Image { path } } }";
+
 }  // namespace
 
 Transport ClientTransport(std::string ca_bundle) {
@@ -218,6 +223,63 @@ TokenInfo ParseTokenInfo(std::string_view body) {
   info.user_id = std::move(user_id);
   info.status = ApiStatus::kOk;
   return info;
+}
+
+std::string GameDetailsBody(const std::vector<std::string>& slugs) {
+  std::string parameters = "$locale: Locale!";
+  std::string selections;
+  std::string variables = "{\"locale\":\"en\"";
+  for (std::size_t i = 0; i < slugs.size() && i < kMaxGamesPerCall; ++i) {
+    const auto n = std::to_string(i);
+    parameters += ", $s" + n + ": String!";
+    selections += " g" + n + ": game(slug: $s" + n + ", locale: $locale) " + kGameDetailsFields;
+    variables += ",\"s" + n + "\":";
+    AppendJsonString(variables, slugs[i]);
+  }
+  variables += "}";
+  const std::string query = "query getGameDetails(" + parameters + ") {" + selections + " }";
+  return GraphqlBody("getGameDetails", query, variables);
+}
+
+GameDetailsResult ParseGameDetails(std::string_view body, std::size_t count) {
+  GameDetailsResult result;
+  const auto root = json::Parse(body, kAnswerLimits);
+  const auto* data = root && root->is_object() ? root->Find("data") : nullptr;
+  if (!data || !data->is_object()) {
+    // No data at all: the errors say why (a refused token, or a query EA no longer takes).
+    const json::Value* ignored = nullptr;
+    result.status = DataField(root, "g0", &ignored);
+    if (result.status == ApiStatus::kOk) result.status = ApiStatus::kMalformed;
+    return result;
+  }
+  const auto path = [](const json::Value* object, std::string_view rendition, std::string_view image) {
+    const auto* outer = object && object->is_object() ? object->Find(rendition) : nullptr;
+    const auto* inner = outer && outer->is_object() ? outer->Find(image) : nullptr;
+    return Text(inner, "path");
+  };
+  const auto name = [](const json::Value* object, std::string_view key) {
+    const auto* value = object && object->is_object() ? object->Find(key) : nullptr;
+    return Text(value, "name");
+  };
+  result.games.resize(count);
+  for (std::size_t i = 0; i < count; ++i) {
+    // A slug EA doesn't know is null, with an error beside it: that game alone has no page.
+    const auto* game = data->Find("g" + std::to_string(i));
+    if (!game || !game->is_object()) continue;
+    auto& details = result.games[i];
+    details.found = true;
+    details.title = Text(game, "title");
+    details.description = Text(game, "shortDescription");
+    details.studio = name(game, "studio");
+    details.publisher = name(game, "publisher");
+    if (const auto* genres = game->Find("genres"); genres && genres->is_array())
+      for (const auto& genre : genres->array())
+        if (auto text = Text(&genre, "name"); !text.empty()) details.genres.push_back(std::move(text));
+    details.cover = path(game, "packArt", "aspect9x16Image");
+    details.hero = path(game, "keyArt", "aspect16x9Image");
+  }
+  result.status = ApiStatus::kOk;
+  return result;
 }
 
 std::string OwnedGamesBody(std::string_view next, std::uint32_t limit) {
