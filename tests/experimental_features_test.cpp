@@ -96,6 +96,18 @@ int main() {
     CHECK(ParseExperimentalFeatures("epic-store\n", DefaultExperimentalFeatures(false)).epic_store);
   }
 
+  // EA store: on in nightlies and dev builds, off in releases until the line turns it on.
+  CHECK(!DefaultExperimentalFeatures(false).ea_store && DefaultExperimentalFeatures(true).ea_store);
+  {
+    std::vector<std::string> ea_unknown;
+    const auto ea = ParseExperimentalFeatures(" ea-store \r\nea\nEA-STORE\n#ea-store\n", {}, &ea_unknown);
+    CHECK(ea.ea_store && !ea.epic_store && !ea.nightly_updates);
+    CHECK((ea_unknown == std::vector<std::string>{"ea", "EA-STORE"}));
+    CHECK(!ParseExperimentalFeatures("ea-store-x\n# ea-store").ea_store);
+    CHECK(ParseExperimentalFeatures("", DefaultExperimentalFeatures(true)).ea_store);
+    CHECK(ParseExperimentalFeatures("ea-store\n", DefaultExperimentalFeatures(false)).ea_store);
+  }
+
   // A line only turns a feature on: a default that is on stays on with any file.
   ExperimentalFeatures on;
   on.online_steam = true;
