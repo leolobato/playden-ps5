@@ -278,6 +278,8 @@ std::string_view RecipeStoreOf(Store store) {
     case Store::kEpic: return kRecipeStoreEpic;
     case Store::kGog: return kRecipeStoreGog;
     case Store::kLocal: return kRecipeStoreImported;
+    // Community recipes have no EA store yet: an EA copy's shares say what a copy the player added says.
+    case Store::kEa: return kRecipeStoreImported;
   }
   return kRecipeStoreSteam;
 }

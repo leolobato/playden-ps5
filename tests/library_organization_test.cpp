@@ -745,7 +745,7 @@ playden::Bytes EncodeV2(const RawV2& file) {
 const std::string kLocalKey = "local-0b8f6c1e-4d2a-4f3b-9a1c-2e5d7f8a9b0c";
 const std::string kEpicKey = "epic-0f8fad5bd9cb469fa16570867728950e";
 const std::string kItchKey = "itch-abc";
-const std::string kOtherUnknownKey = "ea-0f8fad5bd9cb469fa16570867728950e";
+const std::string kOtherUnknownKey = "humble-0f8fad5bd9cb469fa16570867728950e";
 const playden::GameId kGogFavorite = playden::GameId::Gog(1207658924);
 const playden::GameId kGogHidden = playden::GameId::Gog(1453375253);
 const playden::GameId kGogOther = playden::GameId::Gog(1207664663);

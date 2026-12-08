@@ -159,7 +159,33 @@ int main() {
   Check(GeneratedRecipeId(local) == std::string("local-") + kUuid + "-auto", "Local generated recipe ID");
   Check(ProfileId(local) == std::string("playden-local-") + kUuid, "Local profile ID");
 
-  for (const auto& id : {max, local, gog_max, epic_high}) {
+  // An EA game is its content ID, lower-cased with '_' as '-': the editions of a game (one content ID) are one game.
+  const auto ea = GameId::Ea("1039093");
+  Check(ea.valid() && ea.store == Store::kEa && ea.value == "1039093" && !ea.steam_app() && !ea.gog_product(),
+        "EA value is the content ID");
+  Check(EaValueFromContentId("1039093") == std::optional<std::string>("1039093") &&
+            EaValueFromContentId("71715_pc") == std::optional<std::string>("71715-pc") &&
+            EaValueFromContentId("DR_225064100") == std::optional<std::string>("dr-225064100"),
+        "an EA content ID becomes a lower-case value with '-' for '_'");
+  for (const char* refused : {"", "_", "1__2", "-1", "1-", "a.b", "OFB-EAST:63039", "1 2", "é"})
+    Check(!EaValueFromContentId(refused), "an EA content ID that makes no valid value is refused");
+  Check(IsEaValue("71715-pc") && IsEaValue(std::string(45, '9')) && !IsEaValue(std::string(46, '9')) &&
+            !IsEaValue("71715_pc") && !IsEaValue("A1") && !IsEaValue("1--2") && !IsEaValue(""),
+        "IsEaValue takes 1-45 bytes of [a-z0-9] groups joined by single dashes");
+  Check(GameId::Ea("71715_pc") == GameId{} && !(GameId{Store::kEa, "1--2"}).valid(), "a non-canonical EA value is invalid");
+  Check(ToKey(ea) == "ea-1039093" && ParseKey("ea-1039093") == ea && ParseKey("ea-71715-pc") == GameId::Ea("71715-pc"),
+        "EA key has the ea- prefix and round trips");
+  for (const char* refused : {"ea-", "ea-71715_pc", "ea--1", "ea-1-", "EA-1039093", "ea-A"})
+    Check(!ParseKey(refused) && !ParseInstallId(refused), "malformed EA keys are refused");
+  Check(ToInstallId(ea) == "ea-1039093" && ParseInstallId(ToInstallId(ea)) == ea, "EA install ID");
+  Check(GeneratedRecipeId(ea) == "ea-1039093-auto" && ProfileId(ea) == "playden-ea-1039093", "EA derived IDs");
+  Check(UnnamedGameTitle(ea) == "EA game", "an unnamed EA game");
+  Check(GameId::Local(kUuid) < ea && epic_high < ea && GameId::Ea("1") < GameId::Ea("2"),
+        "EA comes after the other stores, then by value");
+  Check(ea != GameId::Steam(1039093) && ea != GameId::Gog(1039093), "EA, Steam and GOG IDs stay distinct");
+  const auto ea_longest = GameId::Ea(std::string(45, 'z'));
+
+  for (const auto& id : {max, local, gog_max, epic_high, ea, ea_longest}) {
     for (const auto& derived : {ToKey(id), ToInstallId(id), GeneratedRecipeId(id), ProfileId(id)}) {
       bool allowed = derived.size() <= 64;
       for (const char character : derived)
@@ -185,14 +211,18 @@ int main() {
   Check(Traits(Store::kEpic).key == "epic" && Traits(Store::kEpic).name == "Epic" && Traits(Store::kEpic).needs_account &&
             !Traits(Store::kEpic).cloud_saves && Traits(Store::kEpic).downloads,
         "Epic traits");
+  Check(Traits(Store::kEa).key == "ea" && Traits(Store::kEa).name == "EA" && Traits(Store::kEa).needs_account &&
+            !Traits(Store::kEa).cloud_saves && Traits(Store::kEa).downloads,
+        "EA traits");
   Check(static_cast<int>(Store::kSteam) == 1 && static_cast<int>(Store::kGog) == 2 &&
-            static_cast<int>(Store::kEpic) == 3 && static_cast<int>(Store::kLocal) == 4,
+            static_cast<int>(Store::kEpic) == 3 && static_cast<int>(Store::kLocal) == 4 &&
+            static_cast<int>(Store::kEa) == 5,
         "persisted store values");
 
   Check(ParseStoreKey("local") == Store::kLocal && ParseStoreKey("gog") == Store::kGog &&
-            ParseStoreKey("epic") == Store::kEpic,
+            ParseStoreKey("epic") == Store::kEpic && ParseStoreKey("ea") == Store::kEa,
         "stored stores parse");
-  for (const char* refused : {"steam", "itch", "GOG", "EPIC", "Local", "", "gog ", "epic "})
+  for (const char* refused : {"steam", "itch", "GOG", "EPIC", "EA", "Local", "", "gog ", "epic ", "ea "})
     Check(!ParseStoreKey(refused), "Steam, unknown and malformed store keys are refused");
 
   // Keys a newer Playden writes for a store this build doesn't read; keys of known stores are never among them.
@@ -204,7 +234,8 @@ int main() {
   for (const std::string known :
        {std::string("gog-1"), std::string("gog-0"), std::string("gog-01"),
         std::string("epic-0f8fad5bd9cb469fa16570867728950e"), std::string("epic-1"), std::string("epic-"),
-        std::string("Epic-1"), std::string("epic"), std::string("local-x"),
+        std::string("Epic-1"), std::string("epic"), std::string("ea-1039093"), std::string("ea-71715_pc"),
+        std::string("ea-"), std::string("local-x"),
         std::string("local-UPPER"), std::string("steam-440"), std::string("440"), std::string("0440"),
         std::string("-x"), std::string("itch-"), std::string("Itch-1"), std::string("itch"), std::string(""),
         std::string("1itch-1"), std::string("abcdefghijklmnopq-1"), std::string("itch-A"), std::string("itch-a/b"),

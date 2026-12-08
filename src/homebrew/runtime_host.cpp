@@ -6857,7 +6857,8 @@ constexpr char kPartlyRestoredMarker[] = ".playden-saves-partly-restored";
 constexpr char kSaveBackupSuffix[] = ".saves";
 constexpr std::size_t kSaveBackupsKept = 3;
 
-// "steam-<app id>", "gog-<id>", "epic-<id>" or "local-<uuid>": the install IDs a kept bottle may carry.
+// "steam-<app id>", "gog-<id>", "epic-<id>", "ea-<content id>" or "local-<uuid>": the install IDs a kept bottle may
+// carry.
 bool KeptInstallId(const std::string& id) { return ParseInstallId(id).has_value(); }
 
 // Deletes a tree with lstat/unlink/rmdir: links are removed as links and never
@@ -6943,10 +6944,10 @@ std::uint64_t TreeBytes(const std::filesystem::path& root) {
   return total;
 }
 
-// The game's own name: a PS5 title name may carry its store, "Half-Life 2 (Steam)" or "(GOG)", "(Epic)".
+// The game's own name: a PS5 title name may carry its store, "Half-Life 2 (Steam)" or "(GOG)", "(Epic)", "(EA)".
 // Imported games carry none.
 std::string WithoutStoreSuffix(std::string name) {
-  for (const auto store : {Store::kSteam, Store::kGog, Store::kEpic}) {
+  for (const auto store : {Store::kSteam, Store::kGog, Store::kEpic, Store::kEa}) {
     const auto suffix = " (" + std::string(Traits(store).name) + ")";
     if (name.size() > suffix.size() && name.compare(name.size() - suffix.size(), suffix.size(), suffix) == 0) {
       name.resize(name.size() - suffix.size());
