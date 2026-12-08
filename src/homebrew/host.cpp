@@ -429,6 +429,7 @@ int main(int argc, char** argv) {
         if (features.online_steam) std::fprintf(stderr, "experimental feature online-steam on\n");
         if (features.gog_store) std::fprintf(stderr, "experimental feature gog-store on\n");
         if (features.epic_store) std::fprintf(stderr, "experimental feature epic-store on\n");
+        if (features.ea_store) std::fprintf(stderr, "experimental feature ea-store on\n");
         playden::runtime::SetOnlineSteamEnabled(features.online_steam);
     } else if (options->scenario == "friends") {
         // The friends scenario shows what online-steam adds (the Friends tab, Join, Invite friends); others keep it off.
