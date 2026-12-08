@@ -1396,10 +1396,17 @@ class RuntimeHost {
   // when the game is a staged publisher game whose pack names one.
   void PublisherHelperTarget(Composition& composition, const runtime::RuntimeInstall& record, runtime::ProfileTarget* target);
   // A prepared game whose generated recipe predates the publisher's program gets it as the
-  // recipe's default launch entry (same recipe id and version); a settings update then starts it,
-  // unless the player chose a program. Empty on success or with nothing to do, otherwise why the
-  // game can't start.
+  // recipe's default launch entry (same recipe id and version); its next Play starts it, unless the
+  // player chose a program. So does a game under a settings-only community recipe, whose programs are
+  // the generated recipe's (SettingsOnlyProgramSource), unless that recipe names a program. Empty on
+  // success or with nothing to do, otherwise why the game can't start.
   std::string AdoptPublisherProgram(Composition& composition, const runtime::RuntimeInstall& record);
+  // The generated recipe a title's settings-only community recipe takes its programs from (FillSettingsOnlyRecipe),
+  // or null: another recipe, a game with a shipped recipe, or settings that want another recipe now.
+  // *names_program: the community file names a program of its own that this copy has (a launch_option or program
+  // default that binding kept).
+  runtime::GameRecipe* SettingsOnlyProgramSource(Composition& composition, const runtime::RuntimeInstall& record,
+                                                 bool* names_program = nullptr);
   // This build has a pack for the publisher (pinned, an earlier one, or the publisher_release hook).
   bool PublisherAvailable(runtime::Publisher publisher) const;
   // Where a publisher's own files (stage manifest "vendor") are kept: <publisher_work_root>/vendor/<slug> (host path).

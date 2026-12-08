@@ -4437,14 +4437,23 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
   }();
   // And a game whose recipe took the pack's program after it was prepared (AdoptPublisherProgram): its next Play
   // starts that program, unless the player chose one (GTA IV, #1471: Steam's stub only starts an installer).
-  const bool publisher_program_candidate =
-      usual && !refresh_player_preset && applied && rt::IsGeneratedRecipeId(applied->id) &&
-      record.launch_entry_id != rt::kPublisherEntryId && !saved.overrides.count("launch_option") &&
-      !saved.overrides.count("program") &&
-      std::any_of(applied->launch_entries.begin(), applied->launch_entries.end(),
-                  [](const rt::LaunchEntry& entry) { return entry.id == rt::kPublisherEntryId; });
-  // A community recipe never changes in place, but DRM system calls = Automatic can follow a page read since: only
-  // when the title takes the switch, the row is left at Automatic, and the published profile disagrees with the page.
+  // So does a settings-only community recipe whose program is the generated recipe's, unless the recipe names one.
+  const bool publisher_program_candidate = [&] {
+    if (!usual || refresh_player_preset || !applied || record.launch_entry_id == rt::kPublisherEntryId ||
+        saved.overrides.count("launch_option") || saved.overrides.count("program"))
+      return false;
+    if (applied_is_community) {
+      bool names_program = false;
+      if (!SettingsOnlyProgramSource(c, record, &names_program) || names_program) return false;
+    } else if (!rt::IsGeneratedRecipeId(applied->id)) {
+      return false;
+    }
+    return std::any_of(applied->launch_entries.begin(), applied->launch_entries.end(),
+                       [](const rt::LaunchEntry& entry) { return entry.id == rt::kPublisherEntryId; });
+  }();
+  // A community recipe never changes in place (a settings-only one only with Playden's program, above), but DRM system
+  // calls = Automatic can follow a page read since: only when the title takes the switch, the row is left at
+  // Automatic, and the published profile disagrees with the page.
   const bool drm_candidate = [&] {
     if (!usual || refresh_player_preset || record.store_drm.empty() || !c.kit || !TitleKit(c, record).syscall_dispatch)
       return false;
@@ -4480,9 +4489,8 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     return names_launcher != EpicSignIn(c, record, {});
   }();
   const bool refresh_recipe = usual && !refresh_player_preset && c.kit && applied && saved.revision == record.settings_revision &&
-                              ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate ||
-                                                          publisher_program_candidate)) ||
-                               drm_candidate || epic_candidate);
+                              ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate)) ||
+                               publisher_program_candidate || drm_candidate || epic_candidate);
   bool refresh_armed = false;
   bool refresh_steps_ran = false;
   // A refusal while switching is the switch not finishing: the game plays on with its applied recipe.
@@ -9001,12 +9009,49 @@ void RuntimeHost::PublisherHelperTarget(Composition& c, const rt::RuntimeInstall
   Log("publisher helper app=" + std::to_string(record.runtime_number) + " program=" + target->helper_program);
 }
 
-std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::RuntimeInstall& record) {
-  if (!rt::IsGeneratedRecipeId(record.recipe_id)) return {};  // a shipped recipe names its own programs
-  rt::GameRecipe* recipe = nullptr;
+rt::GameRecipe* RuntimeHost::SettingsOnlyProgramSource(Composition& c, const rt::RuntimeInstall& record,
+                                                       bool* names_program) {
+  if (names_program) *names_program = false;
+  if (!rt::IsInstalledCommunityRecipeId(record.recipe_id)) return nullptr;
+  // Only while Game settings still want it: a switch to another recipe is decided by the publication.
+  const auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
+  if (!saved || rt::InstalledRecipeId(saved->community_recipe.id) != record.recipe_id ||
+      !rt::RevisionHasTag(saved->community_recipe.revision, record.recipe_version))
+    return nullptr;
+  const auto* community = CommunityOf(c, record);
+  if (!community || !rt::IsSettingsOnlyRecipe(*community)) return nullptr;
+  // As BoundCommunityRecipe fills it: from the shipped recipe when there is one, which names its own programs.
+  if (ShippedRecipeFor(c, GameOf(record), record.runtime_number)) return nullptr;
+  if (names_program) {
+    // A program row of the file's own that binding kept: one this copy lacks gives way to Playden's program.
+    const auto load = LoadCommunityRecipe(c, record.recipe_version);
+    const auto named = [](const rt::GameRecipe& recipe, const char* id) {
+      const auto row = recipe.defaults.find(id);
+      return row != recipe.defaults.end() && !row->second.empty();
+    };
+    if (load.recipe)
+      for (const char* id : {"launch_option", "program"})
+        if (named(load.recipe->recipe, id) && named(community->recipe, id)) *names_program = true;
+  }
   for (auto& candidate : c.recipes)
-    if (rt::RecipeMatchesInstall(candidate, record)) recipe = &candidate;
-  if (!recipe) return {};  // publication reports the missing recipe
+    if (rt::RecipeGame(candidate) == GameOf(record) && candidate.app_id == record.runtime_number &&
+        rt::IsGeneratedRecipeId(candidate.id))
+      return &candidate;
+  return nullptr;
+}
+
+std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::RuntimeInstall& record) {
+  // The generated recipe takes the program: the title's own, or the one a settings-only community recipe takes its
+  // programs from (#1471 follow-up). A shipped or full community recipe names its own programs.
+  rt::GameRecipe* recipe = nullptr;
+  bool recipe_names_program = false;
+  if (rt::IsGeneratedRecipeId(record.recipe_id)) {
+    for (auto& candidate : c.recipes)
+      if (rt::RecipeMatchesInstall(candidate, record)) recipe = &candidate;
+  } else {
+    recipe = SettingsOnlyProgramSource(c, record, &recipe_names_program);
+  }
+  if (!recipe) return {};  // publication reports a missing recipe
   const auto* game = PublisherOf(c, record);
   if (!game) return {};
   std::string arguments;
@@ -9022,9 +9067,10 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
   for (const auto& entry : recipe->launch_entries)
     if (entry.id == rt::kPublisherEntryId && lower(entry.executable) == lower(program) && entry.arguments == arguments)
       return {};
-  // A program the player chose wins; the publisher's is only the default.
+  // A program the player chose wins, as does one the settings-only recipe names; the publisher's is only the default.
   const auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
-  const bool chosen = saved && (saved->overrides.count("launch_option") || saved->overrides.count("program"));
+  const bool chosen = recipe_names_program ||
+                      (saved && (saved->overrides.count("launch_option") || saved->overrides.count("program")));
   const auto name = PublisherDisplayName(game->publisher);
   const auto architecture = rt::GameProgramArchitecture(HostPath(record.install_path).string(), program);
   if (architecture.empty()) {
@@ -9075,7 +9121,8 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
   *recipe = std::move(checked);
   PublishRecipes(c);
   Log("publisher program app=" + std::to_string(record.runtime_number) + " program=" + program + " added to recipe=" +
-      record.recipe_id + (chosen ? " (the player's program stays)" : ""));
+      recipe->id + (recipe->id != record.recipe_id ? " for recipe=" + record.recipe_id : std::string()) +
+      (chosen ? " (the player's program stays)" : ""));
   return {};
 }
 

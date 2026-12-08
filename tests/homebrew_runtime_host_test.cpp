@@ -14351,6 +14351,121 @@ void PublisherProgramReachesAPreparedGame() {
   }
 }
 
+// A settings-only community recipe (controller rows only) applied before the pack named the game's program takes
+// its program from Playden's own recipe, so the next Play starts the pack's program as it does for a game without
+// one, keeping the community recipe and its revision. A settings-only recipe that names a program the copy has, a
+// program the player chose, and a full community recipe keep theirs; a switch to a full recipe isn't held up by the
+// pack's program.
+void PublisherProgramReachesASettingsOnlyRecipe() {
+  enum class Case { kControls, kControls32, kNamesMissingProgram, kNamesProgram, kPlayerChose, kFullRecipe, kSwitchAway };
+  for (const auto which : {Case::kControls, Case::kControls32, Case::kNamesMissingProgram, Case::kNamesProgram,
+                           Case::kPlayerChose, Case::kFullRecipe, Case::kSwitchAway}) {
+    PublisherProgramFixture p("");
+    RecipeCache cache;
+    cache.Wire(p.f.config);
+    // GTA IV (#1471): Steam's 64-bit stub, and the 32-bit game the newer pack names.
+    const bool other_arch = which == Case::kControls32;
+    const bool adopts = which == Case::kControls || other_arch || which == Case::kNamesMissingProgram;
+    // The switch away: the pack names a program the copy lacks, which only Playden's own recipe would start.
+    const std::string program = other_arch ? "GTAIV/GTAIV.exe" : which == Case::kSwitchAway ? "Game/missing.exe"
+                                                                                             : "Game/game64.exe";
+    if (other_arch) {
+      std::string pe32(0x80 + 26, '\0');
+      pe32[0] = 'M'; pe32[1] = 'Z'; pe32[0x3c] = 0x40; pe32[0x40] = 'P'; pe32[0x41] = 'E';
+      pe32[0x44] = 0x4c; pe32[0x45] = 0x01; pe32[0x40 + 24] = 0x0b; pe32[0x40 + 25] = 0x01;
+      Write(p.game / "GTAIV/GTAIV.exe", pe32 + "gtaiv", 0644);
+    }
+    // A program of the recipe's own beside Steam's.
+    Write(p.game / "Game/Alt.exe", Read(p.game / "Start.exe") + "alt", 0644);
+    const std::string extra = which == Case::kNamesProgram ? ", \"program\": \"Game/Alt.exe\""
+                              : which == Case::kNamesMissingProgram ? ", \"program\": \"Game/Gone.exe\"" : "";
+    const auto settings_only = cache.Add(
+        "{\"recipe_id\": \"community-steam-4300-pad\", \"recipe_version\": 1,"
+        " \"game\": {\"store\": \"steam\", \"key\": \"4300\", \"name\": \"Example Title\"}, \"name\": \"Example Title\","
+        " \"defaults\": {\"controller_preset\": \"gamepad\"" + extra + "},"
+        " \"community\": {\"format_version\": 2, \"title\": \"Pad\", \"status\": \"works\", \"author\": \"Ana\"}}");
+    // A full recipe that starts Game/Alt.exe.
+    const auto full = cache.Add(
+        "{\"recipe_id\": \"community-steam-4300-alt\", \"recipe_version\": 1,"
+        " \"game\": {\"store\": \"steam\", \"key\": \"4300\", \"name\": \"Example Title\"}, \"name\": \"Example Title\","
+        " \"launch_entries\": [{\"id\": \"alt\", \"label\": \"Alt.exe\", \"executable\": \"Game/Alt.exe\","
+        " \"working_directory\": \"\", \"arguments\": \"\"}], \"arguments\": \"\", \"resolution_arguments\": \"\","
+        " \"dll_overrides\": \"\", \"architecture\": \"pe64\", \"runtime\": \"wine-wow64\", \"prefix\": \"game\","
+        " \"graphics\": \"dxvk\", \"detected\": \"\", \"defaults\": {}, \"locked\": [], \"executable\": \"Game/Alt.exe\","
+        " \"community\": {\"format_version\": 1, \"title\": \"Alt\", \"tested_kit\": \"0.12\", \"status\": \"works\","
+        " \"author\": \"Ana\", \"contributors\": []}}");
+    const bool starts_full = which == Case::kFullRecipe;
+    const std::string id = starts_full ? "community-steam-4300-alt" : "community-steam-4300-pad";
+    GameSettingsRecord record;
+    ChooseCommunityRecipe(&record, id, starts_full ? full : settings_only);
+    if (which == Case::kPlayerChose) record.overrides["launch_option"] = "launch-1";
+    (*p.saved)[4300] = record;
+    const std::string before =
+        which == Case::kNamesProgram || starts_full ? "Game/Alt.exe" : "Start.exe";
+    {
+      RuntimeHost host(p.f.config);
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+      const auto done = PublisherProgramFixture::Prepared(host);
+      CHECK(done.installs.size() == 1 && done.installs[0].recipe_id == id);
+      CHECK(done.installs[0].launch_path == before);
+      host.Shutdown();
+    }
+    if (which == Case::kSwitchAway) {
+      ChooseCommunityRecipe(&record, "community-steam-4300-alt", full);
+      (*p.saved)[4300] = record;
+    }
+    p.WriteManifest(program);  // a newer pack
+    const auto play = [&](bool sign_in) {
+      RuntimeHost host(p.f.config);
+      CHECK(host.Start());
+      WaitFor(host, [](const RuntimeSnapshot& s) { return Started(s) && !s.generated_recipes.empty(); });
+      if (sign_in)
+        CHECK(host.SubmitPublisherSignInNow(Publisher::kRockstar, R"({"token":"c2VjcmV0dG9rZW4=","name":"Player"})",
+                                            std::chrono::seconds(30)).ok);
+      const auto played = PublisherProgramFixture::Played(host);
+      if (played.play_refusals.count(4300)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4300).c_str());
+      CHECK(!played.play_refusals.count(4300));
+      host.Shutdown();
+      return played;
+    };
+    auto played = play(true);
+    const auto profile = Read(p.f.fixture.root / "data/playden/games/steam-4300/library/profiles/playden-steam-4300.profile");
+    CHECK(!played.recipe_fallbacks.count(4300) && !played.recipe_switch_failures.count(4300));
+    CHECK(played.installs[0].settings_revision == record.revision);
+    if (which == Case::kSwitchAway) {
+      CHECK(played.installs[0].recipe_id == "community-steam-4300-alt" && played.installs[0].launch_path == "Game/Alt.exe");
+      CHECK(!p.f.Logged("added to recipe=steam-4300-auto"));
+      continue;
+    }
+    // Still the recipe at its revision, neither switched nor fallen back.
+    CHECK(played.installs[0].recipe_id == id &&
+          played.installs[0].recipe_version == (starts_full ? full : settings_only).substr(0, 32));
+    CHECK(!p.f.Logged("recipe switch app=4300"));
+    if (adopts) {
+      CHECK(played.installs[0].launch_entry_id == "publisher" && played.installs[0].launch_path == program);
+      CHECK(p.f.Logged("program switch app=4300 from=launch-1:Start.exe to=publisher:" + program));
+      CHECK(profile.find(other_arch ? "GTAIV.exe" : "game64.exe") != std::string::npos &&
+            profile.find("Start.exe") == std::string::npos);
+      CHECK(profile.find(other_arch ? "\narchitecture = pe32\n" : "\narchitecture = pe64\n") != std::string::npos);
+      CHECK(played.generated_recipes[0].launch_entries[0].id == "publisher");
+      // Playing again (after a restart) changes nothing more: the recipe isn't amended or published again.
+      played = play(false);
+      CHECK(played.installs[0].launch_path == program &&
+            played.installs[0].recipe_version == settings_only.substr(0, 32));
+      std::lock_guard<std::mutex> lock(*p.f.log_mutex);
+      CHECK(std::count_if(p.f.log->begin(), p.f.log->end(), [](const std::string& line) {
+              return line.find("settings refresh app=4300 publishes again") != std::string::npos ||
+                     line.find("added to recipe=steam-4300-auto for recipe=community-steam-4300-pad") != std::string::npos;
+            }) == 2);
+    } else {
+      CHECK(played.installs[0].launch_entry_id != "publisher" && played.installs[0].launch_path == before);
+      CHECK(!p.f.Logged("program switch app=4300") && !p.f.Logged("settings refresh app=4300"));
+      CHECK(profile.find(before == "Start.exe" ? "Start.exe" : "Alt.exe") != std::string::npos);
+    }
+  }
+}
+
 // A publisher game's first start is from Home, outside Play: the credential is placed when the game
 // is prepared (or the account signs in while it waits), and only when the account is signed in.
 void PlacesPublisherCredentialForAStartFromHome() {
@@ -14918,6 +15033,7 @@ int main(int argc, char** argv) {
   UbisoftGamesThePackDoesNotServeAreUntouched();
   UbisoftConnectChoiceServesAnyGame();
   PublisherProgramReachesAPreparedGame();
+  PublisherProgramReachesASettingsOnlyRecipe();
   PublisherGameWithoutPackSaysWhy();
   PublisherGameWithoutPackPointsToTheDownload();
   PublisherGameStartsWithAnEarlierPack();
