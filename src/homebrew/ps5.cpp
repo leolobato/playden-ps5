@@ -332,6 +332,7 @@ int main() {
             playden::app::AppendLogLine(log_root, "launch.log", "experimental feature publisher-pack-download on");
         if (features.nightly_updates) playden::app::AppendLogLine(log_root, "launch.log", "experimental feature nightly-updates on");
         if (features.epic_store) playden::app::AppendLogLine(log_root, "launch.log", "experimental feature epic-store on");
+        if (features.ea_store) playden::app::AppendLogLine(log_root, "launch.log", "experimental feature ea-store on");
         for (const auto& name : unknown)
             playden::app::AppendLogLine(log_root, "launch.log", "experimental feature unknown: " + name.substr(0, 64));
     }
