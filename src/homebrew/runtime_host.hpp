@@ -31,6 +31,7 @@
 #include <functional>
 #include <map>
 #include <set>
+#include <sys/stat.h>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -225,6 +226,9 @@ struct RuntimeHostConfig {
   // helper reads with these bytes: one title ID per line (worker only). Empty: a kit with one
   // shell for every game can't prepare games.
   std::function<bool(const std::string& contents, std::string* error)> write_title_allow_list;
+  // Reads a PS5 title folder's name while it is removed (lstat when empty). Tests stand in for the console, whose old
+  // name can go on resolving to the folder moved to the trash (#1473).
+  std::function<int(const std::filesystem::path& path, struct stat* info)> lstat_title_source;
   // How long removal waits for the console to drop an unregistered title.
   int removal_confirm_polls = 30;
   std::chrono::milliseconds removal_poll_interval{1000};
@@ -1282,6 +1286,12 @@ class RuntimeHost {
   std::optional<RemovalFailure> UnregisterTitle(Composition& composition, const std::string& title_id,
                                                const std::string& operation_id);
   std::string DeleteRetiredTitle(const std::string& title_id, const std::string& operation_id);
+  // A retired title's folder name: gone, still a folder, or not readable. A name that still leads to the retired
+  // folder in the trash (#1473) is gone once that folder is deleted, which this does.
+  // Only with delete_retired is that folder deleted; otherwise such a name counts as gone as it is.
+  enum class RetiredSource { kGone, kPresent, kUnknown };
+  RetiredSource CheckRetiredSource(const std::string& title_id, const std::string& operation_id, bool delete_retired);
+  int LstatTitleSource(const std::filesystem::path& source, struct stat* info) const;
   // Marks a bottle as kept saves (<install id>.kept), as Uninstall without "delete saves" does.
   std::optional<RemovalFailure> KeepBottle(const std::filesystem::path& bottle, const std::string& install_id,
                                            const GameId& game, std::uint32_t runtime_number, const std::string& name,

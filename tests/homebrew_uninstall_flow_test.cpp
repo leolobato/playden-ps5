@@ -72,9 +72,20 @@ int main() {
   CHECK(flow.Advance(SteamId(47), titled).kind == Kind::kRemoveTitle);
   titled.removals_handled = 1;
   titled.removal_started = true;
-  titled.removal_failure = "The console has not confirmed that the PS5 title is gone.";
+  titled.removal_failure = "The console has not confirmed that the PS5 title is gone. Retry checks again.";
   action = flow.Advance(SteamId(47), titled);
-  CHECK(action.kind == Kind::kStop && action.reason.find("Retry on its PS5 title continues") != std::string::npos);
+  // The runtime's own sentence, with nothing chained around it (#1473).
+  CHECK(action.kind == Kind::kStop && action.reason == titled.removal_failure);
+
+  // No reason given: one short sentence, and Retry when the removal had begun.
+  CHECK(flow.Begin(SteamId(58), false, false));
+  titled = {};
+  titled.has_title = true;
+  CHECK(flow.Advance(SteamId(58), titled).kind == Kind::kRemoveTitle);
+  titled.removals_handled = 1;
+  titled.removal_started = true;
+  action = flow.Advance(SteamId(58), titled);
+  CHECK(action.kind == Kind::kStop && action.reason == "The PS5 title could not be removed; try again to finish.");
 
   // A failed removal keeps the download even when the runtime lists no title: its install list
   // is empty when its registry could not be written, while the PS5 title is still there.
@@ -84,7 +95,7 @@ int main() {
   CHECK(flow.Advance(SteamId(49), titled).kind == Kind::kRemoveTitle);
   UninstallFacts unlisted;
   unlisted.removals_handled = 1;
-  unlisted.removal_failure = "The removal could not be recorded: runtime install registry could not be written";
+  unlisted.removal_failure = "The uninstall could not be recorded.";
   action = flow.Advance(SteamId(49), unlisted);
   CHECK(action.kind == Kind::kStop && action.reason.find("could not be recorded") != std::string::npos);
   CHECK(!flow.Step(SteamId(49)));

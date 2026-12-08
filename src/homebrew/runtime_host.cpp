@@ -7481,7 +7481,7 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::RetireTitle(
   const auto manual = c.registry.RemoveManualSource(title_id);
   Log("remove manual source title=" + title_id + " ok=" + std::to_string(manual.ok) + " stage=" + manual.stage);
   struct stat info{};
-  if (lstat(source.c_str(), &info) != 0) {
+  if (LstatTitleSource(source, &info) != 0) {
     if (errno == ENOENT) return std::nullopt;
     return RemovalFailure{"source-unavailable", "The PS5 title's folder cannot be checked."};
   }
@@ -7492,17 +7492,26 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::RetireTitle(
     return RemovalFailure{"source-changed", "The PS5 title's folder changed since it was found; it was left as it is."};
   std::string reason;
   const auto trash = config_.state_root / "trash";
-  if (!rt::EnsureOpenDirectories(config_.boundary, config_.state_root, trash, &reason))
-    return RemovalFailure{"trash-unavailable", "Playden could not prepare its trash: " + reason};
+  // Moved already by a removal that stopped before it recorded so: the old name still leads there (#1473).
+  if (struct stat moved{}; lstat((trash / (title_id + "-" + operation_id)).c_str(), &moved) == 0 && S_ISDIR(moved.st_mode) &&
+                           moved.st_dev == info.st_dev && moved.st_ino == info.st_ino) {
+    Log("remove retired already title=" + title_id);
+    return std::nullopt;
+  }
+  if (!rt::EnsureOpenDirectories(config_.boundary, config_.state_root, trash, &reason)) {
+    Log("remove trash unavailable title=" + title_id + ": " + reason);
+    return RemovalFailure{"trash-unavailable", "Playden could not prepare its trash folder; try again to finish."};
+  }
   auto homebrew = platform::ManagedDirectory::Open(config_.homebrew_root, platform::DirectoryPolicy::kApprovedTree);
   auto destination = platform::ManagedDirectory::Open(trash, platform::DirectoryPolicy::kApprovedTree);
   struct stat checked{};
   if (!homebrew || !destination || !homebrew->InspectChild(title_id, &checked) ||
       checked.st_dev != info.st_dev || checked.st_ino != info.st_ino || checked.st_uid != info.st_uid ||
       !homebrew->RenameChild(title_id, *destination, title_id + "-" + operation_id, false) ||
-      !homebrew->Sync() || !destination->Sync())
-    return RemovalFailure{"retire-failed", "The PS5 title's folder could not be moved away (error " +
-                                           std::to_string(errno) + ")."};
+      !homebrew->Sync() || !destination->Sync()) {
+    Log("remove retire failed title=" + title_id + " errno=" + std::to_string(errno));
+    return RemovalFailure{"retire-failed", "The PS5 title's folder could not be moved away; try again to finish."};
+  }
   Log("remove retired title=" + title_id);
   return std::nullopt;
 }
@@ -7530,7 +7539,8 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::UnregisterTitle(
     return RemovalFailure{"remover-unavailable", "Playden could not start its title remover. Retry to try again."};
   if (result.code && *result.code != 0) {
     char code[16]; std::snprintf(code, sizeof(code), "0x%08x", static_cast<unsigned>(*result.code));
-    return RemovalFailure{"unregister-refused", std::string("The console refused to remove the PS5 title (") + code + ")."};
+    Log("remove unregister refused title=" + title_id + " code=" + code);
+    return RemovalFailure{"unregister-refused", "The console refused to remove the PS5 title; try again to finish."};
   }
   return RemovalFailure{"unregister-unconfirmed",
                         "The console has not confirmed that the PS5 title is gone. Retry checks again."};
@@ -7550,7 +7560,48 @@ std::string RuntimeHost::DeleteRetiredTitle(const std::string& title_id, const s
   std::error_code error;
   RemoveTreeNoFollow(trash, error, &removed);
   ClearWork();
-  return error ? "The PS5 title's folder could not be deleted: " + error.message() : std::string{};
+  if (!error) return {};
+  Log("remove retired folder not deleted title=" + title_id + ": " + error.message());
+  return "The PS5 title's files could not be deleted; try again to finish.";
+}
+
+int RuntimeHost::LstatTitleSource(const std::filesystem::path& source, struct stat* info) const {
+  errno = 0;
+  return config_.lstat_title_source ? config_.lstat_title_source(source, info) : lstat(source.c_str(), info);
+}
+
+RuntimeHost::RetiredSource RuntimeHost::CheckRetiredSource(const std::string& title_id, const std::string& operation_id,
+                                                           bool delete_retired) {
+  const auto source = config_.homebrew_root / title_id;
+  const auto read = [&](struct stat* info) { return LstatTitleSource(source, info); };
+  struct stat info{};
+  if (read(&info) != 0) {
+    if (errno == ENOENT) return RetiredSource::kGone;
+    Log("remove source unreadable title=" + title_id + " errno=" + std::to_string(errno));
+    return RetiredSource::kUnknown;
+  }
+  // The console can go on resolving a folder's old name after the folder was moved (#1473): seen with ShadowMount
+  // scanning a manual source as it was moved to the trash. The listing no longer shows the name, which leads to the
+  // folder in the trash until that folder is deleted. Only that same folder counts; any other is a new one.
+  const auto retired = config_.state_root / "trash" / (title_id + "-" + operation_id);
+  struct stat moved{};
+  if (lstat(retired.c_str(), &moved) != 0 || !S_ISDIR(moved.st_mode) || moved.st_uid != geteuid() ||
+      moved.st_dev != info.st_dev || moved.st_ino != info.st_ino) {
+    Log("remove source still there title=" + title_id + " ino=" + std::to_string(info.st_ino));
+    return RetiredSource::kPresent;
+  }
+  Log("remove source name leads to the retired folder title=" + title_id + " ino=" + std::to_string(info.st_ino));
+  if (!delete_retired) return RetiredSource::kGone;
+  // Deleted now, while the journal can still bring the uninstall back here: that ends the old name.
+  if (const auto failed = DeleteRetiredTitle(title_id, operation_id); !failed.empty()) return RetiredSource::kPresent;
+  struct stat after{};
+  if (read(&after) != 0) return errno == ENOENT ? RetiredSource::kGone : RetiredSource::kUnknown;
+  // Still the same, now deleted, folder: nothing is left under that name to remove.
+  if (after.st_dev == moved.st_dev && after.st_ino == moved.st_ino) {
+    Log("remove source name outlasts the retired folder title=" + title_id);
+    return RetiredSource::kGone;
+  }
+  return RetiredSource::kPresent;
 }
 
 namespace {
@@ -7580,7 +7631,8 @@ std::string RuntimeHost::SaveLeftoverDelete(Composition& c, const LeftoverDelete
     // A failed sync may follow a successful rename: only a fresh journal read after restart may
     // decide which step is durable. Never continue using the previous in-memory step.
     c.leftover_deletes.erase(title.title_id);
-    return "The removal could not be recorded; restart Playden before retrying: " + saved.message();
+    Log("leftover delete journal not saved title=" + title.title_id + ": " + saved.message());
+    return "The removal could not be recorded; restart Playden, then try again.";
   }
   c.leftover_deletes[title.title_id] = request;
   return {};
@@ -7639,7 +7691,10 @@ std::string RuntimeHost::RunDeleteLeftover(Composition& c, LeftoverDelete reques
   if (!c.repository.Loaded()) {
     const auto loaded = c.repository.Load();
     PublishInstalls(c);
-    if (!loaded.ok()) return fail("Playden's records of PS5 titles cannot be read: " + loaded.message() + ".");
+    if (!loaded.ok()) {
+      Log("leftover delete records unavailable: " + loaded.message());
+      return fail("Playden's records of PS5 titles cannot be read.");
+    }
   }
   // A game whose files are gone still has its record (#1167): its title goes as an uninstall does, saves kept.
   const auto records = c.repository.Snapshot();
@@ -7684,7 +7739,10 @@ std::string RuntimeHost::RunDeleteLeftover(Composition& c, LeftoverDelete reques
   if (activity != rt::NativeActivity::kStopped) return fail(kActivityUnknown);
   const auto source = config_.homebrew_root / id;
   struct stat info{};
-  if (lstat(source.c_str(), &info) == 0) {
+  if (request.step != "retire" && !request.operation_id.empty() &&
+      CheckRetiredSource(id, request.operation_id, false) == RetiredSource::kGone) {
+    // Past "retire" the folder is in the trash: gone, or its old name still leads there (#1473). Its last step deletes it.
+  } else if (LstatTitleSource(source, &info) == 0) {
     if (!S_ISDIR(info.st_mode) || info.st_uid != geteuid())
       return fail("The PS5 title's folder is not Playden's; it was left as it is.");
     if (request.step != "retire" || request.title.device != static_cast<std::uint64_t>(info.st_dev) ||
@@ -7732,7 +7790,8 @@ std::string RuntimeHost::RunDeleteLeftover(Composition& c, LeftoverDelete reques
   const auto cleared = c.storage.RemoveDurable(LeftoverDeleteFile(id));
   if (!cleared.ok()) {
     c.leftover_deletes.erase(id);
-    return fail("The removal could not be completed; restart Playden before retrying: " + cleared.message());
+    Log("leftover delete journal not cleared title=" + id + ": " + cleared.message());
+    return fail("The removal could not be finished; restart Playden, then try again.");
   }
   c.leftover_deletes.erase(id);
   c.blocked_leftover_titles.erase(id);
@@ -7821,6 +7880,10 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
     const std::filesystem::path& bottle, const std::string& install_id, const GameId& game,
     std::uint32_t runtime_number, const std::string& name, const std::string& operation_id) {
   const auto kept = bottle.parent_path() / (install_id + kKeptSuffix);
+  const auto keep_failed = [&](const char* message, int error) {
+    Log("remove keeps no bottle install=" + install_id + " errno=" + std::to_string(error));
+    return RemovalFailure{"bottle-keep", message};
+  };
   DropOnlineSession(bottle);
   // An Epic ownership token left by a start that never finished is an entitlement: never kept, and never opened to
   // everyone with the rest of the bottle.
@@ -7865,17 +7928,16 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
   const bool written = fd >= 0 && write(fd, marker.data(), marker.size()) == static_cast<ssize_t>(marker.size()) &&
                        fsync(fd) == 0;
   if (fd >= 0) close(fd);
-  if (!written) return RemovalFailure{"bottle-keep", "The game's saves could not be marked as kept."};
+  if (!written) return RemovalFailure{"bottle-keep", "The game's saves could not be marked as kept; try again to finish."};
   if (kept_before && partly_restored) {
     // The kept copy came back but for files that could not be read: this bottle has the newer saves and becomes the
     // kept copy; the older one, which still holds those files, is set aside beside it, never deleted.
     const auto aside = bottle.parent_path() / (install_id + ".set-aside-" + operation_id);
     Log("remove sets the partly restored kept bottle aside install=" + install_id);
     if (rename(kept.c_str(), aside.c_str()) != 0)
-      return RemovalFailure{"bottle-keep", "An older copy of the game's saves could not be set aside (error " +
-                                               std::to_string(errno) + ")."};
+      return keep_failed("An older copy of the game's saves could not be set aside; try again to finish.", errno);
     if (rename(bottle.c_str(), kept.c_str()) != 0)
-      return RemovalFailure{"bottle-keep", "The game's saves could not be kept (error " + std::to_string(errno) + ")."};
+      return keep_failed("The game's saves could not be kept; try again to finish.", errno);
   } else if (kept_before && !restored) {
     // The kept copy's saves were never brought back into this bottle (a preparation after a move or
     // reinstall stopped before that): the kept copy holds them and stays. The newer bottle is set
@@ -7883,16 +7945,16 @@ std::optional<RuntimeHost::RemovalFailure> RuntimeHost::KeepBottle(
     const auto aside = bottle.parent_path() / (install_id + ".set-aside-" + operation_id);
     Log("remove keeps the unrestored kept bottle install=" + install_id + "; newer bottle set aside");
     if (rename(bottle.c_str(), aside.c_str()) != 0)
-      return RemovalFailure{"bottle-keep", "The game's newer bottle could not be set aside (error " + std::to_string(errno) + ")."};
+      return keep_failed("The game's newer bottle could not be set aside; try again to finish.", errno);
   } else if (kept_before) {
     // An older kept copy whose saves this bottle already has: the bottle replaces it.
     Log("remove replaces older kept bottle install=" + install_id);
     RemoveTreeNoFollow(kept, error);
-    if (error) return RemovalFailure{"bottle-keep", "An older copy of the game's saves could not be replaced."};
+    if (error) return RemovalFailure{"bottle-keep", "An older copy of the game's saves could not be replaced; try again to finish."};
     if (rename(bottle.c_str(), kept.c_str()) != 0)
-      return RemovalFailure{"bottle-keep", "The game's saves could not be kept (error " + std::to_string(errno) + ")."};
+      return keep_failed("The game's saves could not be kept; try again to finish.", errno);
   } else if (rename(bottle.c_str(), kept.c_str()) != 0) {
-    return RemovalFailure{"bottle-keep", "The game's saves could not be kept (error " + std::to_string(errno) + ")."};
+    return keep_failed("The game's saves could not be kept; try again to finish.", errno);
   }
   // No title starts a kept or set-aside bottle, so it is opened to FTP whole (#868), launcher sign-ins
   // (runtime::PrivateProfilePaths) aside. A failure is only logged: the saves are kept either way.
@@ -8099,7 +8161,7 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
     PublishInstalls(c);
     if (!loaded.ok()) {
       Log("remove records unavailable: " + loaded.message());
-      return "Playden's records of PS5 titles cannot be read: " + loaded.message() + ".";
+      return "Playden's records of PS5 titles cannot be read.";
     }
     Log("remove records read again installs=" + std::to_string(c.repository.Snapshot().size()));
   }
@@ -8133,7 +8195,7 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
     PublishInstalls(c);
     if (!updated.ok()) {
       Log(std::string("remove record update failed at ") + where + ": " + updated.message());
-      return "The removal could not be recorded: " + updated.message();
+      return std::string("The uninstall could not be recorded.");
     }
     return {};
   };
@@ -8152,10 +8214,12 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
     if (auto failed = save("adopt"); !failed.empty()) return failed;
   }
   delete_saves = record.journal->operation == "remove-saves";
-  const auto fail = [&](const std::string& code, const std::string& message) {
+  // The player reads one short sentence; the details stay in the log.
+  const auto fail = [&](const std::string& code, const std::string& message, const std::string& detail = {}) {
     record.last_failure = rt::RuntimeFailure{code, message};
     save("failure");
-    Log("remove failed install=" + record.install_id + " step=" + record.journal->step + " code=" + code);
+    Log("remove failed install=" + record.install_id + " step=" + record.journal->step + " code=" + code + ": " +
+        (detail.empty() ? message : detail));
     return message;
   };
   const auto advance = [&](const char* step) {
@@ -8199,7 +8263,7 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
       if (!error && present) RemoveTreeNoFollow(bottle, error, &removed);
       if (!error) RemoveTreeNoFollow(SaveBackupRoot(record.install_id), error);
       ClearWork();
-      if (error) return fail("bottle-delete", "The game's saves and settings could not be deleted: " + error.message());
+      if (error) return fail("bottle-delete", "The game's saves could not be deleted; try again to finish.", error.message());
       // The bottle's recipe registry values went with it.
       c.storage.Remove(RecipeRegistryFile(record.install_id));
       c.registry_revisions.erase(record.install_id);
@@ -8213,9 +8277,10 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
   // Erase: both the console inventory and the title folder must be gone.
   rt::NativeTitleAvailability confirmed;
   confirmed.inventory = TitleListed(c, record.title_id) ? rt::TitleAvailability::kOccupied : rt::TitleAvailability::kFree;
-  struct stat info{};
-  confirmed.source_path = lstat(source.c_str(), &info) != 0 && errno == ENOENT ? rt::TitleAvailability::kFree
-                                                                               : rt::TitleAvailability::kOccupied;
+  // The folder is checked only once the console no longer lists the title: that check may delete the retired copy.
+  const auto source_state = confirmed.inventory == rt::TitleAvailability::kFree
+      ? CheckRetiredSource(record.title_id, record.journal->operation_id, true) : RetiredSource::kUnknown;
+  confirmed.source_path = source_state == RetiredSource::kGone ? rt::TitleAvailability::kFree : rt::TitleAvailability::kOccupied;
   // Saves an uninstall deletes after a move had already kept them (it took over past the bottle step):
   // gone before the record, so a failure keeps the journal and the next attempt deletes them again.
   if (delete_saves) {
@@ -8224,12 +8289,23 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
     struct stat kept_info{};
     if (lstat(kept.c_str(), &kept_info) == 0) RemoveTreeNoFollow(kept, error);
     if (!error) RemoveTreeNoFollow(SaveBackupRoot(record.install_id), error);
-    if (error) return fail("bottle-delete", "The game's saves and settings could not be deleted: " + error.message());
+    if (error) return fail("bottle-delete", "The game's saves could not be deleted; try again to finish.", error.message());
     c.storage.Remove(RecipeRegistryFile(record.install_id));
     c.registry_revisions.erase(record.install_id);
   }
   const auto erased = c.repository.EraseAfterUnregister(record.install_id, confirmed);
-  if (!erased.ok()) return fail("erase", "The removal could not be completed: " + erased.message());
+  if (!erased.ok()) {
+    const char* const states[] = {"gone", "present", "unknown"};
+    const auto detail = erased.message() + " inventory=" + (confirmed.inventory == rt::TitleAvailability::kFree ? "free" : "listed") +
+                        " source=" + states[static_cast<int>(source_state)];
+    if (confirmed.inventory != rt::TitleAvailability::kFree)
+      return fail("erase", "The console still lists the PS5 title; try again to finish.", detail);
+    if (source_state == RetiredSource::kPresent)
+      return fail("erase", "The PS5 title's folder is still there; try again to finish.", detail);
+    if (source_state == RetiredSource::kUnknown)
+      return fail("erase", "The PS5 title's folder can't be checked; try again to finish.", detail);
+    return fail("erase", "The uninstall could not be finished; try again to finish.", detail);
+  }
   // The title is gone; a stale entry would only let a later title with its ID start early.
   if (const auto listed = SyncTitleAllowList(c); !listed.empty()) Log("remove allow-list: " + listed);
   // The game's generated recipe (applied, or kept beside a community recipe) is made again from
@@ -8251,6 +8327,9 @@ std::string RuntimeHost::RunRemove(Composition& c, std::uint32_t app, bool delet
   });
   // A normal uninstall's record is already erased; leftover failures keep their private journal.
   DeleteRetiredTitle(record.title_id, record.journal->operation_id);
+  // Deleting the retired folder ends a stale name of it (#1473); the log says when one outlasts it.
+  if (struct stat left{}; lstat(source.c_str(), &left) == 0)
+    Log("remove source name still resolves title=" + record.title_id + " ino=" + std::to_string(left.st_ino));
   PublishInstalls(c);
   Log("remove complete install=" + record.install_id + " title=" + record.title_id);
   c.retired_titles.insert(record.title_id);

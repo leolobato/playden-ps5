@@ -5986,6 +5986,80 @@ void RemovesTitleKeepingSaves() {
     CHECK(!fixture.registered && !fs::exists(bottle) && fs::is_directory(kept));
     host.Shutdown();
   }
+  {
+    // #1473: once the title folder is in the trash, the console can go on resolving its old name, to that same
+    // folder, until the folder is deleted. The uninstall finishes. Another folder under that name still stops it.
+    enum class Name { kReal, kRetired, kOther };
+    auto name = std::make_shared<std::atomic<Name>>(Name::kReal);
+    const auto trash = config.state_root / "trash";
+    const auto other = fixture.root / "other-folder";
+    fs::create_directories(other);
+    auto stale = config;
+    stale.lstat_title_source = [name, trash, other](const fs::path& path, struct stat* info) {
+      // Only once the folder has left its name: before that, the name is the folder itself.
+      if (*name == Name::kOther && lstat(path.c_str(), info) != 0) return lstat(other.c_str(), info);
+      if (*name == Name::kRetired && lstat(path.c_str(), info) != 0) {
+        std::error_code error;
+        for (fs::directory_iterator it(trash, error), end; !error && it != end; it.increment(error))
+          if (it->path().filename().string().rfind(path.filename().string() + "-", 0) == 0)
+            return lstat(it->path().c_str(), info);
+        errno = ENOENT;
+        return -1;
+      }
+      return lstat(path.c_str(), info);
+    };
+    auto lines = std::make_shared<std::vector<std::string>>();
+    auto log_mutex = std::make_shared<std::mutex>();
+    stale.log = [lines, log_mutex](const std::string& line) {
+      std::lock_guard<std::mutex> lock(*log_mutex);
+      lines->push_back(line);
+    };
+    const auto logged = [lines, log_mutex](const std::string& text) {
+      std::lock_guard<std::mutex> lock(*log_mutex);
+      return std::any_of(lines->begin(), lines->end(), [&](const std::string& line) { return line.find(text) != std::string::npos; });
+    };
+    // Once unregistered, the retired folder can be made undeletable: its sce_sys folder loses write access.
+    auto lock_retired = std::make_shared<std::atomic<bool>>(false);
+    stale.unregister_title = [inner = config.unregister_title, lock_retired, trash](const std::string& title, const std::string& nonce) {
+      const auto result = inner(title, nonce);
+      std::error_code error;
+      if (*lock_retired)
+        for (fs::directory_iterator it(trash, error), end; !error && it != end; it.increment(error))
+          CHECK(chmod((it->path() / "sce_sys").c_str(), 0500) == 0);
+      return result;
+    };
+    RuntimeHost host(stale);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    prepare(host);
+    *name = Name::kRetired;
+    // The retired folder can't be deleted: the old name would outlast the record, so the uninstall stops and keeps its
+    // journal; the next try deletes it and finishes.
+    *lock_retired = true;
+    auto stopped = remove(host, true);
+    *lock_retired = false;
+    CHECK(stopped.removal_failures.at(220) == "The PS5 title's folder is still there; try again to finish.");
+    CHECK(stopped.installs.size() == 1 && stopped.installs[0].step == "erase");
+    for (fs::directory_iterator it(trash), end; it != end; ++it) CHECK(chmod((it->path() / "sce_sys").c_str(), 0700) == 0);
+    auto removed = remove(host, true);
+    CHECK(!removed.removal_failures.count(220) && removed.installs.empty());
+    CHECK(logged("remove source name leads to the retired folder title=FAKE78001"));
+    CHECK(fs::is_empty(trash) && !fs::exists(bottle));
+
+    // A folder that is not the retired one stops the uninstall in one short sentence; trying again finishes it once it's gone.
+    *name = Name::kReal;
+    prepare(host);
+    *name = Name::kOther;
+    removed = remove(host, true);
+    CHECK(removed.removal_failures.at(220) == "The PS5 title's folder is still there; try again to finish.");
+    CHECK(removed.installs.size() == 1 && removed.installs[0].step == "erase");
+    CHECK(logged("source=present"));
+    *name = Name::kReal;
+    removed = remove(host, true);
+    CHECK(!removed.removal_failures.count(220) && removed.installs.empty() && fs::is_empty(trash));
+    CHECK(fs::is_directory(other));  // never touched
+    host.Shutdown();
+  }
 }
 
 // A game on a drive that records no file owners (exFAT) keeps its folder as it
@@ -9963,7 +10037,7 @@ void DeletesLeftoverTitleAndResumesFailures() {
           CHECK(Read(journal).find("\"step\":\"unregister\"") != std::string::npos);
           CHECK(fs::is_directory(config.state_root / "trash" / (std::string("FAKE78001-") + kLeftoverOperation)));
           if (scenario == 3) CHECK(done.leftover_delete_failures.at("FAKE78001").find("could not start") != std::string::npos);
-          if (scenario == 4) CHECK(done.leftover_delete_failures.at("FAKE78001").find("0xffffffff") != std::string::npos);
+          if (scenario == 4) CHECK(done.leftover_delete_failures.at("FAKE78001").find("console refused") != std::string::npos);
           if (scenario == 5) CHECK(done.leftover_delete_failures.at("FAKE78001").find("has not confirmed") != std::string::npos);
         }
       }
@@ -10058,6 +10132,12 @@ void LeftoverRemovalRecoversRetireWriteGap(int scenario) {
     const auto journal = config.state_root / "leftover-FAKE78001.json";
     fs::rename(journal, config.state_root / "elsewhere.json");
     fs::create_symlink(config.state_root / "elsewhere.json", journal);
+  } else if (scenario == 3) {
+    // The console still resolves the old name, to the moved folder (#1473): the move is not tried again.
+    config.lstat_title_source = [title, retired](const fs::path& path, struct stat* info) {
+      if (path == title && lstat(path.c_str(), info) != 0) return lstat(retired.c_str(), info);
+      return lstat(path.c_str(), info);
+    };
   }
   unsigned calls = 0;
   config.unregister_title = [&fixture, &calls](const std::string&, const std::string&) {
@@ -10068,7 +10148,7 @@ void LeftoverRemovalRecoversRetireWriteGap(int scenario) {
   RuntimeHost restarted(config);
   CHECK(restarted.Start());
   const auto done = WaitFor(restarted, Started);
-  if (scenario == 0) {
+  if (scenario == 0 || scenario == 3) {
     CHECK(done.leftover_deletes_handled == 1 && done.leftover_titles.empty() && calls == 1);
     CHECK(!fs::exists(config.state_root / "leftover-FAKE78001.json") && fs::is_empty(trash));
   } else {
@@ -14619,7 +14699,7 @@ int main(int argc, char** argv) {
   LeftoverDeletionRefusesANewInstallUsingTheId();
   DeletesLeftoverTitleAndResumesFailures();
   LeftoverRemovalRevalidatesBeforeEffects();
-  for (int scenario = 0; scenario < 3; ++scenario) LeftoverRemovalRecoversRetireWriteGap(scenario);
+  for (int scenario = 0; scenario < 4; ++scenario) LeftoverRemovalRecoversRetireWriteGap(scenario);
   LeftoverScanRequiresLoadedRecordsAndRepeatsAfterUninstall();
   LeftoverListsTitleOfGameWhoseFilesAreGone();
   LeftoverOfGoneGameRechecksBeforeRemoving();
