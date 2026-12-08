@@ -244,6 +244,13 @@ std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest
                                                     PublisherChoice choice, std::optional<StageArch> program_arch,
                                                     bool store_names = false);
 
+// The pack's title for a game the pack can't know by Steam app ID (an EA app copy added from a folder): the one whose
+// vars.content_ids, a comma-separated list, names one of content_ids (from the game's __Installer/installerdata.xml).
+// *app_id gets its key. Nothing when no title names one, or when more than one does.
+std::optional<PublisherTitleSpec> PublisherTitleForContentIds(const PublisherStageManifest& manifest,
+                                                              const std::vector<std::string>& content_ids,
+                                                              std::string* app_id);
+
 // Combined ';'-separated Wine DLL override list for title (pack entries matching title.arch, then title.dll_overrides).
 std::string PublisherDllOverridesFor(const PublisherStageManifest& manifest, const PublisherTitleSpec& title);
 

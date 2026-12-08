@@ -13270,6 +13270,60 @@ void PublisherGamesThePackDoesNotCoverAreUntouched() {
   }
 }
 
+// An EA app copy added from a folder has no Steam app ID: the EA pack serves it when a content ID its
+// __Installer/installerdata.xml names is in one of its titles' vars.content_ids, with that title. A copy whose content
+// IDs no title names is left as it is.
+void ImportedEaCopyIsServedByItsContentIds() {
+  for (const bool listed : {true, false}) {
+    PublisherFixture f;
+    Write(f.pack / "stage.json", R"({ "version": 1,
+  "titles": { "1237970": { "arch": "x64", "args": "", "program": "Bin/Game.exe",
+                           "vars": { "content_ids": "1039093", "title": "Titanfall 2" } } },
+  "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ],
+  "ini": { "target": "standin.ini", "lines": ["content_ids=${title.content_ids}", "app=${app}"] }
+})", 0644);
+    Write(f.pack / "wintrust.dll", "stand-in", 0644);
+    f.config.publisher_release = [pack = f.pack](Publisher publisher) {
+      if (publisher != Publisher::kEA) return PublisherReleaseResult{false, {}, "no pack"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    const auto folder = f.fixture.root / fs::path(kImportedRoot).relative_path();
+    WriteImportedGame(folder);
+    Write(folder / "__Installer/installerdata.xml", std::string(R"(<?xml version="1.0" encoding="utf-8"?>
+<DiPManifest version="4.0">
+  <contentIDs><contentID>)") + (listed ? "1039093" : "71530") + R"(</contentID></contentIDs>
+  <gameTitles><gameTitle locale="en_US">Titanfall 2</gameTitle></gameTitles>
+</DiPManifest>
+)", 0644);
+    RuntimeHost host(f.config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    const auto number = *host.RuntimeNumberFor(playden::GameId::Local(kImportedId));
+    host.Prepare(ImportedRequest(number, kImportedRoot));
+    const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+      return !s.preparing_app &&
+             (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    if (ready.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", ready.refusals.at(number).c_str());
+    CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+    const auto app = std::to_string(number);
+    if (listed) {
+      // Staged beside the game's program, with the pack's title and its key for ${app}.
+      CHECK(ready.installs[0].publisher == Publisher::kEA);
+      CHECK(Read(folder / "Bin/wintrust.dll") == "stand-in");
+      CHECK(Read(folder / "Bin/standin.ini") == "content_ids=1039093\r\napp=1237970\r\n");
+      CHECK(f.Logged("publisher app=" + app + " publisher=ea folder=Bin content_ids=1039093 listed_as=1237970"));
+      CHECK(f.Logged("publisher stage app=" + app + " publisher=ea changed=wintrust.dll,standin.ini"));
+    } else {
+      CHECK(!ready.installs[0].publisher);
+      CHECK(!fs::exists(folder / "Bin/wintrust.dll") && !fs::exists(folder / "Bin/standin.ini"));
+      CHECK(f.Logged("publisher app=" + app + " publisher=ea left as it is: the pack lists none of content_ids=71530"));
+      CHECK(!f.Logged("publisher stage"));
+    }
+    host.Shutdown();
+  }
+}
+
 // A title the pack marks "untested": the first Play is refused with the untested code (the UI says so, with no
 // "Can't play"), before the sign-in is asked for or anything placed. Play past the notice is remembered for the
 // game, so later Plays and the sign-in's go straight on. A start from Home never asks.
@@ -15017,6 +15071,7 @@ int main(int argc, char** argv) {
   CredentialCarriesTheSignInsExtraValue();
   ExtractsPublisherRuntimeFromTheGamesInstaller();
   PublisherGamesThePackDoesNotCoverAreUntouched();
+  ImportedEaCopyIsServedByItsContentIds();
   PublisherHelperKeptOnTitleBehind();
   UntestedPublisherTitleAsksOnceBeforePlay();
   UntestedPublisherTitleStartsFromHome();
