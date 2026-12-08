@@ -44,6 +44,22 @@ struct CallResult {
 CallResult CallServiceLayer(Transport& transport, std::string_view access_token, std::string_view body,
                             const std::atomic<bool>& cancel);
 
+// --- The signed-in account ------------------------------------------------------------------------------------
+
+inline constexpr char kTokenInfoUrl[] = "https://accounts.ea.com/connect/tokeninfo";
+
+struct TokenInfo {
+  ApiStatus status = ApiStatus::kNetwork;
+  long http_status = 0;
+  std::string user_id;          // the EA account's user ID: hashed into the account key, never logged or shown
+  std::uint64_t expires_in = 0;  // seconds the token has left
+};
+// Asks EA whom an access token belongs to (GET, the token in an access_token header, never in the URL). 400, 401 and
+// 403 are kUnauthorized: the token is no good.
+TokenInfo FetchTokenInfo(Transport& transport, std::string_view access_token, const std::atomic<bool>& cancel);
+// The answer's user_id (digits) and expires_in; kMalformed without a usable user_id.
+TokenInfo ParseTokenInfo(std::string_view body);
+
 // --- The account's games ---------------------------------------------------------------------------------------
 
 struct OwnedProduct {
