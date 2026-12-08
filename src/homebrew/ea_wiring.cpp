@@ -6,6 +6,7 @@
 #include "app/diagnostic_log.h"
 #include "homebrew/runtime_host.hpp"
 #include "homebrew/simulation.hpp"
+#include "platform/secret.h"
 #include "stores/ea.h"
 #include "stores/ea_library.h"
 #include "stores/registry.h"
@@ -98,6 +99,44 @@ EaServices::EaServices(EaWiringConfig config) : config_(std::move(config)) {
 }
 
 EaServices::~EaServices() = default;
+
+steam::StoreDetailsService::Resolve EaServices::StoreDetailsResolver() {
+  // On the store details worker. A game the library hasn't listed this run (its page opened on the saved library), a
+  // token not there yet or EA not reached is asked again when its page next opens.
+  using Resolved = steam::StoreDetailsService::Resolved;
+  return [this](GameId id, const std::atomic<bool>& cancel) -> Resolved {
+    if (id.store != Store::kEa || !library_ || !account_) return {};
+    const std::string logs = config_.log_directory;
+    const auto slug = library_->SlugOf(id.value);
+    if (!slug) {
+      app::AppendLogLine(logs, "ea.log", "ea store details result=no_slug");
+      return {std::nullopt, true};
+    }
+    auto token = account_->Token(false, cancel);
+    if (token.status != stores::EaAccessToken::Status::kOk || token.account == 0) {
+      platform::ZeroizeSecret(token.token);
+      app::AppendLogLine(logs, "ea.log", "ea store details result=no_token");
+      return {std::nullopt, true};
+    }
+    auto transport = config_.transport ? config_.transport() : ea::ClientTransport(config_.ca_bundle);
+    const auto call = ea::CallServiceLayer(transport, token.token, ea::GameDetailsBody({*slug}), cancel);
+    platform::ZeroizeSecret(token.token);
+    const auto parsed = call.status == ea::ApiStatus::kOk ? ea::ParseGameDetails(call.body, 1) : ea::GameDetailsResult{};
+    const bool found = parsed.status == ea::ApiStatus::kOk && !parsed.games.empty() && parsed.games[0].found;
+    app::AppendLogLine(logs, "ea.log",
+                       std::string("ea store details result=") +
+                           (call.status != ea::ApiStatus::kOk ? ea::ApiStatusName(call.status)
+                            : found                           ? "ok"
+                                                              : "not_found") +
+                           (found ? " genres=" + std::to_string(parsed.games[0].genres.size()) : std::string()));
+    if (!found) return {std::nullopt, call.status != ea::ApiStatus::kOk};
+    steam::StoreDetails details;
+    details.id = id;
+    details.description = parsed.games[0].description;
+    details.genres = parsed.games[0].genres;
+    return {std::move(details), false};
+  };
+}
 
 void EaServices::Register(stores::Registry& registry, Simulation& model) {
   if (owned_account_) registry.Add(std::move(owned_account_));
