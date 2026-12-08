@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "ea/account_key.h"
 #include "ea/api.h"
 
 #include "steam/backend/json.h"
@@ -132,6 +133,51 @@ void TestCallServiceLayer() {
   CHECK(CallServiceLayer(down, "good", "{}", cancel).status == ApiStatus::kNetwork);
 }
 
+void TestTokenInfo() {
+  // The shape EA answers with; synthetic values.
+  auto info = ParseTokenInfo(R"({"client_id":"JUNO_PC_CLIENT","scope":"basic.identity","expires_in":259000,)"
+                             R"("pid_id":"1000000000001","pid_type":"NUCLEUS","user_id":"1000000000001","persona_id":null})");
+  CHECK(info.status == ApiStatus::kOk && info.user_id == "1000000000001" && info.expires_in == 259000);
+  CHECK(ParseTokenInfo(R"({"user_id":1000000000002})").user_id == "1000000000002");
+  CHECK(ParseTokenInfo(R"({"user_id":""})").status == ApiStatus::kMalformed);
+  CHECK(ParseTokenInfo(R"({"user_id":"12/../3"})").status == ApiStatus::kMalformed);
+  CHECK(ParseTokenInfo(R"({"pid_id":"1"})").status == ApiStatus::kMalformed);
+  CHECK(ParseTokenInfo("not json").status == ApiStatus::kMalformed);
+
+  std::string seen_url, seen_token;
+  bool authorization = false;
+  long status = 200;
+  Transport transport = [&](const steam::HttpRequest& request, const std::atomic<bool>&) {
+    seen_url = request.url;
+    for (const auto& [name, value] : request.headers) {
+      if (name == "access_token") seen_token = value;
+      if (name == "Authorization") authorization = true;
+    }
+    CHECK(request.method == steam::HttpMethod::kGet && request.body.empty());
+    steam::HttpResponse response;
+    response.status_code = status;
+    const std::string body = R"({"user_id":"1000000000001","expires_in":60})";
+    response.body.assign(body.begin(), body.end());
+    return response;
+  };
+  const std::atomic<bool> cancel{false};
+  info = FetchTokenInfo(transport, "synthetic", cancel);
+  CHECK(info.status == ApiStatus::kOk && info.user_id == "1000000000001" && info.http_status == 200);
+  // The token goes in a header only, never in the URL.
+  CHECK(seen_url == kTokenInfoUrl && seen_token == "synthetic" && !authorization);
+  for (const long refused : {400L, 401L, 403L}) {
+    status = refused;
+    CHECK(FetchTokenInfo(transport, "synthetic", cancel).status == ApiStatus::kUnauthorized);
+  }
+  status = 503;
+  CHECK(FetchTokenInfo(transport, "synthetic", cancel).status == ApiStatus::kHttp);
+
+  // The account key: stable, never 0, different per user ID, 0 without one.
+  CHECK(AccountKey("1000000000001") != 0 && AccountKey("1000000000001") == AccountKey("1000000000001"));
+  CHECK(AccountKey("1000000000001") != AccountKey("1000000000002"));
+  CHECK(AccountKey("") == 0);
+}
+
 }  // namespace
 
 int main() {
@@ -140,6 +186,7 @@ int main() {
   TestLegacyOffers();
   TestInstallRelativePath();
   TestCallServiceLayer();
+  TestTokenInfo();
   std::puts("ea_api: ok");
   return 0;
 }
