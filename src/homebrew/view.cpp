@@ -1836,10 +1836,10 @@ class Render::Impl
                                                 [store](const Game &game) { return game.id.store == store; }));
         };
         const auto store_of = [](const std::string &name) {
-            return name == "gog" ? Store::kGog : name == "epic" ? Store::kEpic : Store::kSteam;
+            return name == "gog" ? Store::kGog : name == "epic" ? Store::kEpic : name == "ea" ? Store::kEa : Store::kSteam;
         };
         const auto store_title = [](const std::string &name) {
-            return std::string(name == "gog" ? "GOG" : name == "epic" ? "Epic" : "Steam");
+            return std::string(name == "gog" ? "GOG" : name == "epic" ? "Epic" : name == "ea" ? "EA" : "Steam");
         };
         // No store section: a store folder stands alone (2A), named for its collections.
         const bool lone_folder = library_store_scopes(state).empty();
@@ -1886,6 +1886,8 @@ class Render::Impl
                 entry.title = "GOG", entry.value = store_count(Store::kGog);
             else if (scope == "epic")
                 entry.title = "Epic", entry.value = store_count(Store::kEpic);
+            else if (scope == "ea")
+                entry.title = "EA", entry.value = store_count(Store::kEa);
             else if (scope == "imported")
                 entry.title = "Imported", entry.value = store_count(Store::kLocal);
             else if (scope == "new-collection")
@@ -4209,6 +4211,7 @@ class Render::Impl
         const std::string store = game->id.store == Store::kLocal ? std::string("Imported") :
                                   game->id.store == Store::kGog ? std::string("GOG") :
                                   game->id.store == Store::kEpic ? std::string("Epic") :
+                                  game->id.store == Store::kEa ? std::string("EA") :
                                   game->family_shared ? std::string("Steam Family") :
                                   game->source.empty() ? std::string("Steam") : game->source;
         detail_cell("Store", store, left, facts_top + 76.0F, 240.0F);
