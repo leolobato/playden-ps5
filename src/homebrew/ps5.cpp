@@ -1576,6 +1576,7 @@ int main() {
         services.SetLocalLibrary(local_library);
         playden::steam::StoreDetailsService store_details(playden::homebrew::StoreFetch(paths.trust_store));
         if (epic) store_details.SetResolver(playden::Store::kEpic, epic->StoreDetailsResolver());
+        if (ea) store_details.SetResolver(playden::Store::kEa, ea->StoreDetailsResolver());
         services.SetStoreDetails(&store_details);
         services.SetSelfUpdate(&self_update);
         // Without a runtime here the installed games' recipes are unknown: nothing is collected.

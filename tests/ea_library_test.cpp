@@ -88,6 +88,9 @@ struct StubServer {
   std::mutex mutex;
   std::vector<std::string> tokens_sent;
   int unauthorized = 0;  // answer this many calls with 401
+  bool slugs = false;     // products name their slug, and game pages answer
+  bool details_down = false;  // the game pages' call fails
+  int details_calls = 0;
   bool network_down = false;
   int calls = 0;
 
@@ -108,7 +111,29 @@ struct StubServer {
     }
     const std::string body(request.body.begin(), request.body.end());
     std::string answer;
-    if (body.find("\"getOwnedGames\"") != std::string::npos) {
+    if (body.find("\"getGameDetails\"") != std::string::npos) {
+      ++details_calls;
+      if (details_down) {
+        response.status_code = 500;
+        return response;
+      }
+      // battlefield-v has no page; the others have pictures.
+      answer = R"({"data":{)";
+      for (int i = 0; i < 3; ++i) {
+        const auto alias = "\"s" + std::to_string(i) + "\":\"";
+        const auto at = body.find(alias);
+        if (at == std::string::npos) break;
+        const auto slug = body.substr(at + alias.size(), body.find('"', at + alias.size()) - at - alias.size());
+        if (i) answer += ",";
+        answer += "\"g" + std::to_string(i) + "\":";
+        answer += slug == "battlefield-v" ? std::string("null")
+            : R"({"title":"T","shortDescription":"About )" + slug + R"(","studio":{"name":"Studio )" + slug +
+              R"("},"genres":[{"name":"Shooter"}],"keyArt":{"aspect16x9Image":{"path":"https://app-images.ea.com/x/)" +
+              slug + R"(-hero.jpg"}},"packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/x/)" + slug +
+              R"(-cover.jpg"}}})";
+      }
+      answer += "}}";
+    } else if (body.find("\"getOwnedGames\"") != std::string::npos) {
       // Two pages: the second asked with the first's cursor.
       if (body.find("\"next\":\"p2\"") == std::string::npos)
         answer = R"({"data":{"me":{"ownedGameProducts":{"next":"p2","totalCount":3,"items":[
@@ -125,6 +150,14 @@ struct StubServer {
     } else {
       response.status_code = 400;
       return response;
+    }
+    if (slugs) {
+      for (const auto& [name, slug] : {std::pair<std::string, std::string>{"\"name\":\"Battlefield V Definitive Edition\"", "battlefield-v"},
+                                       {"\"name\":\"Battlefield V\"", "battlefield-v"},
+                                       {"\"name\":\"Titanfall 2\"", "titanfall-2"}}) {
+        const auto at = answer.find(name);
+        if (at != std::string::npos) answer.insert(at + name.size(), ",\"gameSlug\":\"" + slug + "\"");
+      }
     }
     response.status_code = 200;
     response.body.assign(answer.begin(), answer.end());
@@ -319,6 +352,56 @@ void TestOtherAccountsSignedOutAndOffline() {
   }
 }
 
+void TestGamePages() {
+  Fixture f(FreshRoot("pages"));
+  CHECK(f.storage.EnsureRootDirectory().ok());
+  f.server.slugs = true;
+  auto events = f.Await(f.source.Refresh(kAccount, 1));
+  const auto* last = Last(events);
+  CHECK(last && last->kind == LibraryEventKind::kComplete && last->games.size() == 2);
+  if (last && last->games.size() == 2) {
+    const auto& titanfall = last->games[0];
+    CHECK(titanfall.id == GameId::Ea("1039093"));
+    CHECK(titanfall.artwork_source == "https://app-images.ea.com/x/titanfall-2-cover.jpg");
+    CHECK(titanfall.hero_source == "https://app-images.ea.com/x/titanfall-2-hero.jpg");
+    CHECK(titanfall.description == "About titanfall-2" && titanfall.developer == "Studio titanfall-2");
+    // No page for Battlefield V: listed as before, without pictures.
+    CHECK(last->games[1].artwork_source.empty() && last->games[1].title == "Battlefield V");
+  }
+  // One call for both games; the slugs stay for their pages.
+  CHECK(f.server.details_calls == 1);
+  CHECK(f.source.SlugOf("1039093") == std::optional<std::string>("titanfall-2"));
+  CHECK(f.source.SlugOf("196216") == std::optional<std::string>("battlefield-v"));
+  CHECK(!f.source.SlugOf("71715-pc"));
+  CHECK(f.Logged("details_asked=2 pictured=1 details=ok"));
+
+  // Saved with its pictures, Titanfall 2 isn't asked for again; Battlefield V is.
+  events = f.Await(f.source.Refresh(kAccount, 2));
+  last = Last(events);
+  CHECK(last && last->kind == LibraryEventKind::kComplete && last->games.size() == 2 &&
+        last->games[0].hero_source == "https://app-images.ea.com/x/titanfall-2-hero.jpg");
+  CHECK(f.server.details_calls == 2 && f.Logged("details_asked=1 pictured=0 details=ok"));
+
+  // The pages' call fails: the library still loads, the saved pictures kept.
+  f.server.details_down = true;
+  events = f.Await(f.source.Refresh(kAccount, 3));
+  last = Last(events);
+  CHECK(last && last->kind == LibraryEventKind::kComplete && last->games.size() == 2 &&
+        last->games[0].artwork_source == "https://app-images.ea.com/x/titanfall-2-cover.jpg");
+  CHECK(f.Logged("details_asked=1 pictured=0 details=failed"));
+  f.source.Shutdown();
+
+  // A page's pictures elsewhere than EA's image server are left out.
+  GameSummary game;
+  ea::GameDetails details;
+  details.found = true;
+  details.cover = "https://evil.test/cover.jpg";
+  details.hero = "https://app-images.ea.com/x/hero.jpg";
+  details.description = "About";
+  playden::stores::ApplyEaGameDetails(game, details);
+  CHECK(game.artwork_source.empty() && game.hero_source == details.hero && game.description == "About");
+}
+
 void TestClear() {
   Fixture f(FreshRoot("clear"));
   CHECK(f.storage.EnsureRootDirectory().ok());
@@ -346,6 +429,7 @@ int main(int argc, char** argv) {
   TestRefreshSavesAndShowsTheSavedLibraryFirst();
   TestRefusedTokenRenewsOnce();
   TestOtherAccountsSignedOutAndOffline();
+  TestGamePages();
   TestClear();
   fs::remove_all(g_base);
   if (g_failures) {

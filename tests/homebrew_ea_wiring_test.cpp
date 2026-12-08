@@ -3,9 +3,13 @@
 // the controller, the publisher sign-in restores the EA account and its games join the Library; a restart offline shows
 // the saved library of the same account. Synthetic tokens, IDs and games only.
 #include "ea/account_key.h"
+#include "ea/art_url.h"
+#include "homebrew/artwork_backend.hpp"
 #include "homebrew/controller.hpp"
 #include "homebrew/ea_wiring.hpp"
 #include "homebrew/simulation.hpp"
+#include "homebrew/store_art.hpp"
+#include "steam/store_details_service.h"
 #include "stores/ea.h"
 #include "stores/library_source.h"
 #include "stores/registry.h"
@@ -107,7 +111,12 @@ struct FakeEa {
       const std::string body(request.body.begin(), request.body.end());
       if (body.find("\"getOwnedGames\"") != std::string::npos)
         return Json(200, R"({"data":{"me":{"ownedGameProducts":{"next":null,"items":[
-          {"originOfferId":"OFR.3","status":"ACTIVE","product":{"name":"Titanfall 2","downloadable":true}}]}}}})");
+          {"originOfferId":"OFR.3","status":"ACTIVE","product":{"name":"Titanfall 2","gameSlug":"titanfall-2","downloadable":true}}]}}}})");
+      if (body.find("\"getGameDetails\"") != std::string::npos)
+        return Json(200, R"({"data":{"g0":{"title":"Titanfall 2","shortDescription":"A synthetic campaign.",
+          "genres":[{"name":"Shooter"}],"studio":{"name":"Synthetic Studio"},
+          "keyArt":{"aspect16x9Image":{"path":"https://app-images.ea.com/x/hero.jpg"}},
+          "packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/x/cover.jpg"}}}}})");
       if (body.find("\"getLegacyCatalogDefs\"") != std::string::npos)
         return Json(200, R"({"data":{"legacyOffers":[
           {"offerId":"OFR.3","contentId":"1039093","softwarePlatform":"PCWIN","isDownloadable":true}]}})");
@@ -196,6 +205,34 @@ void SignedInThenOffline(const std::filesystem::path& root) {
     CHECK(model.state().account(Store::kEa).display_name == "Synthetic Pilot");
     CHECK(model.state().games.size() == 1 && model.state().games[0].id == GameId::Ea("1039093") &&
           model.state().games[0].title == "Titanfall 2");
+    // Its pictures, resized on EA's image server, and its description, from the saved library offline too.
+    const auto& game = model.state().games[0];
+    CHECK(CoverUrl(game) == "https://app-images.ea.com/x/cover.jpg?w=600&h=900&fm=jpg&fit=fill");
+    CHECK(HeroUrl(game) == "https://app-images.ea.com/x/hero.jpg?w=1280&h=720&fm=jpg&fit=fill");
+    CHECK(game.description == "A synthetic campaign.");
+    if (expected == AuthState::SignedIn) {
+      // The artwork cache fetches them, and nothing from another host.
+      const auto art_root = root / "art";
+      std::filesystem::create_directories(art_root);
+      std::vector<std::string> fetched;
+      HttpArtworkBackend art([&](const steam::HttpRequest& request, const std::atomic<bool>&) {
+        fetched.push_back(request.url);
+        return Json(500, "");
+      }, art_root.string());
+      const std::atomic<bool> no_cancel{false};
+      art.Load({1, game.id, CoverUrl(game)}, no_cancel);
+      art.Load({1, game.id, HeroUrl(game)}, no_cancel);
+      art.Load({1, game.id, "https://evil.test/x/cover.jpg?w=600&h=900&fm=jpg&fit=fill"}, no_cancel);
+      art.Load({1, game.id, "https://app-images.ea.com/x/cover.jpg"}, no_cancel);  // not resized
+      CHECK((fetched == std::vector<std::string>{CoverUrl(game), HeroUrl(game)}));
+      // Its page asks EA for its genres, by the slug the library listed.
+      const auto resolve = ea->StoreDetailsResolver();
+      const auto resolved = resolve(game.id, no_cancel);
+      CHECK(resolved.details && resolved.details->genres == std::vector<std::string>{"Shooter"} &&
+            resolved.details->description == "A synthetic campaign." && !resolved.ask_again);
+      CHECK(!resolve(GameId::Ea("196216"), no_cancel).details);
+      CHECK(resolve(GameId::Ea("196216"), no_cancel).ask_again);
+    }
     controller.Shutdown();
   };
 
@@ -207,7 +244,7 @@ void SignedInThenOffline(const std::filesystem::path& root) {
   CHECK(std::filesystem::exists(lib_root / ("library-ea-" + std::to_string(key) + ".cache")));
   {
     std::lock_guard<std::mutex> lock(fake.mutex);
-    CHECK(fake.urls.size() == 3 && fake.urls[0] == ea::kTokenInfoUrl);
+    CHECK(fake.urls.size() == 5 && fake.urls[0] == ea::kTokenInfoUrl);  // tokeninfo, games, offers, pages, the page
   }
 
   // Started again without the network: the same account, offline, with its saved games.

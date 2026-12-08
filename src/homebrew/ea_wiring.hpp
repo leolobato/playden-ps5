@@ -6,6 +6,7 @@
 #include "ea/api.h"
 #include "library/cache.h"
 #include "platform/storage.h"
+#include "steam/store_details_service.h"
 
 #include <chrono>
 #include <cstdint>
@@ -57,6 +58,9 @@ class EaServices {
   void Register(stores::Registry& registry, Simulation& model);
   stores::EaAccount* account() const { return account_; }
   stores::EaLibrarySource* library() const { return library_; }
+  // Answers the store details service (steam::StoreDetailsService::SetResolver) for EA games: the description and
+  // genres of EA's page, asked by the slug the library listed. The service must stop before these services go.
+  steam::StoreDetailsService::Resolve StoreDetailsResolver();
 
  private:
   friend std::unique_ptr<EaServices> MakeEaServices(EaWiringConfig config);
