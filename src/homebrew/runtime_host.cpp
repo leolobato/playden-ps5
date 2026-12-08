@@ -587,10 +587,11 @@ struct RuntimeHost::CachedPublisher {
 
 // A publisher account request for the worker. The credential is wiped when the request goes.
 struct RuntimeHost::PublisherRequest {
-  enum class Kind { kSignIn, kSignOut, kRefresh, kRenew } kind = Kind::kRefresh;
+  enum class Kind { kSignIn, kSignOut, kRefresh, kRenew, kToken } kind = Kind::kRefresh;
   rt::Publisher publisher = rt::Publisher::kRockstar;
   std::string credential;
   std::uint64_t serial = 0;
+  bool renew = false;  // kToken: renew the account first
   ~PublisherRequest() { playden::steam::ZeroizeSecret(credential); }
 };
 
@@ -1182,6 +1183,40 @@ void RuntimeHost::CheckPublisher(rt::Publisher publisher) {
     publisher_requests_.push_back(std::move(request));
   }
   wake_.notify_all();
+}
+
+RuntimePublisherToken RuntimeHost::PublisherAccessToken(rt::Publisher publisher, bool renew,
+                                                         std::chrono::milliseconds timeout) {
+  RuntimePublisherToken answer;
+  answer.status = RuntimePublisherToken::Status::kBusy;
+  auto request = std::make_unique<PublisherRequest>();
+  request->kind = PublisherRequest::Kind::kToken;
+  request->publisher = publisher;
+  request->renew = renew;
+  std::uint64_t serial = 0;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return answer;
+    serial = request->serial = ++publisher_serial_;
+    publisher_requests_.push_back(std::move(request));
+  }
+  wake_.notify_all();
+  std::unique_lock<std::mutex> lock(mutex_);
+  const auto answered = [&] { return publisher_tokens_.count(serial) != 0; };
+  if (!published_.wait_for(lock, timeout, [&] { return stopping_ || answered(); }) || !answered()) {
+    const auto queued = std::find_if(publisher_requests_.begin(), publisher_requests_.end(),
+                                     [&](const auto& queued) { return queued->serial == serial; });
+    if (queued != publisher_requests_.end()) publisher_requests_.erase(queued);
+    else withdrawn_tokens_.insert(serial);  // being read now: the worker drops the answer
+    return answer;
+  }
+  auto found = publisher_tokens_.find(serial);
+  answer.status = found->second.status;
+  answer.token = std::move(found->second.token);
+  answer.obtained_at = found->second.obtained_at;
+  answer.display = std::move(found->second.display);
+  publisher_tokens_.erase(found);
+  return answer;
 }
 
 void RuntimeHost::RefreshPublishers() {
@@ -9706,6 +9741,42 @@ void RuntimeHost::RunPublisherRequest(Composition* c, PublisherRequest& request)
   }
   if (request.kind == PublisherRequest::Kind::kRenew) {
     if (c) RenewPublisher(*c, request.publisher, true);
+    return;
+  }
+  if (request.kind == PublisherRequest::Kind::kToken) {
+    RuntimePublisherToken answer;
+    std::optional<rt::PublisherRefreshResult> renewed;
+    if (c && request.renew) renewed = RenewPublisherNow(*c, request.publisher, "store");
+    const auto root = PublisherAccountRoot().string();
+    const auto account = rt::LoadPublisherAccount(root, request.publisher);
+    answer.obtained_at = account.obtained_at;
+    answer.display = account.display;
+    if (!c || !LoadPublisher(*c, request.publisher).empty() ||
+        account.state == rt::PublisherAccountState::kSignedOut) {
+      answer.status = RuntimePublisherToken::Status::kSignedOut;
+    } else if (account.state == rt::PublisherAccountState::kExpired) {
+      answer.status = RuntimePublisherToken::Status::kExpired;
+    } else if (request.renew && renewed != rt::PublisherRefreshResult::kRefreshed) {
+      // Not renewed (no answer, or a pack that can't renew): the token just refused is not given again.
+      answer.status = RuntimePublisherToken::Status::kFailed;
+    } else {
+      std::string value, reason;
+      if (rt::PublisherStageValue(root, request.publisher, c->publishers.at(request.publisher).manifest.account,
+                                  &value, &reason)) {
+        answer.token = value.substr(0, value.find('\n'));
+        answer.status = answer.token.empty() ? RuntimePublisherToken::Status::kSignedOut
+                                             : RuntimePublisherToken::Status::kOk;
+      } else {
+        answer.status = RuntimePublisherToken::Status::kSignedOut;
+      }
+      playden::steam::ZeroizeSecret(value);
+    }
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (withdrawn_tokens_.erase(request.serial)) return;  // the answer's destructor wipes the token
+      publisher_tokens_[request.serial] = std::move(answer);
+    }
+    published_.notify_all();
     return;
   }
   if (request.kind == PublisherRequest::Kind::kSignOut) {
