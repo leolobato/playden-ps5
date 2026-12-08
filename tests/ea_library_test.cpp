@@ -129,8 +129,8 @@ struct StubServer {
         answer += slug == "battlefield-v" ? std::string("null")
             : R"({"title":"T","shortDescription":"About )" + slug + R"(","studio":{"name":"Studio )" + slug +
               R"("},"genres":[{"name":"Shooter"}],"keyArt":{"aspect16x9Image":{"path":"https://app-images.ea.com/x/)" +
-              slug + R"(-hero.jpg"}},"packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/x/)" + slug +
-              R"(-cover.jpg"}}})";
+              slug + R"(-hero.jpg","width":1536,"height":864}},"packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/x/)" +
+              slug + R"(-cover.jpg","width":360,"height":640}}})";
       }
       answer += "}}";
     } else if (body.find("\"getOwnedGames\"") != std::string::npos) {
@@ -363,7 +363,7 @@ void TestGamePages() {
     const auto& titanfall = last->games[0];
     CHECK(titanfall.id == GameId::Ea("1039093"));
     CHECK(titanfall.artwork_source == "https://app-images.ea.com/x/titanfall-2-cover.jpg");
-    CHECK(titanfall.hero_source == "https://app-images.ea.com/x/titanfall-2-hero.jpg");
+    CHECK(titanfall.hero_source == "https://app-images.ea.com/x/titanfall-2-hero.jpg?w=1280&h=720&fm=jpg&fit=fill");
     CHECK(titanfall.description == "About titanfall-2" && titanfall.developer == "Studio titanfall-2");
     // No page for Battlefield V: listed as before, without pictures.
     CHECK(last->games[1].artwork_source.empty() && last->games[1].title == "Battlefield V");
@@ -379,7 +379,7 @@ void TestGamePages() {
   events = f.Await(f.source.Refresh(kAccount, 2));
   last = Last(events);
   CHECK(last && last->kind == LibraryEventKind::kComplete && last->games.size() == 2 &&
-        last->games[0].hero_source == "https://app-images.ea.com/x/titanfall-2-hero.jpg");
+        last->games[0].hero_source == "https://app-images.ea.com/x/titanfall-2-hero.jpg?w=1280&h=720&fm=jpg&fit=fill");
   CHECK(f.server.details_calls == 2 && f.Logged("details_asked=1 pictured=0 details=ok"));
 
   // The pages' call fails: the library still loads, the saved pictures kept.
@@ -399,7 +399,14 @@ void TestGamePages() {
   details.hero = "https://app-images.ea.com/x/hero.jpg";
   details.description = "About";
   playden::stores::ApplyEaGameDetails(game, details);
-  CHECK(game.artwork_source.empty() && game.hero_source == details.hero && game.description == "About");
+  // Without EA's size for it, the picture is resized on EA's server; with a size that fits, fetched as it is.
+  CHECK(game.artwork_source.empty() && game.hero_source == details.hero + "?w=1280&h=720&fm=jpg&fit=fill" &&
+        game.description == "About");
+  details.cover = "https://app-images.ea.com/x/cover.jpg";
+  details.cover_width = 360;
+  details.cover_height = 640;
+  playden::stores::ApplyEaGameDetails(game, details);
+  CHECK(game.artwork_source == details.cover);
 }
 
 void TestClear() {

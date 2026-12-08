@@ -33,6 +33,9 @@ struct StoreDetails {
   // Plain text: Steam's HTML is gone, and each <br> in it is a line break ('\n'). Empty when Steam lists none.
   std::string drm_notice;
   std::string account_notice;
+  // Another store's estimate of the disk space the game takes (EA: its system requirements), for a game whose size
+  // nothing else gives; nothing when the store doesn't say. Steam's sizes come from its app info instead.
+  std::optional<std::uint64_t> size_estimate_bytes;
 };
 
 // The store's appdetails URL for one game, in English.

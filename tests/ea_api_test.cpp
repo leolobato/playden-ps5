@@ -193,8 +193,10 @@ void TestGameDetails() {
   // EA's answer shape (synthetic values): the second slug unknown, with an error beside it.
   const auto parsed = ParseGameDetails(R"({"data":{"g0":{"title":"Synthetic Game","shortDescription":"A game.",
     "genres":[{"name":"Shooter"},{"name":""},{"name":"Action"}],"publisher":{"name":"Publisher"},"studio":{"name":"Studio"},
-    "keyArt":{"aspect16x9Image":{"path":"https://app-images.ea.com/a/b/c/hero.jpg"}},
-    "packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/a/b/c/cover.jpg"}}},"g1":null},
+    "keyArt":{"aspect16x9Image":{"path":"https://app-images.ea.com/a/b/c/hero.jpg","width":1536,"height":864}},
+    "packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/a/b/c/cover.jpg","width":360,"height":640}},
+    "systemRequirements":[{"platform":"PC","minimum":"<b>Memory:</b> 8GB<br>\n<b>Storage:</b> 45GB<br>",
+    "recommended":"<b>Hard-drive space:</b> 50 GB SSD"},{"platform":"PS5","minimum":"<b>Storage:</b> 900GB"}]},"g1":null},
     "errors":[{"message":"Game not found","path":["g1"]}]})", 2);
   CHECK(parsed.status == ApiStatus::kOk && parsed.games.size() == 2);
   const auto& game = parsed.games[0];
@@ -202,14 +204,37 @@ void TestGameDetails() {
         game.publisher == "Publisher");
   CHECK((game.genres == std::vector<std::string>{"Shooter", "Action"}));
   CHECK(game.cover == "https://app-images.ea.com/a/b/c/cover.jpg" && game.hero == "https://app-images.ea.com/a/b/c/hero.jpg");
+  CHECK(game.cover_width == 360 && game.cover_height == 640 && game.hero_width == 1536 && game.hero_height == 864);
+  // The PC requirements' larger size; another platform's is left out.
+  CHECK(game.storage_bytes == 50'000'000'000ULL);
   CHECK(!parsed.games[1].found);
   // No pictures: found, without them.
   const auto bare = ParseGameDetails(R"({"data":{"g0":{"title":"Bare","keyArt":null,"packArt":{"aspect9x16Image":null}}}})", 1);
   CHECK(bare.status == ApiStatus::kOk && bare.games[0].found && bare.games[0].cover.empty() && bare.games[0].hero.empty());
+  CHECK(bare.games[0].cover_width == 0 && !bare.games[0].storage_bytes);
   // No data: the errors say why.
   CHECK(ParseGameDetails(R"({"errors":[{"message":"Unauthorized"}]})", 1).status == ApiStatus::kUnauthorized);
   CHECK(ParseGameDetails(R"({"errors":[{"message":"Cannot query field"}]})", 1).status == ApiStatus::kGraphql);
   CHECK(ParseGameDetails("nope", 1).status == ApiStatus::kMalformed);
+}
+
+void TestStorage() {
+  // Lines as EA writes them (seen on its pages): the first size on a line whose label names storage or a drive.
+  CHECK(EaStorageBytes("<b>OS:</b> Win 10<br>\n<b>Storage:</b> 45GB<br>\n<b>Graphics card:</b> GTX 660 2GB") ==
+        45'000'000'000ULL);
+  CHECK(EaStorageBytes("<b>Memory:</b> 8 GB<br><b>Hard-drive space:</b> 50 GB") == 50'000'000'000ULL);
+  CHECK(EaStorageBytes("<b>Hard Drive Space:</b>75GB") == 75'000'000'000ULL);
+  CHECK(EaStorageBytes("<b>HARD DRIVE:</b> At least 25 GB of free space with at least 1 GB additional") ==
+        25'000'000'000ULL);
+  CHECK(EaStorageBytes("<b>Hard-drive space:</b> 50GB SATA SSD") == 50'000'000'000ULL);
+  CHECK(EaStorageBytes("<li><b>Disk space:</b> 1.5 TB</li>") == 1'500'000'000'000ULL);
+  CHECK(EaStorageBytes("<b>Storage:</b> 700 MB&nbsp;free") == 700'000'000ULL);
+  // No storage line, a size on another line, a drive that isn't storage, no unit: nothing.
+  CHECK(!EaStorageBytes("<b>Memory:</b> 8GB RAM<br><b>Graphics card (AMD):</b> HD 7850 2GB"));
+  CHECK(!EaStorageBytes("<b>DISC DRIVE:</b> DVD Rom Drive 4GB"));
+  CHECK(!EaStorageBytes("<b>Storage:</b> SSD recommended"));
+  CHECK(!EaStorageBytes("<b>Storage:</b> 45"));
+  CHECK(!EaStorageBytes(""));
 }
 
 void TestArtUrls() {
@@ -219,7 +244,22 @@ void TestArtUrls() {
   const auto hero = MakeEaArtUrl(raw + "?w=99", EaArtKind::kHero);
   CHECK(cover == raw + "?w=600&h=900&fm=jpg&fit=fill" && hero == raw + "?w=1280&h=720&fm=jpg&fit=fill");
   CHECK(IsEaArtUrl(cover, EaArtKind::kCover) && IsEaArtUrl(hero, EaArtKind::kHero) && !IsEaArtUrl(cover, EaArtKind::kHero));
-  CHECK(!IsEaArtUrl(raw) && !IsEaArtUrl(raw + "?w=4000"));
+  CHECK(!IsEaArtUrl(raw + "?w=4000"));
+  // Without EA's size for it, or larger than the decoder takes, or not a JPEG or PNG: resized. Else as it is.
+  CHECK(MakeEaArtUrl(raw, EaArtKind::kCover, 360, 640) == raw);
+  CHECK(MakeEaArtUrl(raw + "?w=99", EaArtKind::kHero, 1280, 720) == raw);
+  // Within 1920 a side but over the decoder's 5 MiB once decoded: resized.
+  CHECK(MakeEaArtUrl(raw, EaArtKind::kHero, 1920, 1080) == raw + "?w=1280&h=720&fm=jpg&fit=fill");
+  CHECK(MakeEaArtUrl(raw, EaArtKind::kHero, 1536, 864) == raw + "?w=1280&h=720&fm=jpg&fit=fill");
+  CHECK(MakeEaArtUrl(raw, EaArtKind::kCover, 1080, 1920) == raw + "?w=600&h=900&fm=jpg&fit=fill");
+  CHECK(MakeEaArtUrl(raw, EaArtKind::kHero, 2560, 1440) == raw + "?w=1280&h=720&fm=jpg&fit=fill");
+  CHECK(MakeEaArtUrl(raw, EaArtKind::kCover, 360, 0) == cover);
+  const std::string webp = "https://app-images.ea.com/a/b/cover.webp";
+  CHECK(MakeEaArtUrl(webp, EaArtKind::kCover, 360, 640) == webp + "?w=600&h=900&fm=jpg&fit=fill");
+  CHECK(MakeEaArtUrl("https://app-images.ea.com/a/b/c.PNG", EaArtKind::kCover, 360, 640) == "https://app-images.ea.com/a/b/c.PNG");
+  EaArtKind kind = EaArtKind::kCover;
+  CHECK(IsEaArtUrl(raw, &kind) && kind == EaArtKind::kOriginal && IsEaArtUrl(raw, EaArtKind::kOriginal));
+  CHECK(!IsEaArtUrl(raw, EaArtKind::kCover) && !IsEaArtUrl(webp) && !IsEaArtUrl("https://app-images.ea.com/a.jpg/b"));
   for (const char* bad : {"http://app-images.ea.com/a.jpg", "https://app-images.ea.com.evil.test/a.jpg",
                           "https://evil.test/app-images.ea.com/a.jpg", "https://app-images.ea.com/", "https://app-images.ea.com/a b.jpg",
                           "https://app-images.ea.com/../a.jpg", "https://app-images.ea.com/a.jpg#x", "https://user@app-images.ea.com/a.jpg"}) {
@@ -239,6 +279,7 @@ int main() {
   TestCallServiceLayer();
   TestTokenInfo();
   TestGameDetails();
+  TestStorage();
   TestArtUrls();
   std::puts("ea_api: ok");
   return 0;
