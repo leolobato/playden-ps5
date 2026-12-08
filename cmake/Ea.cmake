@@ -25,8 +25,10 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_test(NAME ea_api COMMAND ea_api_test)
 endif()
 
-# The account's EA games as a library source (src/stores/ea_library.cpp): one game per content ID.
-add_library(playden_ea_store STATIC "${CMAKE_SOURCE_DIR}/src/stores/ea_library.cpp")
+# The EA store (src/stores/ea*.cpp): the account, read from the EA publisher sign-in, and its games as a library source,
+# one game per content ID.
+add_library(playden_ea_store STATIC "${CMAKE_SOURCE_DIR}/src/stores/ea.cpp"
+    "${CMAKE_SOURCE_DIR}/src/stores/ea_library.cpp")
 target_include_directories(playden_ea_store PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_ea_store PUBLIC cxx_std_17)
 target_link_libraries(playden_ea_store PUBLIC playden_ea playden_library_service playden_runtime_artifact_hash Threads::Threads)
@@ -39,4 +41,8 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(ea_library_test "${CMAKE_SOURCE_DIR}/tests/ea_library_test.cpp")
     target_link_libraries(ea_library_test PRIVATE playden_ea_store)
     add_test(NAME ea_library COMMAND ea_library_test "${CMAKE_CURRENT_BINARY_DIR}/ea_library.tmp")
+
+    add_executable(ea_account_test "${CMAKE_SOURCE_DIR}/tests/ea_account_test.cpp")
+    target_link_libraries(ea_account_test PRIVATE playden_ea_store)
+    add_test(NAME ea_account COMMAND ea_account_test)
 endif()
