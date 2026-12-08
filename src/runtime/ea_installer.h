@@ -24,6 +24,9 @@ bool ParseEAInstallerMetadata(std::string_view xml, EAInstallerMetadata* out, st
 // Reads __Installer/installerdata.xml (matched without case, refusing symlinks) under install_root.
 bool LoadEAInstallerMetadata(const std::string& install_root, EAInstallerMetadata* out, std::string* reason = nullptr);
 
+// Whether install_root holds __Installer/installerdata.xml (matched without case), without reading it.
+bool HasEAInstallerData(const std::string& install_root);
+
 // Resolves the game's relative Windows/POSIX executable path (returned with '/' separators and the
 // on-disk casing) from metadata or by scanning install_root (refusing symlinks and helper folders).
 bool ResolveEAExecutable(const EAInstallerMetadata& metadata, const std::string& install_root,

@@ -1104,8 +1104,9 @@ void Controller::TickPublishers() {
       if (install.publisher == publisher) {
         item.shown = true;
         live.games[install.game] = item.slug;
-        if (view.untested_titles.count(install.runtime_number)) live.untested.insert(install.game);
-        if (view.listed_titles.count(install.runtime_number)) live.listed.insert(install.game);
+        const auto listed_as = install.publisher_listed_as ? install.publisher_listed_as : install.runtime_number;
+        if (view.untested_titles.count(listed_as)) live.untested.insert(install.game);
+        if (view.listed_titles.count(listed_as)) live.listed.insert(install.game);
       }
     live.publishers.push_back(std::move(item));
   }
