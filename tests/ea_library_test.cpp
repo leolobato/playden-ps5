@@ -1,0 +1,357 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The EA library worker over a stub transport: the account's games in pages, their catalog definitions, one game per
+// content ID; the library is saved and shown first on the next refresh; a refused token renews the sign-in once; a
+// second refusal, another account, a signed-out account and a network failure; Clear. Synthetic tokens, accounts and
+// games only.
+#include "library/cache.h"
+#include "platform/storage.h"
+#include "stores/ea_library.h"
+
+#include <atomic>
+#include <chrono>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+using namespace playden;
+using playden::stores::EaAccessToken;
+using playden::stores::EaGamesOf;
+using playden::stores::EaLibrarySource;
+namespace fs = std::filesystem;
+
+namespace {
+
+int g_failures = 0;
+#define CHECK(x)                                                         \
+  do {                                                                   \
+    if (!(x)) {                                                          \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #x); \
+      ++g_failures;                                                      \
+    }                                                                    \
+  } while (0)
+
+constexpr std::uint64_t kAccount = 0x5eed;
+
+ea::OwnedProduct Owned(std::string offer, std::string name, std::string base = {}, bool downloadable = true,
+                       std::string status = "ACTIVE") {
+  ea::OwnedProduct product;
+  product.offer_id = std::move(offer);
+  product.name = std::move(name);
+  product.base_title = std::move(base);
+  product.downloadable = downloadable;
+  product.status = std::move(status);
+  return product;
+}
+
+ea::LegacyOffer Offer(std::string offer, std::string content, std::string platform = "PCWIN", bool downloadable = true) {
+  ea::LegacyOffer value;
+  value.offer_id = std::move(offer);
+  value.content_id = std::move(content);
+  value.software_platform = std::move(platform);
+  value.downloadable = downloadable;
+  return value;
+}
+
+void TestGrouping() {
+  const std::vector<ea::OwnedProduct> owned = {
+      Owned("OFR.1", "Battlefield V Definitive Edition"),
+      Owned("OFR.2", "Battlefield V"),
+      Owned("OFR.3", "Titanfall™ 2 Ultimate Edition", "Titanfall 2"),
+      Owned("OFR.4", "Bejeweled 3"),
+      Owned("OFR.5", "Inactive", {}, true, "EXPIRED"),
+      Owned("OFR.6", "Not downloadable", {}, false),
+      Owned("OFR.7", "Mac only"),
+      Owned("OFR.8", "No definition"),
+      Owned("OFR.9", "Bad content ID"),
+  };
+  const std::vector<ea::LegacyOffer> offers = {
+      Offer("OFR.1", "196216"), Offer("OFR.2", "196216"),   Offer("OFR.3", "1039093"),
+      Offer("OFR.4", "71715_pc"), Offer("OFR.5", "5"),      Offer("OFR.6", "6"),
+      Offer("OFR.7", "7", "MAC"), Offer("OFR.9", "OFB-EAST:1")};
+  std::size_t skipped = 0;
+  const auto games = EaGamesOf(owned, offers, &skipped);
+  CHECK(games.size() == 3);
+  CHECK(skipped == 5);
+  if (games.size() != 3) return;
+  // Sorted by key: "1039093", "196216", "71715-pc".
+  CHECK(games[0].id == GameId::Ea("1039093") && games[0].title == "Titanfall 2");
+  CHECK(games[1].id == GameId::Ea("196216") && games[1].title == "Battlefield V");
+  CHECK(games[2].id == GameId::Ea("71715-pc") && games[2].title == "Bejeweled 3");
+}
+
+// The service layer as the worker sees it: answers by operation, counting tokens and calls.
+struct StubServer {
+  std::mutex mutex;
+  std::vector<std::string> tokens_sent;
+  int unauthorized = 0;  // answer this many calls with 401
+  bool network_down = false;
+  int calls = 0;
+
+  steam::HttpResponse Answer(const steam::HttpRequest& request) {
+    std::lock_guard<std::mutex> lock(mutex);
+    ++calls;
+    for (const auto& [name, value] : request.headers)
+      if (name == "Authorization") tokens_sent.push_back(value);
+    steam::HttpResponse response;
+    if (network_down) {
+      response.error = steam::HttpError::kConnectionFailed;
+      return response;
+    }
+    if (unauthorized > 0) {
+      --unauthorized;
+      response.status_code = 401;
+      return response;
+    }
+    const std::string body(request.body.begin(), request.body.end());
+    std::string answer;
+    if (body.find("\"getOwnedGames\"") != std::string::npos) {
+      // Two pages: the second asked with the first's cursor.
+      if (body.find("\"next\":\"p2\"") == std::string::npos)
+        answer = R"({"data":{"me":{"ownedGameProducts":{"next":"p2","totalCount":3,"items":[
+          {"originOfferId":"OFR.1","status":"ACTIVE","product":{"name":"Battlefield V Definitive Edition","downloadable":true}},
+          {"originOfferId":"OFR.2","status":"ACTIVE","product":{"name":"Battlefield V","downloadable":true}}]}}}})";
+      else
+        answer = R"({"data":{"me":{"ownedGameProducts":{"next":null,"totalCount":3,"items":[
+          {"originOfferId":"OFR.3","status":"ACTIVE","product":{"name":"Titanfall 2","downloadable":true}}]}}}})";
+    } else if (body.find("\"getLegacyCatalogDefs\"") != std::string::npos) {
+      answer = R"({"data":{"legacyOffers":[
+        {"offerId":"OFR.1","contentId":"196216","softwarePlatform":"PCWIN","isDownloadable":true},
+        {"offerId":"OFR.2","contentId":"196216","softwarePlatform":"PCWIN","isDownloadable":true},
+        {"offerId":"OFR.3","contentId":"1039093","softwarePlatform":"PCWIN","isDownloadable":true}]}})";
+    } else {
+      response.status_code = 400;
+      return response;
+    }
+    response.status_code = 200;
+    response.body.assign(answer.begin(), answer.end());
+    return response;
+  }
+};
+
+struct Tokens {
+  std::mutex mutex;
+  std::uint64_t account = kAccount;
+  EaAccessToken::Status status = EaAccessToken::Status::kOk;
+  EaAccessToken::Status renewed_status = EaAccessToken::Status::kOk;
+  int renewals = 0;
+  int generation = 1;
+
+  EaAccessToken Get(bool renew) {
+    std::lock_guard<std::mutex> lock(mutex);
+    EaAccessToken token;
+    if (renew) {
+      ++renewals;
+      ++generation;
+      token.status = renewed_status;
+    } else {
+      token.status = status;
+    }
+    if (token.status == EaAccessToken::Status::kOk) {
+      token.token = "synthetic-token-" + std::to_string(generation);
+      token.account = account;
+    }
+    return token;
+  }
+};
+
+struct Fixture {
+  fs::path root;
+  Storage storage;
+  LibraryCache cache;
+  StubServer server;
+  Tokens tokens;
+  std::mutex log_mutex;
+  std::vector<std::string> log;
+  EaLibrarySource source;
+
+  explicit Fixture(const fs::path& directory)
+      : root(directory),
+        storage(directory.string()),
+        cache(storage, "library-ea-"),
+        source([this](bool renew, const std::atomic<bool>&) { return tokens.Get(renew); },
+               [this](const steam::HttpRequest& request, const std::atomic<bool>&) { return server.Answer(request); },
+               cache,
+               [this](const std::string& line) {
+                 std::lock_guard<std::mutex> lock(log_mutex);
+                 log.push_back(line);
+               },
+               [] { return std::uint64_t{1760000000}; }) {}
+
+  bool Logged(const std::string& text) {
+    std::lock_guard<std::mutex> lock(log_mutex);
+    for (const auto& line : log)
+      if (line.find(text) != std::string::npos) return true;
+    return false;
+  }
+
+  // The events of one request, up to its last (kComplete, kFailure or kCleared).
+  std::vector<LibraryEvent> Await(std::uint64_t request, LibraryEventKind until = LibraryEventKind::kComplete) {
+    std::vector<LibraryEvent> events;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (std::chrono::steady_clock::now() < deadline) {
+      for (auto& event : source.Pump(64)) {
+        if (event.request_id != request) continue;
+        const bool last = event.kind == until || event.kind == LibraryEventKind::kComplete || event.kind == LibraryEventKind::kFailure ||
+                          event.kind == LibraryEventKind::kCleared;
+        events.push_back(std::move(event));
+        if (last) return events;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    for (const auto& e : events) std::fprintf(stderr, "  kind=%d error=%d\n", int(e.kind), int(e.error));
+    std::fprintf(stderr, "timed out waiting for request %llu\n", static_cast<unsigned long long>(request));
+    ++g_failures;
+    return events;
+  }
+};
+
+fs::path g_base;  // ctest's scratch folder: never a symlinked path such as macOS /tmp
+
+fs::path FreshRoot(const char* tag) {
+  const auto root = g_base / tag;
+  fs::remove_all(root);
+  fs::create_directories(root);
+  return root;
+}
+
+const LibraryEvent* Last(const std::vector<LibraryEvent>& events) { return events.empty() ? nullptr : &events.back(); }
+
+void TestRefreshSavesAndShowsTheSavedLibraryFirst() {
+  Fixture f(FreshRoot("refresh"));
+  CHECK(f.storage.EnsureRootDirectory().ok());
+  auto events = f.Await(f.source.Refresh(kAccount, 1));
+  const auto* last = Last(events);
+  CHECK(last && last->kind == LibraryEventKind::kComplete && last->cache_available);
+  if (last) {
+    CHECK(last->games.size() == 2);
+    CHECK(last->games.size() == 2 && last->games[0].id == GameId::Ea("1039093") && last->games[1].title == "Battlefield V");
+  }
+  // Both pages and one definitions call, each with the account's token; no title or ID in the log.
+  CHECK(f.server.calls == 3);
+  CHECK(f.Logged("library owned=3 offers=3 games=2 skipped=0"));
+  for (const auto& line : f.log)
+    CHECK(line.find("Titanfall") == std::string::npos && line.find("OFR.") == std::string::npos &&
+          line.find("synthetic-token") == std::string::npos);
+  // Saved: the next refresh shows it before asking EA; LoadCached reads it.
+  events = f.Await(f.source.Refresh(kAccount, 2));
+  CHECK(events.size() >= 3 && events[0].kind == LibraryEventKind::kLoading &&
+        events[1].kind == LibraryEventKind::kCached && events[1].games.size() == 2);
+  events = f.Await(f.source.LoadCached(kAccount, 3), LibraryEventKind::kCached);
+  CHECK(!events.empty() && events.back().kind == LibraryEventKind::kCached && events.back().games.size() == 2);
+  f.source.Shutdown();
+}
+
+void TestRefusedTokenRenewsOnce() {
+  {
+    Fixture f(FreshRoot("renew"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    f.server.unauthorized = 1;
+    const auto events = f.Await(f.source.Refresh(kAccount, 1));
+    const auto* last = Last(events);
+    CHECK(last && last->kind == LibraryEventKind::kComplete);
+    // Renewed once, and the later calls use the renewed token without renewing again.
+    CHECK(f.tokens.renewals == 1);
+    CHECK(f.server.tokens_sent.size() == 4 && f.server.tokens_sent[0] == "Bearer synthetic-token-1" &&
+          f.server.tokens_sent[3] == "Bearer synthetic-token-2");
+    CHECK(f.Logged("renewed=1"));
+    f.source.Shutdown();
+  }
+  {
+    // Refused again with a renewed sign-in: the account's sign-in is gone.
+    Fixture f(FreshRoot("revoked"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    f.server.unauthorized = 2;
+    const auto events = f.Await(f.source.Refresh(kAccount, 1));
+    const auto* last = Last(events);
+    CHECK(last && last->kind == LibraryEventKind::kFailure && last->error == LibraryError::kCredentialsRevoked);
+    CHECK(f.tokens.renewals == 1);
+    f.source.Shutdown();
+  }
+  {
+    // EA refuses to renew the sign-in.
+    Fixture f(FreshRoot("expired"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    f.server.unauthorized = 1;
+    f.tokens.renewed_status = EaAccessToken::Status::kExpired;
+    const auto events = f.Await(f.source.Refresh(kAccount, 1));
+    const auto* last = Last(events);
+    CHECK(last && last->kind == LibraryEventKind::kFailure && last->error == LibraryError::kCredentialsRevoked);
+    f.source.Shutdown();
+  }
+}
+
+void TestOtherAccountsSignedOutAndOffline() {
+  {
+    Fixture f(FreshRoot("other"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    f.tokens.account = kAccount + 1;  // someone else signed in since
+    const auto events = f.Await(f.source.Refresh(kAccount, 1));
+    const auto* last = Last(events);
+    CHECK(last && last->kind == LibraryEventKind::kFailure && last->error == LibraryError::kNoSession);
+    CHECK(f.server.calls == 0);
+    f.source.Shutdown();
+  }
+  {
+    Fixture f(FreshRoot("signed-out"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    f.tokens.status = EaAccessToken::Status::kSignedOut;
+    const auto events = f.Await(f.source.Refresh(kAccount, 1));
+    const auto* last = Last(events);
+    CHECK(last && last->kind == LibraryEventKind::kFailure && last->error == LibraryError::kNoSession);
+    f.source.Shutdown();
+  }
+  {
+    // Offline after a refresh: the saved library is shown and the failure says it is there.
+    Fixture f(FreshRoot("offline"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    CHECK(Last(f.Await(f.source.Refresh(kAccount, 1)))->kind == LibraryEventKind::kComplete);
+    f.server.network_down = true;
+    const auto events = f.Await(f.source.Refresh(kAccount, 2));
+    const auto* last = Last(events);
+    CHECK(events.size() == 3 && events[1].kind == LibraryEventKind::kCached && events[1].games.size() == 2);
+    CHECK(last && last->kind == LibraryEventKind::kFailure && last->error == LibraryError::kNetwork &&
+          last->cache_available);
+    f.source.Shutdown();
+  }
+}
+
+void TestClear() {
+  Fixture f(FreshRoot("clear"));
+  CHECK(f.storage.EnsureRootDirectory().ok());
+  CHECK(Last(f.Await(f.source.Refresh(kAccount, 1)))->kind == LibraryEventKind::kComplete);
+  CHECK(f.cache.Load(kAccount).ok());
+  const auto events = f.Await(f.source.Clear(kAccount, 2));
+  const auto* last = Last(events);
+  CHECK(last && last->kind == LibraryEventKind::kCleared);
+  CHECK(!f.cache.Load(kAccount).ok());
+  f.source.Shutdown();
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  if (argc != 2) {
+    std::fprintf(stderr, "usage: ea_library_test <scratch folder>\n");
+    return 2;
+  }
+  const fs::path parent(argv[1]);
+  fs::remove_all(parent);
+  fs::create_directories(parent);
+  g_base = fs::canonical(parent);
+  TestGrouping();
+  TestRefreshSavesAndShowsTheSavedLibraryFirst();
+  TestRefusedTokenRenewsOnce();
+  TestOtherAccountsSignedOutAndOffline();
+  TestClear();
+  fs::remove_all(g_base);
+  if (g_failures) {
+    std::fprintf(stderr, "ea_library: %d failure(s)\n", g_failures);
+    return 1;
+  }
+  std::puts("ea_library: ok");
+  return 0;
+}
