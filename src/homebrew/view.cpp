@@ -2201,6 +2201,10 @@ class Render::Impl
             ? (game.art_failed || game.art_pending || !texture_index ? 0 : art_[*texture_index])
             : (live_artwork_ && current_state_ && LiveStoreArt(*current_state_, game.id)
                 ? store_texture(game.id, CoverUrl(game)) : 0);
+        // EA resizes a hero on its first request, over a second: the focused EA tile asks for its hero already, so
+        // the game's page has it when it opens.
+        if (!simulated && focused && texture != 0 && game.id.store == Store::kEa)
+            static_cast<void>(store_texture(game.id, HeroUrl(game)));
         // No cover from the store: a poster made from the icon inside the game's program (#213).
         const std::uint32_t icon = simulated || texture != 0 ? 0 : program_icon_texture(game.id, CoverUrl(game));
         const TileStatus status = tile_status(game.id);
@@ -3820,8 +3824,11 @@ class Render::Impl
         if (hero_texture != 0)
         {
             // Heroes come in other shapes than the band (Epic's is 16:9): fill it, cropping the middle, not stretching.
+            // EA's key art keeps more of its top.
             scene_.push_clip(hero);
-            scene_.image(hero_texture, HeroPicture(hero, hero_width, hero_height), gfx::kFullUv, kText);
+            scene_.image(hero_texture,
+                         HeroPicture(hero, hero_width, hero_height, id.store == Store::kEa ? kEaHeroAbove : 0.5F),
+                         gfx::kFullUv, kText);
             scene_.pop_clip();
         }
         else

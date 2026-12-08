@@ -121,19 +121,23 @@ steam::StoreDetailsService::Resolve EaServices::StoreDetailsResolver() {
     auto transport = config_.transport ? config_.transport() : ea::ClientTransport(config_.ca_bundle);
     const auto call = ea::CallServiceLayer(transport, token.token, ea::GameDetailsBody({*slug}), cancel);
     platform::ZeroizeSecret(token.token);
-    const auto parsed = call.status == ea::ApiStatus::kOk ? ea::ParseGameDetails(call.body, 1) : ea::GameDetailsResult{};
-    const bool found = parsed.status == ea::ApiStatus::kOk && !parsed.games.empty() && parsed.games[0].found;
-    app::AppendLogLine(logs, "ea.log",
-                       std::string("ea store details result=") +
-                           (call.status != ea::ApiStatus::kOk ? ea::ApiStatusName(call.status)
-                            : found                           ? "ok"
-                                                              : "not_found") +
-                           (found ? " genres=" + std::to_string(parsed.games[0].genres.size()) : std::string()));
-    if (!found) return {std::nullopt, call.status != ea::ApiStatus::kOk};
+    if (call.status != ea::ApiStatus::kOk) {
+      app::AppendLogLine(logs, "ea.log", std::string("ea store details result=") + ea::ApiStatusName(call.status));
+      return {std::nullopt, true};
+    }
+    const auto parsed = ea::ParseGameDetails(call.body, 1);
+    if (parsed.status != ea::ApiStatus::kOk || parsed.games.empty() || !parsed.games[0].found) {
+      app::AppendLogLine(logs, "ea.log", "ea store details result=not_found");
+      return {std::nullopt, false};
+    }
+    const auto& game = parsed.games[0];
+    app::AppendLogLine(logs, "ea.log", "ea store details result=ok genres=" + std::to_string(game.genres.size()) +
+                                           " size=" + (game.storage_bytes ? "1" : "0"));
     steam::StoreDetails details;
     details.id = id;
-    details.description = parsed.games[0].description;
-    details.genres = parsed.games[0].genres;
+    details.description = game.description;
+    details.genres = game.genres;
+    details.size_estimate_bytes = game.storage_bytes;
     return {std::move(details), false};
   };
 }
