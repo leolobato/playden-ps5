@@ -5906,6 +5906,82 @@ void gog_scenarios(const std::filesystem::path& fixtures) {
         check(std::find(picker.begin(), picker.end(), name) != picker.end(), "the picker lists the GOG scenarios");
 }
 
+// The EA store (ea-store line): a row under Stores that opens the EA publisher account's sheet, since its sign-in is
+// that account's; its games in the Library with their own rail and Store filter; signed out, they leave; installed
+// ones never join a Manage list (EA installs nothing yet).
+void ea_store_section() {
+    Simulation live({}, {}, ModelMode::Live);
+    live.SetWallClock(1700000000);
+    live.SetEaStoreEnabled(true);
+    check(live.EaStoreEnabled() && !live.StoreInstalls(Store::kEa), "EA on, without installs");
+    live.UpdateAccount({AuthState::SignedIn, "123", "Synthetic account", {}, {}, true});
+    to_route(live, Route::Settings);
+    check(stores(live) == "settings-heading-stores|Stores|Accounts||||0\n"
+                          "settings-account|Steam|Accounts|Steam connected|Synthetic account|account|1\n"
+                          "settings-store-ea|EA|Accounts|Sign in under Publishers||publisher-account:ea|1\n"
+                          "settings-title-store|Store name in PS5 titles|Accounts|Name game titles like \"Half-Life 2 (Steam)\". "
+                          "Prepared games change with their next Update.||toggle-title-store|1\n",
+          "EA's row names where to sign in, and opens the publisher account");
+    AccountUpdate restoring;
+    restoring.store = Store::kEa;
+    restoring.authentication = AuthState::Restoring;
+    live.UpdateAccount(restoring);
+    check(row(live, "settings-store-ea")->subtitle == "Restoring your sign-in…", "EA restoring");
+    AccountUpdate signed_in;
+    signed_in.store = Store::kEa;
+    signed_in.authentication = AuthState::SignedIn;
+    signed_in.id = "00000000000000aa";
+    signed_in.display_name = "Synthetic Pilot";
+    live.UpdateAccount(signed_in);
+    check(row(live, "settings-store-ea")->subtitle == "Signed in" && row(live, "settings-store-ea")->value == "Synthetic Pilot",
+          "EA signed in, by its account's name");
+
+    // Its games join the Library, with their own rail beside Steam's and their own Store filter choice.
+    LibraryUpdate steam;
+    steam.games = {{GameId::Steam(220), "Half-Life 2"}};
+    steam.cache_available = true;
+    live.UpdateLibrary(std::move(steam));
+    LibraryUpdate ea;
+    ea.source = Store::kEa;
+    ea.games = {{GameId::Ea("1039093"), "Titanfall 2"}, {GameId::Ea("196216"), "Battlefield V"}};
+    ea.cache_available = true;
+    live.UpdateLibrary(std::move(ea));
+    check(live.state().games.size() == 3, "EA's games listed beside Steam's");
+    check((library_store_scopes(live.state()) == std::vector<std::string>{"steam", "ea"}), "an EA rail after Steam's");
+    check((library_filter_stores(live.state()) == std::vector<std::string>{"steam", "ea"}), "EA in the Store filter");
+
+    // Signed out (under Publishers: the controller signs the store out): its games leave, Steam's stay.
+    AccountUpdate signing_out = signed_in;
+    signing_out.authentication = AuthState::SigningOut;
+    live.UpdateAccount(signing_out);
+    AccountUpdate signed_out;
+    signed_out.store = Store::kEa;
+    signed_out.authentication = AuthState::SignedOut;
+    live.UpdateAccount(signed_out);
+    check(live.state().games.size() == 1 && live.state().games[0].id == GameId::Steam(220), "EA's games leave at sign-out");
+    check(row(live, "settings-store-ea")->subtitle == "Sign in under Publishers", "EA signed out");
+    // An expiry keeps them.
+    live.UpdateAccount(signed_in);
+    LibraryUpdate again;
+    again.source = Store::kEa;
+    again.games = {{GameId::Ea("1039093"), "Titanfall 2"}};
+    again.cache_available = true;
+    live.UpdateLibrary(std::move(again));
+    AccountUpdate expired;
+    expired.store = Store::kEa;
+    expired.authentication = AuthState::Expired;
+    expired.error = "EA sign-in expired. Sign in again under Settings › Accounts › Publishers.";
+    live.UpdateAccount(expired);
+    check(live.state().games.size() == 2, "an expiry keeps EA's games");
+    check(row(live, "settings-store-ea")->subtitle == expired.error, "the expiry says where to sign in again");
+
+    // Off (no ea-store line): no row.
+    Simulation off({}, {}, ModelMode::Live);
+    off.UpdateAccount({AuthState::SignedIn, "123", "Synthetic account", {}, {}, true});
+    to_route(off, Route::Settings);
+    check(row(off, "settings-store-ea") == nullptr, "line off: no EA row");
+}
+
 }  // namespace gog_view
 
 // #536: Steam collections and GOG tags in the Library rail, read-only. Cross opens a store, Left closes it, Right
@@ -6063,6 +6139,7 @@ int main(int argc, char** argv) {
     rows_follow_store_traits(profile);
     gog_view::line_off_views_unchanged();
     gog_view::stores_section();
+    gog_view::ea_store_section();
     gog_view::settings_headings_name_rows(fixtures, profile);
     gog_view::sign_in_dialog();
     gog_view::gog_only_start();

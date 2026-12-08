@@ -302,6 +302,10 @@ class Controller {
   PublisherAccounts* publisher_accounts_ = nullptr;
   // The publisher game whose details page last asked the runtime to check its account: asked once per opening.
   std::pair<std::string, GameId> checked_publisher_details_;
+  // The EA publisher account as last seen (its state and sign-in time): the EA store's account is that account, so a
+  // change restores it again, and a sign-out signs the store out (TickPublishers).
+  std::optional<std::pair<runtime::PublisherAccountState, std::uint64_t>> ea_publisher_seen_;
+  void FollowEaPublisher(const RuntimePublisherView& view);
   Simulation& model_;
   std::unique_ptr<stores::Registry> owned_stores_;
   stores::Registry& stores_;

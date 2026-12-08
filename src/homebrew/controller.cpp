@@ -1080,6 +1080,8 @@ void Controller::TickPublishers() {
       runtime_->CheckPublisher(publisher->publisher);
     checked_publisher_details_ = std::move(details);
   }
+  if (const auto ea = snapshot.publishers.find(runtime::Publisher::kEA); ea != snapshot.publishers.end())
+    FollowEaPublisher(ea->second);
   LivePublishers live;
   for (const auto& [publisher, view] : snapshot.publishers) {
     LivePublisher item;
@@ -3860,6 +3862,39 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
       break;
     }
   }
+}
+void Controller::FollowEaPublisher(const RuntimePublisherView& view) {
+  auto* other = FindOtherAccount(Store::kEa);
+  if (!other) return;
+  const auto seen = std::make_pair(view.account, view.obtained_at);
+  // The first view is what the startup restore read already.
+  if (!ea_publisher_seen_ || *ea_publisher_seen_ == seen) {
+    ea_publisher_seen_ = seen;
+    return;
+  }
+  ea_publisher_seen_ = seen;
+  if (other->signing_out) return;
+  if (other->request) other->account->Cancel(other->request);
+  other->request = 0;
+  other->signing_in = false;
+  if (view.account == runtime::PublisherAccountState::kSignedOut) {
+    // Signed out under Publishers: the store signs out too, and its saved library goes as after any sign-out.
+    if (other->established == AuthState::SignedOut && other->state == AuthState::SignedOut) return;
+    AccountUpdate update;
+    update.authentication = AuthState::SigningOut;
+    update.id = model_.state().account(Store::kEa).id;
+    update.display_name = model_.state().account(Store::kEa).display_name;
+    UpdateOther(*other, std::move(update));
+    other->signing_out = true;
+    other->account->SignOut();
+    return;
+  }
+  // Signed in again (maybe as someone else), or expired: the store reads the account again.
+  AccountUpdate update;
+  update.authentication = AuthState::Restoring;
+  UpdateOther(*other, std::move(update));
+  other->request = other->account->RestoreSession();
+  if (!other->request) UpdateOther(*other, {});
 }
 void Controller::SetRedactedAccount(web::RedactedAccount account) {
   if (account.name.empty() && account.id.empty()) redacted_accounts_.erase(account.label);

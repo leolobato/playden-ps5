@@ -311,12 +311,13 @@ add_library(playden_homebrew_controller STATIC
     "${CMAKE_SOURCE_DIR}/src/homebrew/sharing_service.cpp" "${CMAKE_SOURCE_DIR}/src/homebrew/web_recipe_imports.cpp"
     "${CMAKE_SOURCE_DIR}/src/homebrew/gog_wiring.cpp"
     "${CMAKE_SOURCE_DIR}/src/homebrew/epic_wiring.cpp"
+    "${CMAKE_SOURCE_DIR}/src/homebrew/ea_wiring.cpp"
     "${CMAKE_SOURCE_DIR}/src/homebrew/publisher_accounts.cpp")
 target_compile_features(playden_homebrew_controller PUBLIC cxx_std_20)
 target_include_directories(playden_homebrew_controller PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(playden_homebrew_controller PUBLIC
     playden_homebrew_model playden_steam_core playden_auth_diagnostics playden_library_controller playden_persistence_controller playden_runtime_settings_storage
-    playden_homebrew_runtime_host playden_self_update playden_local_store playden_web playden_community playden_gog_store playden_epic_store playden_phone_relay)
+    playden_homebrew_runtime_host playden_self_update playden_local_store playden_web playden_community playden_gog_store playden_epic_store playden_ea_store playden_phone_relay)
 
 # Worker-owned per-game runtime composition (OWNER records, native inventory, kit layer).
 add_library(playden_homebrew_runtime_host STATIC "${CMAKE_SOURCE_DIR}/src/homebrew/runtime_host.cpp"
@@ -939,6 +940,11 @@ if(BUILD_TESTING)
     target_link_libraries(homebrew_epic_wiring_test PRIVATE playden_homebrew_controller playden_homebrew_artwork)
     add_test(NAME homebrew_epic_wiring COMMAND homebrew_epic_wiring_test "${CMAKE_SOURCE_DIR}/fixtures"
         "${CMAKE_CURRENT_BINARY_DIR}/homebrew_epic_wiring.tmp")
+    # The EA store in the apps (ea-store line): account key file, publisher sign-in to library, offline restart.
+    add_executable(homebrew_ea_wiring_test "${CMAKE_SOURCE_DIR}/tests/homebrew_ea_wiring_test.cpp")
+    target_compile_features(homebrew_ea_wiring_test PRIVATE cxx_std_20)
+    target_link_libraries(homebrew_ea_wiring_test PRIVATE playden_homebrew_controller)
+    add_test(NAME homebrew_ea_wiring COMMAND homebrew_ea_wiring_test "${CMAKE_CURRENT_BINARY_DIR}/homebrew_ea_wiring.tmp")
     add_executable(homebrew_download_servers_test "${CMAKE_SOURCE_DIR}/tests/homebrew_download_servers_test.cpp")
     target_link_libraries(homebrew_download_servers_test PRIVATE playden_homebrew_controller)
     add_test(NAME homebrew_download_servers COMMAND homebrew_download_servers_test)

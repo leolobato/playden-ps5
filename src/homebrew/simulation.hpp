@@ -1853,6 +1853,10 @@ public:
     void SetGogStoreEnabled(bool enabled);
     [[nodiscard]] bool GogStoreEnabled() const noexcept { return gog_store_enabled_; }
     void SetEpicStoreEnabled(bool enabled);
+    // The EA store (features.txt ea-store): its Settings row and its games in the Library. Its account is the EA
+    // publisher account, so the row opens that account's sheet under Publishers.
+    void SetEaStoreEnabled(bool enabled);
+    [[nodiscard]] bool EaStoreEnabled() const noexcept { return ea_store_enabled_; }
     [[nodiscard]] bool EpicStoreEnabled() const noexcept { return epic_store_enabled_; }
     // Nightly updates (features.txt nightly-updates); off unless set. On: Settings › Playden updates shows the Updates
     // picker (Stable, Beta, Nightly) instead of the Beta updates switch. Off: a saved Nightly shows and acts as Beta.
@@ -2295,6 +2299,7 @@ private:
     bool my_template_renaming_ = false;
     bool gog_store_enabled_ = false;
     bool epic_store_enabled_ = false;
+    bool ea_store_enabled_ = false;
     bool nightly_updates_enabled_ = false;
     bool update_track_fixture_ = false;  // the update-track scenario: the Updates picker without a live update service
     std::map<Store, bool> store_installs_;  // stores set with SetStoreInstalls; the rest use the default
@@ -2875,7 +2880,10 @@ private:
     void open_epic_sign_in();
     void refresh_epic_sign_in();
     void end_epic_sign_in();
-    void forget_epic_games();
+    // EA: the Settings row's text (the account is the EA publisher account's).
+    [[nodiscard]] std::string ea_row_subtitle() const;
+    // A signed-out account's games (Epic, EA) leave the Library with its collections; installed ones stay.
+    void forget_store_games(Store store);
     // A notification for Steam's saved sign-in that failed while another store's games show.
     void steam_restore_notice();
     void clear_account_specific_state();
