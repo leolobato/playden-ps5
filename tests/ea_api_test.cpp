@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ea/account_key.h"
+#include "ea/art_url.h"
 #include "ea/api.h"
 
 #include "steam/backend/json.h"
@@ -178,6 +179,56 @@ void TestTokenInfo() {
   CHECK(AccountKey("") == 0);
 }
 
+void TestGameDetails() {
+  // One alias per slug, the slugs as variables (never in the query text).
+  const auto body = GameDetailsBody({"titanfall-2", "bad\"slug"});
+  CHECK(body.find("\"operationName\":\"getGameDetails\"") != std::string::npos);
+  CHECK(body.find("g0: game(slug: $s0, locale: $locale)") != std::string::npos);
+  CHECK(body.find("g1: game(slug: $s1, locale: $locale)") != std::string::npos);
+  CHECK(body.find("\"s0\":\"titanfall-2\"") != std::string::npos && body.find("\"s1\":\"bad\\\"slug\"") != std::string::npos);
+  CHECK(body.find("titanfall-2", body.find("\"query\"")) > body.find("\"variables\""));
+  std::vector<std::string> many(kMaxGamesPerCall + 5, "x");
+  CHECK(GameDetailsBody(many).find("g" + std::to_string(kMaxGamesPerCall) + ":") == std::string::npos);
+
+  // EA's answer shape (synthetic values): the second slug unknown, with an error beside it.
+  const auto parsed = ParseGameDetails(R"({"data":{"g0":{"title":"Synthetic Game","shortDescription":"A game.",
+    "genres":[{"name":"Shooter"},{"name":""},{"name":"Action"}],"publisher":{"name":"Publisher"},"studio":{"name":"Studio"},
+    "keyArt":{"aspect16x9Image":{"path":"https://app-images.ea.com/a/b/c/hero.jpg"}},
+    "packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/a/b/c/cover.jpg"}}},"g1":null},
+    "errors":[{"message":"Game not found","path":["g1"]}]})", 2);
+  CHECK(parsed.status == ApiStatus::kOk && parsed.games.size() == 2);
+  const auto& game = parsed.games[0];
+  CHECK(game.found && game.title == "Synthetic Game" && game.description == "A game." && game.studio == "Studio" &&
+        game.publisher == "Publisher");
+  CHECK((game.genres == std::vector<std::string>{"Shooter", "Action"}));
+  CHECK(game.cover == "https://app-images.ea.com/a/b/c/cover.jpg" && game.hero == "https://app-images.ea.com/a/b/c/hero.jpg");
+  CHECK(!parsed.games[1].found);
+  // No pictures: found, without them.
+  const auto bare = ParseGameDetails(R"({"data":{"g0":{"title":"Bare","keyArt":null,"packArt":{"aspect9x16Image":null}}}})", 1);
+  CHECK(bare.status == ApiStatus::kOk && bare.games[0].found && bare.games[0].cover.empty() && bare.games[0].hero.empty());
+  // No data: the errors say why.
+  CHECK(ParseGameDetails(R"({"errors":[{"message":"Unauthorized"}]})", 1).status == ApiStatus::kUnauthorized);
+  CHECK(ParseGameDetails(R"({"errors":[{"message":"Cannot query field"}]})", 1).status == ApiStatus::kGraphql);
+  CHECK(ParseGameDetails("nope", 1).status == ApiStatus::kMalformed);
+}
+
+void TestArtUrls() {
+  const std::string raw = "https://app-images.ea.com/ps9x41qn6x3c/abc/def/titanfall-2-packart-9x16-en.jpg";
+  CHECK(IsAllowedEaImageUrl(raw));
+  const auto cover = MakeEaArtUrl(raw, EaArtKind::kCover);
+  const auto hero = MakeEaArtUrl(raw + "?w=99", EaArtKind::kHero);
+  CHECK(cover == raw + "?w=600&h=900&fm=jpg&fit=fill" && hero == raw + "?w=1280&h=720&fm=jpg&fit=fill");
+  CHECK(IsEaArtUrl(cover, EaArtKind::kCover) && IsEaArtUrl(hero, EaArtKind::kHero) && !IsEaArtUrl(cover, EaArtKind::kHero));
+  CHECK(!IsEaArtUrl(raw) && !IsEaArtUrl(raw + "?w=4000"));
+  for (const char* bad : {"http://app-images.ea.com/a.jpg", "https://app-images.ea.com.evil.test/a.jpg",
+                          "https://evil.test/app-images.ea.com/a.jpg", "https://app-images.ea.com/", "https://app-images.ea.com/a b.jpg",
+                          "https://app-images.ea.com/../a.jpg", "https://app-images.ea.com/a.jpg#x", "https://user@app-images.ea.com/a.jpg"}) {
+    CHECK(!IsAllowedEaImageUrl(bad));
+    CHECK(MakeEaArtUrl(bad, EaArtKind::kCover).empty());
+  }
+  CHECK(MakeEaArtUrl("https://app-images.ea.com/" + std::string(kMaxEaArtUrlBytes, 'a'), EaArtKind::kCover).empty());
+}
+
 }  // namespace
 
 int main() {
@@ -187,6 +238,8 @@ int main() {
   TestInstallRelativePath();
   TestCallServiceLayer();
   TestTokenInfo();
+  TestGameDetails();
+  TestArtUrls();
   std::puts("ea_api: ok");
   return 0;
 }

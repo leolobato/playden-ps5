@@ -1,5 +1,6 @@
 #include "homebrew/artwork_backend.hpp"
 
+#include "ea/art_url.h"
 #include "epic/art_url.h"
 #include "gog/art_url.h"
 #include "platform/managed_directory.h"
@@ -149,6 +150,7 @@ bool CanonicalKey(const ArtworkKey& key) {
       key.source.size() > kMaxArtworkSourceBytes) return false;
   if (key.game_id.store == Store::kGog) return gog::IsArtUrl(key.source);
   if (key.game_id.store == Store::kEpic) return epic::IsEpicArtUrl(key.source);
+  if (key.game_id.store == Store::kEa) return ea::IsEaArtUrl(key.source);
   if (key.game_id.store != Store::kSteam) return false;
   const std::string base = "https://cdn.cloudflare.steamstatic.com/steam/apps/" +
                            ToKey(key.game_id) + "/";
@@ -174,6 +176,13 @@ std::string CacheFileName(const ArtworkKey& key) {
     const auto digest = runtime::HashArtifactBytes(key.source);
     if (!digest || digest->size() < 32) return {};
     return "epic_" + digest->substr(0, 32) + (kind == epic::EpicArtKind::kHero ? "_hero.jpg" : ".jpg");
+  }
+  if (key.game_id.store == Store::kEa) {
+    ea::EaArtKind kind = ea::EaArtKind::kCover;
+    if (!ea::IsEaArtUrl(key.source, &kind)) return {};
+    const auto digest = runtime::HashArtifactBytes(key.source);
+    if (!digest || digest->size() < 32) return {};
+    return "ea_" + digest->substr(0, 32) + (kind == ea::EaArtKind::kHero ? "_hero.jpg" : ".jpg");
   }
   if (key.game_id.store != Store::kSteam) return {};
   const std::string id = ToKey(key.game_id);
@@ -413,7 +422,8 @@ std::optional<ArtworkImage> HttpArtworkBackend::Load(
   const bool steam_cover = key.game_id.store == Store::kSteam &&
                            key.source.find("library_600x900.jpg") != std::string::npos;
   const bool cover = steam_cover ||
-                     (key.game_id.store == Store::kEpic && epic::IsEpicArtUrl(key.source, epic::EpicArtKind::kCover));
+                     (key.game_id.store == Store::kEpic && epic::IsEpicArtUrl(key.source, epic::EpicArtKind::kCover)) ||
+                     (key.game_id.store == Store::kEa && ea::IsEaArtUrl(key.source, ea::EaArtKind::kCover));
   // A wide image in the cover slot is the header.jpg fallback: frame it as a portrait card.
   const auto framed = [cover](std::optional<ArtworkImage> image) {
     if (image && cover && image->width > image->height) image = FrameToPortrait(*image);

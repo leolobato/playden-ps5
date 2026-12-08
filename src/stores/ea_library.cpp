@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "stores/ea_library.h"
 
+#include "ea/art_url.h"
 #include "platform/secret.h"
 
 #include <algorithm>
@@ -40,7 +41,8 @@ const std::string& TitleOf(const ea::OwnedProduct& product) {
 }  // namespace
 
 std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
-                                   const std::vector<ea::LegacyOffer>& offers, std::size_t* skipped) {
+                                   const std::vector<ea::LegacyOffer>& offers, std::size_t* skipped,
+                                   std::map<std::string, std::string>* slugs) {
   std::map<std::string, const ea::LegacyOffer*> by_offer;
   for (const auto& offer : offers) by_offer.emplace(offer.offer_id, &offer);
   std::map<std::string, std::string> titles;  // value -> shortest title among its offers
@@ -57,8 +59,14 @@ std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
       continue;
     }
     auto [slot, inserted] = titles.emplace(*value, title);
-    if (!inserted && (title.size() < slot->second.size() || (title.size() == slot->second.size() && title < slot->second)))
-      slot->second = title;
+    const bool named = inserted || title.size() < slot->second.size() ||
+                       (title.size() == slot->second.size() && title < slot->second);
+    if (named) slot->second = title;
+    // The slug of the product the game is named by; another of its products' when that one has none.
+    if (slugs && !product.slug.empty()) {
+      auto [slug, first] = slugs->emplace(*value, product.slug);
+      if (!first && named) slug->second = product.slug;
+    }
   }
   std::vector<GameSummary> games;
   games.reserve(titles.size());
@@ -70,6 +78,22 @@ std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
   }
   if (skipped) *skipped = left_out;
   return games;
+}
+
+void ApplyEaGameDetails(GameSummary& game, const ea::GameDetails& details) {
+  if (!details.found) return;
+  if (ea::IsAllowedEaImageUrl(details.cover)) game.artwork_source = details.cover;
+  if (ea::IsAllowedEaImageUrl(details.hero)) game.hero_source = details.hero;
+  // Within the saved library's limits (LibraryCache).
+  if (details.description.size() <= 65536) game.description = details.description;
+  if (details.studio.size() <= 4096) game.developer = details.studio;
+}
+
+std::optional<std::string> EaLibrarySource::SlugOf(const std::string& value) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = slugs_.find(value);
+  if (found == slugs_.end()) return std::nullopt;
+  return found->second;
 }
 
 EaLibrarySource::EaLibrarySource(EaTokenSource tokens, ea::Transport transport, LibraryCache& ea_cache, LogSink log,
@@ -357,11 +381,13 @@ EaLibrarySource::Outcome EaLibrarySource::Call(const Job& job, const std::string
 void EaLibrarySource::ExecuteRefresh(const Job& job) {
   if (!Current(job)) return;
   bool cache_available = false;
+  std::map<GameId, GameSummary> known;  // the saved games: their pictures and facts are kept
   {
     auto saved = cache_.Load(job.account);
     if (!Current(job)) return;
     if (saved.ok() && saved.value().retrieved_at_unix_seconds <= kMaximumTimestamp) {
       cache_available = true;
+      for (const auto& game : saved.value().games) known.emplace(game.id, game);
       auto cached = Event(job, LibraryEventKind::kCached);
       cached.games = std::move(saved.value().games);
       cached.retrieved_at_unix_seconds = saved.value().retrieved_at_unix_seconds;
@@ -423,13 +449,59 @@ void EaLibrarySource::ExecuteRefresh(const Job& job) {
   }
 
   std::size_t skipped = 0;
+  std::map<std::string, std::string> slugs;
   LibrarySnapshot snapshot;
   snapshot.schema_version = kSchema;
   snapshot.retrieved_at_unix_seconds = Now();
-  snapshot.games = EaGamesOf(owned, offers, &skipped);
+  snapshot.games = EaGamesOf(owned, offers, &skipped, &slugs);
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    slugs_ = slugs;
+  }
+
+  // Each game's pictures, description and studio, from its EA page: a game saved with them keeps them; the others are
+  // asked for, kMaxGamesPerCall at a time. A game EA has no page for, or a call that fails, leaves the game as it is:
+  // it is asked for again at the next refresh, and the library still loads.
+  std::vector<std::size_t> missing;
+  for (std::size_t index = 0; index < snapshot.games.size(); ++index) {
+    auto& game = snapshot.games[index];
+    if (const auto saved = known.find(game.id); saved != known.end() && !saved->second.artwork_source.empty()) {
+      game.artwork_source = saved->second.artwork_source;
+      game.hero_source = saved->second.hero_source;
+      game.description = saved->second.description;
+      game.developer = saved->second.developer;
+    } else if (slugs.count(game.id.value)) {
+      missing.push_back(index);
+    }
+  }
+  std::size_t pictured = 0;
+  std::string details_result = missing.empty() ? "none" : "ok";
+  for (std::size_t start = 0; start < missing.size(); start += ea::kMaxGamesPerCall) {
+    const auto end = std::min(missing.size(), start + ea::kMaxGamesPerCall);
+    std::vector<std::string> batch;
+    for (auto at = start; at < end; ++at) batch.push_back(slugs[snapshot.games[missing[at]].id.value]);
+    std::string answer;
+    const auto outcome = Call(job, ea::GameDetailsBody(batch), &answer, &renewed);
+    if (outcome == Outcome::kCanceled) return;
+    if (outcome != Outcome::kOk) {
+      details_result = "failed";
+      break;
+    }
+    const auto result = ea::ParseGameDetails(answer, batch.size());
+    if (result.status != ea::ApiStatus::kOk) {
+      details_result = ea::ApiStatusName(result.status);
+      break;
+    }
+    for (auto at = start; at < end; ++at) {
+      auto& game = snapshot.games[missing[at]];
+      ApplyEaGameDetails(game, result.games[at - start]);
+      if (!game.artwork_source.empty()) ++pictured;
+    }
+  }
   Log("library owned=" + std::to_string(owned.size()) + " offers=" + std::to_string(offers.size()) +
       " games=" + std::to_string(snapshot.games.size()) + " skipped=" + std::to_string(skipped) +
-      (renewed ? " renewed=1" : ""));
+      " details_asked=" + std::to_string(missing.size()) + " pictured=" + std::to_string(pictured) +
+      " details=" + details_result + (renewed ? " renewed=1" : ""));
   if (!Current(job)) return;
   StorageError cache_error = StorageError::kNone;
   const auto saved = cache_.Save(job.account, snapshot);

@@ -943,7 +943,7 @@ if(BUILD_TESTING)
     # The EA store in the apps (ea-store line): account key file, publisher sign-in to library, offline restart.
     add_executable(homebrew_ea_wiring_test "${CMAKE_SOURCE_DIR}/tests/homebrew_ea_wiring_test.cpp")
     target_compile_features(homebrew_ea_wiring_test PRIVATE cxx_std_20)
-    target_link_libraries(homebrew_ea_wiring_test PRIVATE playden_homebrew_controller)
+    target_link_libraries(homebrew_ea_wiring_test PRIVATE playden_homebrew_controller playden_homebrew_artwork)
     add_test(NAME homebrew_ea_wiring COMMAND homebrew_ea_wiring_test "${CMAKE_CURRENT_BINARY_DIR}/homebrew_ea_wiring.tmp")
     add_executable(homebrew_download_servers_test "${CMAKE_SOURCE_DIR}/tests/homebrew_download_servers_test.cpp")
     target_link_libraries(homebrew_download_servers_test PRIVATE playden_homebrew_controller)
