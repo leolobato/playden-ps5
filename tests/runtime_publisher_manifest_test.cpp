@@ -599,6 +599,34 @@ int main() {
                          R"("program_args": "-upc_session_id playden", "vars": { "k": "2" } })"), &reason));
   }
 
+  // An EA app copy added from a folder has no Steam app ID: the title whose vars.content_ids (a comma-separated list)
+  // names one of the content IDs from its installerdata.xml serves it, under that title's key.
+  {
+    const std::string ea = R"({ "version": 1,
+      "titles": { "1237970": { "arch": "x64", "args": "", "program": "Titanfall2.exe", "vars": { "content_ids": "1039093" } },
+                  "1328670": { "arch": "x64", "args": "", "vars": { "content_ids": "198196, 1050000" } },
+                  "1262560": { "arch": "x86", "args": "" } },
+      "files": [ { "source": "w.dll", "target": "wintrust.dll" } ] })";
+    PublisherStageManifest served;
+    CHECK(ParsePublisherStageManifest(ea, &served, &reason));
+    std::string app;
+    const auto titanfall = PublisherTitleForContentIds(served, {"1039093"}, &app);
+    CHECK(titanfall && titanfall->program == "Titanfall2.exe" && app == "1237970");
+    // Any ID of the list, with spaces after the commas; the copy may list other IDs too.
+    CHECK(PublisherTitleForContentIds(served, {"5", "1050000"}, &app) && app == "1328670");
+    CHECK(PublisherTitleForContentIds(served, {"198196"}, &app) && app == "1328670");
+    // A copy whose IDs no title names (or only part of one) is left as it is; *app_id isn't touched.
+    app = "unchanged";
+    CHECK(!PublisherTitleForContentIds(served, {"71530"}, &app) && app == "unchanged");
+    CHECK(!PublisherTitleForContentIds(served, {"98196", "103909"}, &app) && app == "unchanged");
+    CHECK(!PublisherTitleForContentIds(served, {}, &app) && !PublisherTitleForContentIds(served, {""}, &app));
+    // Two titles naming the copy: neither is chosen.
+    PublisherStageManifest twice;
+    CHECK(ParsePublisherStageManifest(Replace(ea, R"("content_ids": "198196, 1050000")", R"("content_ids": "1039093")"),
+                                      &twice, &reason));
+    CHECK(!PublisherTitleForContentIds(twice, {"1039093"}, &app) && app == "unchanged");
+  }
+
   // From a folder: a regular file, links not followed.
   const auto root = fs::temp_directory_path() / ("playden-manifest-" + std::to_string(::getpid()));
   fs::remove_all(root);

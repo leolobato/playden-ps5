@@ -959,6 +959,35 @@ std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest
   return title;
 }
 
+std::optional<PublisherTitleSpec> PublisherTitleForContentIds(const PublisherStageManifest& manifest,
+                                                              const std::vector<std::string>& content_ids,
+                                                              std::string* app_id) {
+  const auto names = [&](const std::string& list) {
+    std::size_t start = 0;
+    while (start <= list.size()) {
+      auto end = list.find(',', start);
+      if (end == std::string::npos) end = list.size();
+      auto first = start, last = end;
+      while (first < last && list[first] == ' ') ++first;
+      while (last > first && list[last - 1] == ' ') --last;
+      const auto id = list.substr(first, last - first);
+      if (!id.empty() && std::find(content_ids.begin(), content_ids.end(), id) != content_ids.end()) return true;
+      start = end + 1;
+    }
+    return false;
+  };
+  const std::pair<const std::string, PublisherTitleSpec>* found = nullptr;
+  for (const auto& entry : manifest.titles) {
+    const auto list = entry.second.vars.find("content_ids");
+    if (list == entry.second.vars.end() || !names(list->second)) continue;
+    if (found) return std::nullopt;  // two titles name the game: neither is chosen
+    found = &entry;
+  }
+  if (!found) return std::nullopt;
+  if (app_id) *app_id = found->first;
+  return found->second;
+}
+
 std::string PublisherDllOverridesFor(const PublisherStageManifest& manifest, const PublisherTitleSpec& title) {
   std::string out;
   auto append = [&](const std::string& entry) {
