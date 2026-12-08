@@ -167,6 +167,59 @@ CallResult CallServiceLayer(Transport& transport, std::string_view access_token,
   return result;
 }
 
+TokenInfo FetchTokenInfo(Transport& transport, std::string_view access_token, const std::atomic<bool>& cancel) {
+  TokenInfo info;
+  steam::HttpRequest request;
+  request.method = steam::HttpMethod::kGet;
+  request.url = kTokenInfoUrl;
+  request.headers.emplace_back("access_token", std::string(access_token));
+  request.headers.emplace_back("Accept", "application/json");
+  request.timeout_ms = 15'000;
+  request.connect_timeout_ms = 10'000;
+  request.max_response_bytes = 64 * 1024;
+  auto response = transport(request, cancel);
+  for (auto& [name, value] : request.headers) steam::ZeroizeSecret(value);
+  if (cancel.load()) {
+    info.status = ApiStatus::kCanceled;
+    return info;
+  }
+  if (!response.ok()) {
+    info.status = response.error == steam::HttpError::kCanceled ? ApiStatus::kCanceled : ApiStatus::kNetwork;
+    return info;
+  }
+  info.http_status = response.status_code;
+  if (response.status_code == 400 || response.status_code == 401 || response.status_code == 403) {
+    info.status = ApiStatus::kUnauthorized;
+    return info;
+  }
+  if (response.status_code != 200) {
+    info.status = ApiStatus::kHttp;
+    return info;
+  }
+  const std::string body(response.body.begin(), response.body.end());
+  auto parsed = ParseTokenInfo(body);
+  parsed.http_status = info.http_status;
+  return parsed;
+}
+
+TokenInfo ParseTokenInfo(std::string_view body) {
+  TokenInfo info;
+  info.status = ApiStatus::kMalformed;
+  const auto root = json::Parse(body, kAnswerLimits);
+  if (!root || !root->is_object()) return info;
+  // EA writes it as a string of digits; a number is read the same way.
+  std::string user_id = Text(&*root, "user_id");
+  if (user_id.empty())
+    if (const auto* number = root->Find("user_id"); number && number->AsUint64()) user_id = std::to_string(*number->AsUint64());
+  if (user_id.empty() || user_id.size() > 32) return info;
+  for (const char c : user_id)
+    if (c < '0' || c > '9') return info;
+  if (const auto* expires = root->Find("expires_in"); expires && expires->AsUint64()) info.expires_in = *expires->AsUint64();
+  info.user_id = std::move(user_id);
+  info.status = ApiStatus::kOk;
+  return info;
+}
+
 std::string OwnedGamesBody(std::string_view next, std::uint32_t limit) {
   std::string variables = "{\"limit\":" + std::to_string(limit);
   if (!next.empty()) {
