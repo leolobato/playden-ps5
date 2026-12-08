@@ -2376,6 +2376,19 @@ int main() {
                                "epic-0f8fad5bd9cb469fa16570867728950g\nepic-" + item + " extra\nmove epic-" + item + "\n"
                                "copy epic-" + item + "\nitch-" + item + "\n").empty());
   }
+  {
+    // EA games by their key (the content ID): install, uninstall, cancel and move.
+    const auto game = playden::GameId::Ea("71715-pc");
+    const auto ea = ParseInstallRequests(
+        "ea-71715-pc\nuninstall ea-71715-pc\ncancel ea-71715-pc\nmove ea-71715-pc usb0\n");
+    CHECK(ea.size() == 4);
+    CHECK(ea[0].action == InstallRequest::Action::kInstall && ea[0].game == game && ea[0].app == 0);
+    CHECK(ea[1].action == InstallRequest::Action::kUninstall && ea[1].game == game);
+    CHECK(ea[2].action == InstallRequest::Action::kCancel && ea[2].game == game);
+    CHECK(ea[3].action == InstallRequest::Action::kMove && ea[3].game == game && ea[3].volume == "usb0");
+    CHECK(ParseInstallRequests("ea-\nea-71715_pc\nea--1\nEA-1039093\nea-1039093 extra\nmove ea-1039093\n"
+                               "copy ea-1039093\n").empty());
+  }
   std::string many_requests;
   for (int app = 1; app <= 70; ++app) many_requests += std::to_string(app) + "\n";
   CHECK(ParseInstallRequests(many_requests).size() == 64);

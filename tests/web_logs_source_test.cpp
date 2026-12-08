@@ -53,6 +53,7 @@ int main() {
   CHECK(LastRun("PW_REPORT/1 runtime=5 time=7\n") == 7);               // \btime=, not runtime=
   CHECK(WithoutStoreSuffix("Half-Life 2 (Steam)") == "Half-Life 2");
   CHECK(WithoutStoreSuffix("Delores (Epic)") == "Delores" && WithoutStoreSuffix("Gothic (GOG)") == "Gothic");
+  CHECK(WithoutStoreSuffix("Titanfall 2 (EA)") == "Titanfall 2");
   CHECK(WithoutStoreSuffix("Imported") == "Imported");
   CHECK(WithoutStoreSuffix("Game (Steam) (GOG)") == "Game (Steam)");
   CHECK(WithoutStoreSuffix(" (Steam)") == " (Steam)" && WithoutStoreSuffix("").empty());

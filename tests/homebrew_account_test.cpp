@@ -1429,6 +1429,7 @@ void RefreshWithoutSteamRefreshesGog() {
 void TitleNamesCarryTheirStore() {
   assert(TitleStoreSuffix(Store::kSteam)==" (Steam)");
   assert(TitleStoreSuffix(Store::kGog)==" (GOG)" && TitleStoreSuffix(Store::kEpic)==" (Epic)");
+  assert(TitleStoreSuffix(Store::kEa)==" (EA)");
   assert(TitleStoreSuffix(Store::kLocal).empty());
 }
 // "Stay signed in" off on the sign-in screen: the token stays in memory, session.v1 never appears,
