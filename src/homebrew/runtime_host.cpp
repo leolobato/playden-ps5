@@ -556,6 +556,9 @@ struct RuntimeHost::InstallPublisher {
   // folder, found by its content IDs); "" otherwise.
   std::string app;
 
+  // The key the pack lists the game under: app, or the game's own number.
+  std::string ListedAs(std::uint32_t runtime_number) const { return app.empty() ? std::to_string(runtime_number) : app; }
+
   std::vector<std::string> AllTitleFolders() const {
     std::vector<std::string> all;
     all.reserve(1 + extra_title_folders.size());
@@ -572,12 +575,14 @@ struct RuntimeHost::CachedPublisher {
   std::string install_path;
   std::string program;
   std::string choice;  // the Ubisoft Connect row's value; "" when it didn't count
-  // With choice set and no game: the folder an earlier serving placed files in, taken out at the next preparation.
+  // With listed_by set and no game: the folder an earlier serving placed files in, taken out at the next preparation.
   std::string folder;
-  // With choice set: the publisher whose pack listing decided, and that pack's version. A new pack decides again.
+  // The publisher whose pack listing decided (Ubisoft Connect's list, or EA's content IDs for a game from another
+  // store), and that pack's version. A new pack decides again.
   std::optional<rt::Publisher> listed_by;
   std::string pack;
   std::string store;  // the install record's store_publisher it decided from
+  std::vector<std::string> extra_folders;  // with folder: the other folders a serving placed files in
 };
 
 // A publisher account request for the worker. The credential is wiped when the request goes.
@@ -662,6 +667,7 @@ struct RuntimeHost::Composition {
   struct PublisherHint {
     rt::Publisher publisher = rt::Publisher::kRockstar;
     std::string program;
+    std::string listed_as;  // the pack's key for the game (InstallPublisher::ListedAs)
   };
   std::map<std::uint32_t, PublisherHint> publisher_hints;
 };
@@ -3767,8 +3773,12 @@ void RuntimeHost::PublishInstalls(const Composition& composition, const std::str
     view.recipe_id = record.recipe_id;
     view.recipe_version = record.recipe_version;
     if (const auto found = composition.install_publishers.find(record.install_id);
-        found != composition.install_publishers.end() && found->second.game)
+        found != composition.install_publishers.end() && found->second.game) {
       view.publisher = found->second.game->publisher;
+      // The parser keeps a pack's keys within 32 bits.
+      view.publisher_listed_as =
+          static_cast<std::uint32_t>(std::stoul(found->second.game->ListedAs(record.runtime_number)));
+    }
     std::error_code error;
     for (std::filesystem::directory_iterator it(SaveBackupRoot(record.install_id), error), end; !error && it != end;
          it.increment(error)) {
@@ -4640,7 +4650,7 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     }
     if (refresh_recipe)
       Log("settings refresh app=" + std::to_string(record.runtime_number) + " publishes again: the profile from recipe " +
-          record.recipe_id + " differs from the published one" + (publisher_candidate ? " (Ubisoft Connect)" : "") +
+          record.recipe_id + " differs from the published one" + (publisher_candidate ? " (the publisher pack's listing)" : "") +
           (publisher_program_candidate ? " (the publisher's program)" : "") +
           (drm_candidate ? " store_drm=" + record.store_drm : std::string()) +
           (epic_candidate ? " (Epic sign-in)" : ""));
@@ -8526,17 +8536,18 @@ std::string RuntimeHost::PublisherPackVersion(Composition& c, std::optional<rt::
 }
 
 const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, const rt::RuntimeInstall& record) {
-  // A game whose folder moved since (its USB drive changed places, the 0.6 games move), whose program changed, or whose
-  // Ubisoft Connect row changed, is looked at again.
+  // A game whose folder moved since (its USB drive changed places, the 0.6 games move), whose program changed, whose
+  // Ubisoft Connect row changed, or whose deciding pack changed, is looked at again.
   if (const auto found = c.install_publishers.find(record.install_id);
       found != c.install_publishers.end() && found->second.install_path == record.install_path &&
       found->second.program == record.launch_path &&
+      (!found->second.listed_by || found->second.pack == PublisherPackVersion(c, found->second.listed_by)) &&
       (found->second.choice.empty() ||
-       (found->second.choice == PublisherChoiceOf(c, record) && found->second.store == record.store_publisher &&
-        found->second.pack == PublisherPackVersion(c, found->second.listed_by))))
+       (found->second.choice == PublisherChoiceOf(c, record) && found->second.store == record.store_publisher)))
     return found->second.game ? &*found->second.game : nullptr;
   std::optional<InstallPublisher> result;
   std::string choice, unserved_folder;
+  std::vector<std::string> unserved_extra_folders;
   std::optional<rt::Publisher> listed_by;
   // The pack lists its games by Steam app ID: a game from another store is left as it is.
   if (!record.install_path.empty() && GameOf(record).store == Store::kSteam) {
@@ -8564,6 +8575,7 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
       listed_by = detected.publisher;
       const auto slug = std::string(rt::PublisherSlug(detected.publisher));
       unserved_folder = folder;
+      unserved_extra_folders = extra_folders;
       if (choice == "off") {
         Log("publisher app=" + app + " publisher=" + slug + " left as it is: ubisoft_connect=off evidence=" +
             detected.evidence);
@@ -8624,9 +8636,10 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
       if (candidate) s.publisher_choice_games.insert(number);
       else s.publisher_choice_games.erase(number);
     });
-  } else if (!record.install_path.empty()) {
+  } else if (!record.install_path.empty() && rt::HasEAInstallerData(HostPath(record.install_path).string())) {
     // A game from another store or a folder: the EA pack knows it by the content IDs in its installerdata.xml. Other
-    // publishers list theirs by Steam app ID only, so their games are left as they are.
+    // publishers list theirs by Steam app ID only, so their games (any without EA's installer data) are left as they
+    // are, without a look through their folders.
     const auto root = HostPath(record.install_path);
     const auto detected = rt::DetectPublisher(root.string(), {record.launch_path});
     const auto number = std::to_string(record.runtime_number);
@@ -8641,14 +8654,19 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
         c.install_publishers.erase(record.install_id);  // nothing decided: looked at again once the pack is there
         return nullptr;
       } else {
+        // The pack's listing decides: a new pack decides again, and what an earlier serving placed in folder comes
+        // out when it no longer lists the game (StagePublisher).
+        listed_by = detected.publisher;
         std::string app;
         auto title =
             rt::PublisherTitleForContentIds(c.publishers.at(detected.publisher).manifest, meta.content_ids, &app);
         const auto folder = (detected.title_directory.empty() ? root : root / detected.title_directory).string();
+        unserved_folder = folder;
+        std::vector<std::string> extra_folders;
+        for (const auto& rel : detected.extra_title_directories)
+          extra_folders.push_back((rel.empty() ? root : root / rel).string());
+        unserved_extra_folders = extra_folders;
         if (title) {
-          std::vector<std::string> extra_folders;
-          for (const auto& rel : detected.extra_title_directories)
-            extra_folders.push_back((rel.empty() ? root : root / rel).string());
           result = InstallPublisher{detected.publisher, folder, record.install_path, std::move(title), false, {},
                                     std::move(extra_folders), app};
           Log("publisher app=" + number + " publisher=ea folder=" +
@@ -8663,7 +8681,7 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
   }
   auto& slot = c.install_publishers[record.install_id];
   slot = CachedPublisher{std::move(result), record.install_path, record.launch_path, choice, unserved_folder, listed_by,
-                         PublisherPackVersion(c, listed_by), record.store_publisher};
+                         PublisherPackVersion(c, listed_by), record.store_publisher, std::move(unserved_extra_folders)};
   return slot.game ? &*slot.game : nullptr;
 }
 
@@ -8706,7 +8724,7 @@ void RuntimeHost::OfferPublisherHints(Composition& c, rt::Publisher publisher) {
                          [&](const std::string& installer) { return lower(installer) == wanted; });
     };
     // A game the pack lists gets its publisher's launcher from the pack, as InstallScriptsStep leaves those installers.
-    if (manifest.titles.count(std::to_string(app)) &&
+    if (manifest.titles.count(it->second.listed_as.empty() ? std::to_string(app) : it->second.listed_as) &&
         (covers(manifest.covered_installers) || (manifest.runtime && covers(manifest.runtime->installers)))) {
       Log("launcher hint app=" + std::to_string(app) + " program=" + it->second.program +
           " not offered: the publisher pack covers it");
@@ -8864,17 +8882,31 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
     // serving placed comes out, from the record in the game's folder. Without the pack nothing is decided, so a game's
     // files stay.
     const auto cached = c.install_publishers.find(record.install_id);
-    if (cached == c.install_publishers.end() || cached->second.choice.empty() || cached->second.folder.empty())
+    if (cached == c.install_publishers.end() || !cached->second.listed_by || cached->second.folder.empty())
       return {};
-    struct stat info{};
-    if (::lstat((std::filesystem::path(cached->second.folder) / rt::kPublisherStageRecordName).c_str(), &info) != 0)
-      return {};
-    const auto restored = rt::RestorePublisherRecord(cached->second.folder);
-    Log("publisher unstage app=" + std::to_string(record.runtime_number) + " ubisoft_connect=" + cached->second.choice +
+    // Every folder the serving placed files in (an EA collection's other programs too).
+    rt::PublisherStageResult restored;
+    restored.ok = true;
+    bool any = false;
+    std::vector<std::string> folders{cached->second.folder};
+    folders.insert(folders.end(), cached->second.extra_folders.begin(), cached->second.extra_folders.end());
+    for (const auto& folder : folders) {
+      struct stat info{};
+      if (::lstat((std::filesystem::path(folder) / rt::kPublisherStageRecordName).c_str(), &info) != 0) continue;
+      any = true;
+      const auto one = rt::RestorePublisherRecord(folder);
+      restored.changed.insert(restored.changed.end(), one.changed.begin(), one.changed.end());
+      if (!one.ok && restored.ok) restored.ok = false, restored.message = one.message;
+    }
+    if (!any) return {};
+    Log("publisher unstage app=" + std::to_string(record.runtime_number) +
+        (cached->second.choice.empty()
+             ? " publisher=" + std::string(rt::PublisherSlug(*cached->second.listed_by)) + " not listed"
+             : " ubisoft_connect=" + cached->second.choice) +
         " changed=" + Joined(restored.changed) + (restored.ok ? std::string() : " failed=" + restored.message));
     return restored.ok ? std::string()
-                       : "Playden's Ubisoft Connect files could not be taken out of the game's folder: " +
-                             restored.message + ".";
+                       : "Playden's " + PublisherDisplayName(*cached->second.listed_by) +
+                             " files could not be taken out of the game's folder: " + restored.message + ".";
   }
   const auto app = std::to_string(record.runtime_number);
   const auto slug = std::string(rt::PublisherSlug(game->publisher));
@@ -8990,7 +9022,7 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
   std::vector<std::string> all_changed;
   for (const auto& folder : game->AllTitleFolders()) {
     const auto staged =
-        rt::ApplyPublisherStage(loaded.manifest, loaded.directory, folder, game->app.empty() ? app : game->app, served,
+        rt::ApplyPublisherStage(loaded.manifest, loaded.directory, folder, game->ListedAs(record.runtime_number), served,
                                 runtime_path, vendor_dir);
     all_changed.insert(all_changed.end(), staged.changed.begin(), staged.changed.end());
     if (!staged.ok) {
@@ -9096,8 +9128,23 @@ std::string RuntimeHost::AdoptPublisherProgram(Composition& c, const rt::Runtime
   if (!game) return {};
   std::string arguments;
   // A game the pack found by its content IDs is listed under another key than its own number.
-  const auto listed = game->app.empty() ? record.runtime_number : static_cast<std::uint32_t>(std::stoul(game->app));
-  const auto program = PublisherProgram(c, listed, game->publisher, &arguments, HostPath(record.install_path).string());
+  const auto listed = static_cast<std::uint32_t>(std::stoul(game->ListedAs(record.runtime_number)));
+  const auto root = HostPath(record.install_path).string();
+  auto program = PublisherProgram(c, listed, game->publisher, &arguments, root);
+  // The pack names the program where Steam's copy has it. A copy from another store may lay its files out otherwise:
+  // then the program its own installerdata.xml names.
+  // (Its path as the pack spells it: a title opens the program by that path, letter case included.)
+  struct stat named{};
+  if (!game->app.empty() && !program.empty() &&
+      (rt::GameProgramArchitecture(root, program).empty() || ::lstat((root + "/" + program).c_str(), &named) != 0)) {
+    rt::EAInstallerMetadata meta;
+    std::string exe;
+    if (rt::LoadEAInstallerMetadata(root, &meta) && rt::ResolveEAExecutable(meta, root, &exe)) {
+      Log("publisher program app=" + std::to_string(record.runtime_number) + " program=" + program +
+          " not in this copy: installerdata.xml names " + exe);
+      program = std::move(exe);
+    }
+  }
   if (program.empty()) return {};
   const auto lower = [](std::string path) {
     std::replace(path.begin(), path.end(), '\\', '/');
@@ -9545,9 +9592,11 @@ void RuntimeHost::ReportHomeStarts(Composition& c, std::uint32_t app_id) {
 
 std::string RuntimeHost::RestorePublisher(Composition& c, const rt::RuntimeInstall& record, bool removing) {
   const auto* game = PublisherOf(c, record);
-  if (!game && removing && !record.install_path.empty() && GameOf(record).store == Store::kSteam) {
-    // Not the publisher's now (its pack is gone, so a pack that serves only the games it lists decides nothing): what
-    // Playden placed while it was still leaves with the title, from the record in the game's folder.
+  if (!game && removing && !record.install_path.empty() &&
+      (GameOf(record).store == Store::kSteam || rt::HasEAInstallerData(HostPath(record.install_path).string()))) {
+    // Not the publisher's now (its pack is gone, so a pack that serves only the games it lists, or knows a game from
+    // another store by its EA content IDs, decides nothing): what Playden placed while it was still leaves with the
+    // title, from the record in the game's folder.
     std::vector<std::string> targets;
     if (const auto* recipe = RecipeOf(c, record))
       for (const auto& entry : recipe->launch_entries) targets.push_back(entry.executable);
@@ -9588,7 +9637,7 @@ std::string RuntimeHost::RestorePublisher(Composition& c, const rt::RuntimeInsta
   std::string first_error;
   for (const auto& folder : game->AllTitleFolders()) {
     const auto restored = rt::RestorePublisherStage(loaded.manifest, loaded.directory, folder,
-                                                    std::to_string(record.runtime_number),
+                                                    game->ListedAs(record.runtime_number),
                                                     PublisherVendorDirectory(game->publisher));
     all_changed.insert(all_changed.end(), restored.changed.begin(), restored.changed.end());
     if (!restored.ok && first_error.empty()) first_error = restored.message;
@@ -9646,6 +9695,9 @@ void RuntimeHost::RunPublisherRequest(Composition* c, PublisherRequest& request)
     c->publisher_failures.erase(request.publisher);
     LoadPublisher(*c, request.publisher);
     PublishPublishers(*c);
+    // A game the pack's listing decides (an EA copy from another store) may be the publisher's now, or no longer.
+    for (const auto& record : c->repository.Snapshot()) PublisherOf(*c, record);
+    PublishInstalls(*c);
     OfferPublisherHints(*c, request.publisher);
     // Starts from the PS5 Home screen since Playden last ran left their statuses.
     ApplyHomeStatuses(*c, request.publisher);
@@ -9951,7 +10003,7 @@ bool RuntimeHost::RunServices() {
           if (const auto* game = PublisherOf(c, record)) {
             Log("launcher hint app=" + std::to_string(record.runtime_number) + " program=" + program +
                 " waits for the publisher pack");
-            c.publisher_hints[record.runtime_number] = {game->publisher, program};
+            c.publisher_hints[record.runtime_number] = {game->publisher, program, game->ListedAs(record.runtime_number)};
             continue;
           }
           Log("launcher hint app=" + std::to_string(record.runtime_number) + " program=" + program);

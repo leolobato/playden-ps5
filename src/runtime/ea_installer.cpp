@@ -333,6 +333,11 @@ bool ParseEAInstallerMetadata(std::string_view xml, EAInstallerMetadata* out, st
   return true;
 }
 
+bool HasEAInstallerData(const std::string& install_root) {
+  const auto installer_dir = FindNoCase(ListDir(install_root).folders, "__installer");
+  return installer_dir && FindNoCase(ListDir(install_root + "/" + *installer_dir).files, "installerdata.xml");
+}
+
 bool LoadEAInstallerMetadata(const std::string& install_root, EAInstallerMetadata* out, std::string* reason) {
   struct stat st {};
   if (::lstat(install_root.c_str(), &st) != 0 || !S_ISDIR(st.st_mode))
