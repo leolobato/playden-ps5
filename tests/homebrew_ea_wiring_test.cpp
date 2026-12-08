@@ -116,7 +116,8 @@ struct FakeEa {
         return Json(200, R"({"data":{"g0":{"title":"Titanfall 2","shortDescription":"A synthetic campaign.",
           "genres":[{"name":"Shooter"}],"studio":{"name":"Synthetic Studio"},
           "keyArt":{"aspect16x9Image":{"path":"https://app-images.ea.com/x/hero.jpg"}},
-          "packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/x/cover.jpg"}}}}})");
+          "packArt":{"aspect9x16Image":{"path":"https://app-images.ea.com/x/cover.jpg"}},
+          "systemRequirements":[{"platform":"PC","minimum":"<b>Storage:</b> 45GB<br>"}]}}})");
       if (body.find("\"getLegacyCatalogDefs\"") != std::string::npos)
         return Json(200, R"({"data":{"legacyOffers":[
           {"offerId":"OFR.3","contentId":"1039093","softwarePlatform":"PCWIN","isDownloadable":true}]}})");
@@ -205,7 +206,7 @@ void SignedInThenOffline(const std::filesystem::path& root) {
     CHECK(model.state().account(Store::kEa).display_name == "Synthetic Pilot");
     CHECK(model.state().games.size() == 1 && model.state().games[0].id == GameId::Ea("1039093") &&
           model.state().games[0].title == "Titanfall 2");
-    // Its pictures, resized on EA's image server, and its description, from the saved library offline too.
+    // Its pictures, resized on EA's image server (EA didn't give their size), and its description, from the saved library offline too.
     const auto& game = model.state().games[0];
     CHECK(CoverUrl(game) == "https://app-images.ea.com/x/cover.jpg?w=600&h=900&fm=jpg&fit=fill");
     CHECK(HeroUrl(game) == "https://app-images.ea.com/x/hero.jpg?w=1280&h=720&fm=jpg&fit=fill");
@@ -223,13 +224,15 @@ void SignedInThenOffline(const std::filesystem::path& root) {
       art.Load({1, game.id, CoverUrl(game)}, no_cancel);
       art.Load({1, game.id, HeroUrl(game)}, no_cancel);
       art.Load({1, game.id, "https://evil.test/x/cover.jpg?w=600&h=900&fm=jpg&fit=fill"}, no_cancel);
-      art.Load({1, game.id, "https://app-images.ea.com/x/cover.jpg"}, no_cancel);  // not resized
+      art.Load({1, game.id, "https://app-images.ea.com/x/cover.webp"}, no_cancel);  // not one Playden decodes as it is
       CHECK((fetched == std::vector<std::string>{CoverUrl(game), HeroUrl(game)}));
       // Its page asks EA for its genres, by the slug the library listed.
       const auto resolve = ea->StoreDetailsResolver();
       const auto resolved = resolve(game.id, no_cancel);
       CHECK(resolved.details && resolved.details->genres == std::vector<std::string>{"Shooter"} &&
             resolved.details->description == "A synthetic campaign." && !resolved.ask_again);
+      // And the disk space its system requirements ask for, the page's size while the game isn't installed.
+      CHECK(resolved.details->size_estimate_bytes == 45'000'000'000ULL);
       CHECK(!resolve(GameId::Ea("196216"), no_cancel).details);
       CHECK(resolve(GameId::Ea("196216"), no_cancel).ask_again);
     }

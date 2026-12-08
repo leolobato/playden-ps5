@@ -127,6 +127,9 @@ namespace playden::homebrew {
 namespace {
 
 constexpr std::uint32_t kArtworkTimeoutMs = 10'000;
+// An EA picture fetched as it is must decode here (ea/art_url.h).
+static_assert(ea::kMaxEaOriginalSide <= kMaxArtworkDimension &&
+              ea::kMaxEaOriginalPixels * 4 <= kMaxArtworkImageBytes);
 // Cached artwork expires after 14 days so updated Steam covers refresh.
 constexpr std::time_t kArtworkCacheTtlSeconds = 14 * 24 * 3600;
 
@@ -182,7 +185,8 @@ std::string CacheFileName(const ArtworkKey& key) {
     if (!ea::IsEaArtUrl(key.source, &kind)) return {};
     const auto digest = runtime::HashArtifactBytes(key.source);
     if (!digest || digest->size() < 32) return {};
-    return "ea_" + digest->substr(0, 32) + (kind == ea::EaArtKind::kHero ? "_hero.jpg" : ".jpg");
+    return "ea_" + digest->substr(0, 32) +
+           (kind == ea::EaArtKind::kHero ? "_hero.jpg" : kind == ea::EaArtKind::kOriginal ? "_full.img" : ".jpg");
   }
   if (key.game_id.store != Store::kSteam) return {};
   const std::string id = ToKey(key.game_id);
@@ -230,6 +234,23 @@ ArtworkImage FrameToPortrait(const ArtworkImage& src, std::uint32_t target_w = 6
       }
     }
   }
+  return out;
+}
+
+// A picture taller than a cover (EA's 9:16 pack art, fetched as it is): its middle at the cover's 2:3, which the
+// Library draws in a 2:3 card. Any other picture is returned as it is.
+ArtworkImage CropToPortrait(const ArtworkImage& src) {
+  if (src.width == 0 || src.height == 0 ||
+      static_cast<std::uint64_t>(src.height) * 2 <= static_cast<std::uint64_t>(src.width) * 3)
+    return src;
+  const std::uint32_t height = static_cast<std::uint32_t>(static_cast<std::uint64_t>(src.width) * 3 / 2);
+  const std::uint32_t top = (src.height - height) / 2;
+  ArtworkImage out;
+  out.width = src.width;
+  out.height = height;
+  const std::size_t row = static_cast<std::size_t>(src.width) * 4;
+  out.rgba.assign(src.rgba.begin() + static_cast<std::ptrdiff_t>(top * row),
+                  src.rgba.begin() + static_cast<std::ptrdiff_t>((top + height) * row));
   return out;
 }
 
@@ -425,8 +446,11 @@ std::optional<ArtworkImage> HttpArtworkBackend::Load(
                      (key.game_id.store == Store::kEpic && epic::IsEpicArtUrl(key.source, epic::EpicArtKind::kCover)) ||
                      (key.game_id.store == Store::kEa && ea::IsEaArtUrl(key.source, ea::EaArtKind::kCover));
   // A wide image in the cover slot is the header.jpg fallback: frame it as a portrait card.
-  const auto framed = [cover](std::optional<ArtworkImage> image) {
+  // An EA picture fetched as it is may be a 9:16 cover: cropped to 2:3 (a hero is wide, and stays as it is).
+  const bool ea_original = key.game_id.store == Store::kEa && ea::IsEaArtUrl(key.source, ea::EaArtKind::kOriginal);
+  const auto framed = [cover, ea_original](std::optional<ArtworkImage> image) {
     if (image && cover && image->width > image->height) image = FrameToPortrait(*image);
+    if (image && ea_original) image = CropToPortrait(*image);
     return image;
   };
   const std::string file_name = cache_ ? CacheFileName(key) : std::string{};
