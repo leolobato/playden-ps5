@@ -204,6 +204,57 @@ void TestInviteAction() {
   assert(ShcInviteAction(42, 1, 1) == SHC_INVITE_IGNORE);
 }
 
+void TestInviteFor() {
+  std::uint32_t app = 99;
+  // An invite a game sent names its game: a Steam app (CGameID type 0) in the low 24 bits.
+  assert(ShcInviteFor(480, 480, &app) == SHC_INVITE_FOR_GAME && app == 480);
+  assert(ShcInviteFor((1ull << 32) | 480, 480, &app) == SHC_INVITE_FOR_GAME && app == 480);
+  assert(ShcInviteFor(4001891, 4001890, &app) == SHC_INVITE_FOR_OTHER && app == 4001891);
+  // A mod (type 1) of this app, or a shortcut (type 2), is another game.
+  assert(ShcInviteFor((1ull << 24) | 480, 480, &app) == SHC_INVITE_FOR_OTHER && app == 0);
+  assert(ShcInviteFor((2ull << 24) | 480, 480, &app) == SHC_INVITE_FOR_OTHER && app == 0);
+  assert(ShcInviteFor(2ull << 24, 480, &app) == SHC_INVITE_FOR_OTHER && app == 0);
+  // "Invite to Game" in Steam's friends list sends a game ID of 0 (#1492): the lobby decides.
+  assert(ShcInviteFor(0, 4001890, &app) == SHC_INVITE_FOR_CHECK && app == 0);
+  assert(ShcInviteFor(0, 4001890, nullptr) == SHC_INVITE_FOR_CHECK);
+}
+
+void TestLobbyCheck() {
+  ShcLobbyCheck check = {};
+  std::uint64_t inviter = 0, lobby = 0;
+  const std::uint64_t friend_id = 76561197960287930ull, a = 109775242627753659ull, b = 109775242629860624ull;
+  assert(!ShcLobbyChecked(&check, 0) && !ShcLobbyChecked(&check, a));
+  // The client knows the lobby (this game's): the invite is this game's.
+  assert(ShcLobbyCheckStart(&check, friend_id, a, 1000) == 0);
+  assert(ShcLobbyCheckAnswer(&check, b, b, 1, &inviter) == 0);           // another lobby's data
+  assert(ShcLobbyCheckAnswer(&check, a, friend_id, 1, &inviter) == 0);   // a member's data, not the lobby's
+  assert(ShcLobbyCheckAnswer(&check, a, a, 1, &inviter) == SHC_INVITE_FOR_GAME && inviter == friend_id);
+  assert(ShcLobbyCheckAnswer(&check, a, a, 1, &inviter) == 0);           // answered once
+  assert(!ShcLobbyCheckExpired(&check, 99999, &inviter, &lobby));
+  // The lobby stays checked (its updates aren't the game's lobby) until the host joins it.
+  assert(ShcLobbyChecked(&check, a) && !ShcLobbyChecked(&check, b));
+  ShcLobbyCheckJoined(&check, b);
+  assert(ShcLobbyChecked(&check, a));
+  ShcLobbyCheckJoined(&check, a);
+  assert(!ShcLobbyChecked(&check, a));
+  // Another game's lobby: the client's data request fails.
+  inviter = 0;
+  ShcLobbyCheckStart(&check, friend_id, b, 2000);
+  assert(ShcLobbyCheckAnswer(&check, b, b, 0, &inviter) == SHC_INVITE_FOR_OTHER && inviter == friend_id);
+  // No answer: given up after SHC_LOBBY_CHECK_MS, once.
+  ShcLobbyCheckStart(&check, friend_id, a, 3000);
+  assert(!ShcLobbyCheckExpired(&check, 3000 + SHC_LOBBY_CHECK_MS - 1, &inviter, &lobby));
+  inviter = lobby = 0;
+  assert(ShcLobbyCheckExpired(&check, 3000 + SHC_LOBBY_CHECK_MS, &inviter, &lobby) && inviter == friend_id && lobby == a);
+  assert(!ShcLobbyCheckExpired(&check, 99999, &inviter, &lobby));
+  assert(ShcLobbyCheckAnswer(&check, a, a, 1, &inviter) == 0);           // too late
+  // A newer invite replaces an open check.
+  ShcLobbyCheckStart(&check, friend_id, a, 4000);
+  assert(ShcLobbyCheckStart(&check, friend_id + 1, b, 4100) == 1);
+  assert(ShcLobbyCheckAnswer(&check, a, a, 1, &inviter) == 0);
+  assert(ShcLobbyCheckAnswer(&check, b, b, 1, &inviter) == SHC_INVITE_FOR_GAME && inviter == friend_id + 1);
+}
+
 void TestTitleTexts() {
   char out[256];
   // What the PS5 shows: the friend's name, or "A friend" when there is none to show.
@@ -446,6 +497,8 @@ int main() {
   TestSession();
   TestLaunch();
   TestInviteAction();
+  TestInviteFor();
+  TestLobbyCheck();
   TestTitleTexts();
   TestChangeStatusMessage();
   TestLobbyWatch();

@@ -96,6 +96,41 @@ int ShcParseLaunch(const char* text, size_t n, int64_t now, ShcLaunch* launch);
 enum { SHC_INVITE_IGNORE = 0, SHC_INVITE_JOIN, SHC_INVITE_ASK, SHC_INVITE_SHOW };
 int ShcInviteAction(int invites, int title_can_ask, int title_can_show);
 
+/* Which game a friend's invite (LobbyInvite_t) is for. Valve's client names the game only for an invite a game sent
+ * (ISteamMatchmaking::InviteUserToLobby). "Invite to Game" in Steam's friends list sends a game ID of 0 (#1492): then
+ * the host asks the client for the invited lobby's data (RequestLobbyData), which succeeds only for a lobby of the app
+ * the host runs for, and waits for the answer (ShcLobbyCheck). A named game counts only as a Steam app (CGameID type 0
+ * in bits 24-31) with the session's app in the low 24 bits; a mod or shortcut is another game. The named app goes in
+ * *app (0 when the invite names none, or names something other than an app). */
+enum {
+  SHC_INVITE_FOR_GAME = 1,  /* the invite names this game, or names none and its lobby is this game's */
+  SHC_INVITE_FOR_OTHER,     /* it names another game, or names none and its lobby isn't this game's */
+  SHC_INVITE_FOR_CHECK,     /* it names none: ask the client about the lobby */
+};
+int ShcInviteFor(uint64_t game_id, uint32_t session_app, uint32_t* app);
+
+/* The lobby check for an invite that names no game: one at a time (a newer invite replaces it), answered by the
+ * client's LobbyDataUpdate_t (505: lobby, member = the lobby itself, success) or given up after SHC_LOBBY_CHECK_MS.
+ * The lobby stays marked as checked afterwards: the account isn't in it, though the client now knows its members, so
+ * its later data updates must not count as the game being in it (ShcLobbyChecked) until the host joins it
+ * (ShcLobbyCheckJoined). */
+enum { SHC_LOBBY_CHECK_MS = 5000 };
+typedef struct {
+  uint64_t inviter;
+  uint64_t lobby;   /* the lobby being checked, 0 when no check is open */
+  uint64_t due;
+  uint64_t checked; /* the last lobby checked */
+} ShcLobbyCheck;
+/* Opens a check; 1 when it replaced an open one. */
+int ShcLobbyCheckStart(ShcLobbyCheck* check, uint64_t inviter, uint64_t lobby, uint64_t now);
+/* For a 505: SHC_INVITE_FOR_GAME or SHC_INVITE_FOR_OTHER with *inviter when it answers the open check (which closes),
+ * 0 when it doesn't. */
+int ShcLobbyCheckAnswer(ShcLobbyCheck* check, uint64_t lobby, uint64_t member, int success, uint64_t* inviter);
+/* 1 with *inviter and *lobby when the open check has had no answer by now (it closes). */
+int ShcLobbyCheckExpired(ShcLobbyCheck* check, uint64_t now, uint64_t* inviter, uint64_t* lobby);
+int ShcLobbyChecked(const ShcLobbyCheck* check, uint64_t lobby);
+void ShcLobbyCheckJoined(ShcLobbyCheck* check, uint64_t lobby);
+
 /* What the title shows for the host while the game runs (prospero-win's src/pw_helper_channel.h): one line each, with
  * the friend's name (control characters as spaces; "A friend" when there is none), at most cap - 1 bytes:
  *   SHC_TEXT_ASK     the question for Game invites = Ask, answered with L3 + R3 within SHC_QUESTION_SECONDS

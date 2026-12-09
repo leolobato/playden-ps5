@@ -142,6 +142,12 @@ static void PutNumber(Line* line, uint64_t value) {
   while (value);
   while (n && line->n + 2 < sizeof line->text) line->text[line->n++] = digits[--n];
 }
+static void PutHex(Line* line, uint64_t value) {
+  for (int shift = 60; shift >= 0; shift -= 4) {
+    if (line->n + 2 >= sizeof line->text) return;
+    line->text[line->n++] = "0123456789abcdef"[(value >> shift) & 15];
+  }
+}
 static void PutWide(Line* line, const WCHAR* s) {
   while (*s && line->n + 2 < sizeof line->text) line->text[line->n++] = *s < 128 ? (char)*s : '?', ++s;
 }
@@ -536,8 +542,11 @@ enum {
   kClientGetMatchmaking = 10,      /* GetISteamMatchmaking(user, pipe, version) */
   kGetPersonaName = 0,             /* SteamFriends017: GetPersonaName() -> the account's own UTF-8 name */
   kGetFriendPersonaName = 7,       /* SteamFriends017: GetFriendPersonaName(CSteamID) -> UTF-8 name */
+  kGetFriendGamePlayed = 8,        /* SteamFriends017: GetFriendGamePlayed(CSteamID, FriendGameInfo_t*) -> bool */
   kInviteUserToLobby = 16,         /* SteamMatchMaking009: InviteUserToLobby(CSteamID lobby, CSteamID friend) -> bool */
-  kGetNumLobbyMembers = 17,        /* GetNumLobbyMembers(CSteamID lobby) -> int: 0 for a lobby the account isn't in */
+  kGetNumLobbyMembers = 17,        /* GetNumLobbyMembers(CSteamID lobby) -> int: 0 for a lobby the account isn't in,
+                                    * unless the host asked for its data */
+  kRequestLobbyData = 28,          /* SteamMatchMaking009: RequestLobbyData(CSteamID lobby) -> bool, answered by a 505 */
   kClientGetUserStats = 13,        /* ISteamClient: GetISteamUserStats(user, pipe, version) */
   /* STEAMUSERSTATS_INTERFACE_VERSION012, the last with RequestCurrentStats (MSVC puts the two GetStat and the two
    * SetStat overloads next to each other, so the positions after them are the header's). */
@@ -630,6 +639,7 @@ static int64_t WaitOwned(uint32_t app_id, uint64_t deadline) {
 typedef void* (*CreateInterface)(const char*, int*);
 
 static ShcLobbyWatch g_lobbies;
+static ShcLobbyCheck g_lobby_check; /* an invite that names no game (#1492) */
 static int g_game_started;     /* "ready" written: the title lets the game start */
 static void* g_engine;
 static int g_user_handle;
@@ -767,6 +777,7 @@ static void JoinLobby(uint64_t lobby, uint64_t friend_id, const char* why) {
   Line line = {{0}, 0};
   char text[256];
   int answered;
+  ShcLobbyCheckJoined(&g_lobby_check, lobby);
   if (!g_friends) {
     Log("join: Valve's client has no friends interface");
     return;
@@ -822,48 +833,112 @@ static void InLobby(uint64_t lobby, const char* how) {
   g_launch.invite_count = 0;
 }
 
-/* A friend's invite while the game runs, as Game invites says. A title that can't ask the player or show the host's
- * messages makes Ask and Only show leave the invite, as the Game invites row says for such a title. */
-static void Invited(uint64_t inviter, uint64_t lobby, uint64_t game_id) {
-  Line line = {{0}, 0};
+/* What Valve's client says the friend plays: 1 with its CGameID in *game_id, 0 when it doesn't know. FriendGameInfo_t
+ * starts with the CGameID (then the game server's address and the lobby, 24 bytes). */
+static int FriendGame(uint64_t steam_id, uint64_t* game_id) {
+  uint8_t info[32];
+  *game_id = 0;
+  if (!g_public_friends || !steam_id) return 0;
+  memset(info, 0, sizeof info);
+  if (!(uint8_t)(uintptr_t)CALL2(g_public_friends, kGetFriendGamePlayed, steam_id, info)) return 0;
+  memcpy(game_id, info, 8);
+  return 1;
+}
+
+/* An invite that is this game's, as Game invites says. A title that can't ask the player or show the host's messages
+ * makes Ask and Only show leave the invite, as the Game invites row says for such a title. The line so far is in line. */
+static void TakeInvite(Line* line, uint64_t inviter, uint64_t lobby) {
   char text[256];
   const int action = ShcInviteAction(g_session.invites, TitleHas(kTitleAnswer), TitleHas(kTitleSay));
-  Put(&line, "invite: from a friend at ms=");
-  PutNumber(&line, GetTickCount64() - g_started);
-  if (GameApp(game_id) != g_session.app_id) {
-    Put(&line, " to another game: left to Steam");
-  } else if (!g_game_started) {
-    Put(&line, " before the game started: left alone");
+  if (!g_game_started) {
+    Put(line, " before the game started: left alone");
   } else if (action == SHC_INVITE_JOIN) {
-    Put(&line, ", Game invites=");
-    Put(&line, InvitesName(g_session.invites));
-    Emit(&line);
+    Put(line, ", Game invites=");
+    Put(line, InvitesName(g_session.invites));
+    Emit(line);
     JoinLobby(lobby, inviter, "a friend's invite");
     return;
   } else if (action == SHC_INVITE_ASK) {
     int id;
     ShcInviteText(SHC_TEXT_ASK, FriendName(inviter), text, sizeof text);
     id = Ask(text);
-    Put(&line, ", Game invites=ask: ");
+    Put(line, ", Game invites=ask: ");
     if (id) {
       g_question.id = (uint64_t)id;
       g_question.lobby = lobby;
       g_question.inviter = inviter;
       g_question.give_up = GetTickCount64() + (SHC_QUESTION_SECONDS + 10) * 1000u;
-      Put(&line, "asked the player, question=");
-      PutNumber(&line, (uint64_t)id);
+      Put(line, "asked the player, question=");
+      PutNumber(line, (uint64_t)id);
     } else {
-      Put(&line, "the title could not be asked");
+      Put(line, "the title could not be asked");
     }
   } else if (action == SHC_INVITE_SHOW) {
     ShcInviteText(SHC_TEXT_SHOW, FriendName(inviter), text, sizeof text);
     Say(text);
-    Put(&line, ", Game invites=show: shown");
+    Put(line, ", Game invites=show: shown");
   } else {
-    Put(&line, ", Game invites=");
-    Put(&line, InvitesName(g_session.invites));
-    Put(&line, ": left alone");
+    Put(line, ", Game invites=");
+    Put(line, InvitesName(g_session.invites));
+    Put(line, ": left alone");
   }
+  Emit(line);
+}
+
+/* For a line about an invite that is left: what Valve's client says the friend plays, when it says. */
+static void PutFriendGame(Line* line, uint64_t inviter) {
+  uint64_t game = 0;
+  if (!FriendGame(inviter, &game) || !game) return;
+  Put(line, " (the friend plays app=");
+  PutNumber(line, GameApp(game));
+  Put(line, ")");
+}
+
+/* A friend's invite (LobbyInvite_t) while the game runs. One from Steam's friends list names no game: the host asks
+ * Valve's client for the lobby's data, and the answer says whether the lobby is this game's (LobbyChecked). */
+static void Invited(uint64_t inviter, uint64_t lobby, uint64_t game_id) {
+  Line line = {{0}, 0};
+  uint32_t app = 0;
+  const int target = ShcInviteFor(game_id, g_session.app_id, &app);
+  Put(&line, "invite: from a friend at ms=");
+  PutNumber(&line, GetTickCount64() - g_started);
+  if (target == SHC_INVITE_FOR_GAME) {
+    TakeInvite(&line, inviter, lobby);
+    return;
+  }
+  if (target == SHC_INVITE_FOR_OTHER) {
+    Put(&line, " to another game, app=");
+    PutNumber(&line, app);
+    if (!app) {
+      Put(&line, " (game ID 0x");
+      PutHex(&line, game_id);
+      Put(&line, ")");
+    }
+    Put(&line, ": left to Steam");
+  } else if (!g_matchmaking || !(uint8_t)(uintptr_t)CALL1(g_matchmaking, kRequestLobbyData, lobby)) {
+    Put(&line, " naming no game; Valve's client can't be asked about the lobby: left to Steam");
+    PutFriendGame(&line, inviter);
+  } else {
+    if (ShcLobbyCheckStart(&g_lobby_check, inviter, lobby, GetTickCount64()))
+      Put(&line, " (an earlier invite's lobby check is dropped)");
+    Put(&line, " naming no game: asked Valve's client about the lobby");
+  }
+  Emit(&line);
+}
+
+/* The client's answer about the lobby of an invite that named no game: its data comes only for a lobby of this game. */
+static void LobbyChecked(int target, uint64_t inviter, uint64_t lobby) {
+  Line line = {{0}, 0};
+  Put(&line, "invite: the friend's lobby at ms=");
+  PutNumber(&line, GetTickCount64() - g_started);
+  if (target == SHC_INVITE_FOR_GAME) {
+    Put(&line, " is this game's");
+    TakeInvite(&line, inviter, lobby);
+    return;
+  }
+  Put(&line, target == SHC_INVITE_FOR_OTHER ? " isn't this game's: left to Steam"
+                                            : " got no answer from Valve's client: left to Steam");
+  PutFriendGame(&line, inviter);
   Emit(&line);
 }
 
@@ -1015,7 +1090,11 @@ static void HandleCallback(const CallbackMessage* message) {
       if (g_game_started) ShowOnline("connected again");
       break;
     case kLobbyInvite:
-      Invited(Field64(message, 0), Field64(message, 8), Field64(message, 16));
+      /* uint64 inviter, uint64 lobby, uint64 game ID: a short one or one without a lobby can't be told apart. */
+      if (message->size < 24 || !Field64(message, 8))
+        LogValue("invite: a message without a lobby or game ID: left alone, size=", (uint64_t)(unsigned)message->size);
+      else
+        Invited(Field64(message, 0), Field64(message, 8), Field64(message, 16));
       break;
     case kLobbyEnter:
       if (Field32(message, 16) == 1) InLobby(Field64(message, 0), "a lobby entered");
@@ -1024,6 +1103,15 @@ static void HandleCallback(const CallbackMessage* message) {
       /* The one the host gets when the game makes or joins a lobby (the game's own LobbyCreated and LobbyEnter go to
        * the game's pipe). It also comes for lobbies the game only looked at: only one the account is in counts. */
       const uint64_t lobby = Field64(message, 0), member = Field64(message, 8);
+      uint64_t inviter = 0;
+      const int checked = ShcLobbyCheckAnswer(&g_lobby_check, lobby, member,
+                                              message->data && message->size > 16 && ((const uint8_t*)message->data)[16], &inviter);
+      if (checked) {
+        LobbyChecked(checked, inviter, lobby);
+        break;
+      }
+      /* A lobby the host asked about knows its members, but the account isn't in it. */
+      if (member == lobby && ShcLobbyChecked(&g_lobby_check, lobby)) break;
       if ((member == lobby || member == g_session.steam_id) && g_matchmaking &&
           (int)(intptr_t)CALL1(g_matchmaking, kGetNumLobbyMembers, lobby) > 0)
         InLobby(lobby, "the lobby's data");
@@ -1283,7 +1371,9 @@ void WINAPI Entry(void) {
       }
       ShowAchievements(now);
       if (now >= next_answer) {
+        uint64_t inviter = 0, lobby = 0;
         CheckAnswer(now);
+        if (ShcLobbyCheckExpired(&g_lobby_check, now, &inviter, &lobby)) LobbyChecked(0, inviter, lobby);
         next_answer = now + 500;
       }
       SleepEx(50, 1);

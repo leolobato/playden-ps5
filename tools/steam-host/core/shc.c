@@ -203,6 +203,43 @@ int ShcInviteAction(int invites, int title_can_ask, int title_can_show) {
   }
 }
 
+int ShcInviteFor(uint64_t game_id, uint32_t session_app, uint32_t* app) {
+  const uint32_t named = (game_id >> 24 & 0xffu) == 0 ? (uint32_t)(game_id & 0xffffffu) : 0;
+  if (app) *app = named;
+  if (!game_id) return SHC_INVITE_FOR_CHECK;
+  return named && named == session_app ? SHC_INVITE_FOR_GAME : SHC_INVITE_FOR_OTHER;
+}
+
+int ShcLobbyCheckStart(ShcLobbyCheck* check, uint64_t inviter, uint64_t lobby, uint64_t now) {
+  const int replaced = check->lobby != 0;
+  check->inviter = inviter;
+  check->lobby = lobby;
+  check->due = now + SHC_LOBBY_CHECK_MS;
+  check->checked = lobby;
+  return replaced;
+}
+
+int ShcLobbyCheckAnswer(ShcLobbyCheck* check, uint64_t lobby, uint64_t member, int success, uint64_t* inviter) {
+  if (!check->lobby || lobby != check->lobby || member != lobby) return 0;
+  if (inviter) *inviter = check->inviter;
+  check->lobby = 0;
+  return success ? SHC_INVITE_FOR_GAME : SHC_INVITE_FOR_OTHER;
+}
+
+int ShcLobbyCheckExpired(ShcLobbyCheck* check, uint64_t now, uint64_t* inviter, uint64_t* lobby) {
+  if (!check->lobby || now < check->due) return 0;
+  if (inviter) *inviter = check->inviter;
+  if (lobby) *lobby = check->lobby;
+  check->lobby = 0;
+  return 1;
+}
+
+int ShcLobbyChecked(const ShcLobbyCheck* check, uint64_t lobby) { return lobby && lobby == check->checked; }
+
+void ShcLobbyCheckJoined(ShcLobbyCheck* check, uint64_t lobby) {
+  if (lobby == check->checked) check->checked = 0;
+}
+
 typedef struct {
   char* out;
   size_t cap, n;

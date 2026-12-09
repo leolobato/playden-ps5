@@ -12,8 +12,8 @@ namespace playden::runtime {
 // the client by position, as in builds 1788652215 and 1792618285: a build that moved a call shows up as a failed
 // sign-in (the game starts without Steam) or a crash of the host.
 // Playden's steam.exe and steam-ceg.exe (tools/steam-host/build.sh prints both).
-inline constexpr const char* kSteamHostSha256 = "e244fa672f752c03e5e85ff9b90f0df468b2b478d6195db71ec632b5033ca7a9";
-inline constexpr const char* kSteamCegHostSha256 = "a26eee037ac7b3dfed11fe752011bd1a964ab67f4674253b3a82e2e9a151740f";
+inline constexpr const char* kSteamHostSha256 = "4d2d695adb6bc1d6e049b72471461e2593b0ef09c24d4713155ac3a555616065";
+inline constexpr const char* kSteamCegHostSha256 = "6762ec4a95f871d4de70b003f0ba16638a6c21e94ada8f746594081c93d6fa13";
 
 // Where the client's files and the host live on the console's internal storage, one copy for every game, and the same
 // folder as a game's Wine sees it (drive Z: is the console's root).
