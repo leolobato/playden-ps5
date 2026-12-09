@@ -18658,6 +18658,14 @@ void Simulation::SetGogStoreEnabled(bool enabled) {
     rebuild_view();
 }
 
+void Simulation::ForgetEaGames() {
+    // Nothing synced for the next account yet: its row mustn't read the last account's sync.
+    auto& account = state_.accounts[Store::kEa];
+    account.last_sync = 0;
+    account.cache_available = false;
+    forget_store_games(Store::kEa);
+}
+
 void Simulation::SetEaStoreEnabled(bool enabled) {
     if (ea_store_enabled_ == enabled) return;
     ea_store_enabled_ = enabled;

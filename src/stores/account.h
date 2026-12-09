@@ -57,6 +57,9 @@ class StoreAccount {
   virtual std::uint64_t Reconnect() { return 0; }
   // Forgets the saved sign-in.
   virtual void SignOut() = 0;
+  // The sign-in this store reads was signed out elsewhere (EA's, under Publishers): forgets it like SignOut, without
+  // signing that account out again. A store with a sign-in of its own signs out.
+  virtual void ForgetSignIn() { SignOut(); }
   // Stops the store's worker, answering whoever waits on it; a sign-out already asked for still runs. The controller
   // calls it for every store but Steam at its Shutdown, before web access's workers are joined. Safe to call twice.
   virtual void Shutdown() {}

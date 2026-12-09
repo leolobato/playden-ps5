@@ -1861,6 +1861,9 @@ public:
     // The EA store (features.txt ea-store): its Settings row and its games in the Library. Its account is the EA
     // publisher account, so the row opens that account's sheet under Publishers.
     void SetEaStoreEnabled(bool enabled);
+    // Live mode: the EA store's games leave the Library, with its collections and its last sync (installed games stay),
+    // as after its sign-out: another account's sign-in replaced it under Publishers and is about to show its own.
+    void ForgetEaGames();
     [[nodiscard]] bool EaStoreEnabled() const noexcept { return ea_store_enabled_; }
     [[nodiscard]] bool EpicStoreEnabled() const noexcept { return epic_store_enabled_; }
     // Nightly updates (features.txt nightly-updates); off unless set. On: Settings › Playden updates shows the Updates

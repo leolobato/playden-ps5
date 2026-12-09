@@ -96,6 +96,10 @@ steam::HttpResponse Json(long status, const std::string& body) {
 struct FakeEa {
   std::mutex mutex;
   bool down = false;
+  bool owned_down = false;           // the account's games don't load
+  bool details_refused = false;      // game pages answer a GraphQL error
+  bool details_null = false;         // game pages answer null beside a GraphQL error
+  std::string user_id = kUserId;     // whom tokeninfo names
   std::vector<std::string> urls;
 
   ea::Transport Transport() {
@@ -107,11 +111,16 @@ struct FakeEa {
         response.error = steam::HttpError::kConnectionFailed;
         return response;
       }
-      if (request.url == ea::kTokenInfoUrl) return Json(200, std::string(R"({"user_id":")") + kUserId + R"("})");
+      if (request.url == ea::kTokenInfoUrl) return Json(200, std::string(R"({"user_id":")") + user_id + R"("})");
       const std::string body(request.body.begin(), request.body.end());
+      if (owned_down && body.find("\"getOwnedGames\"") != std::string::npos) return Json(500, "{}");
       if (body.find("\"getOwnedGames\"") != std::string::npos)
         return Json(200, R"({"data":{"me":{"ownedGameProducts":{"next":null,"items":[
           {"originOfferId":"OFR.3","status":"ACTIVE","product":{"name":"Titanfall 2","gameSlug":"titanfall-2","downloadable":true}}]}}}})");
+      if (details_refused && body.find("\"getGameDetails\"") != std::string::npos)
+        return Json(200, R"({"errors":[{"message":"Internal error"}],"data":null})");
+      if (details_null && body.find("\"getGameDetails\"") != std::string::npos)
+        return Json(200, R"({"errors":[{"message":"Upstream timeout"}],"data":{"g0":null}})");
       if (body.find("\"getGameDetails\"") != std::string::npos)
         return Json(200, R"({"data":{"g0":{"title":"Titanfall 2","shortDescription":"A synthetic campaign.",
           "genres":[{"name":"Shooter"}],"studio":{"name":"Synthetic Studio"},
@@ -126,7 +135,7 @@ struct FakeEa {
   }
 };
 
-stores::EaSignIn SignedIn(bool) {
+stores::EaSignIn SignedIn(bool, const std::atomic<bool>&) {
   stores::EaSignIn sign_in;
   sign_in.status = stores::EaSignIn::Status::kOk;
   sign_in.token = "synthetic-token";
@@ -235,6 +244,24 @@ void SignedInThenOffline(const std::filesystem::path& root) {
       CHECK(resolved.details->size_estimate_bytes == 45'000'000'000ULL);
       CHECK(!resolve(GameId::Ea("196216"), no_cancel).details);
       CHECK(resolve(GameId::Ea("196216"), no_cancel).ask_again);
+      // EA answers the page with an error: asked again when it next opens, not taken as a game without a page.
+      {
+        std::lock_guard<std::mutex> lock(fake.mutex);
+        fake.details_refused = true;
+      }
+      const auto refused = resolve(game.id, no_cancel);
+      CHECK(!refused.details && refused.ask_again);
+      {
+        std::lock_guard<std::mutex> lock(fake.mutex);
+        fake.details_refused = false;
+        fake.details_null = true;
+      }
+      const auto failed = resolve(game.id, no_cancel);
+      CHECK(!failed.details && failed.ask_again);
+      {
+        std::lock_guard<std::mutex> lock(fake.mutex);
+        fake.details_null = false;
+      }
     }
     controller.Shutdown();
   };
@@ -247,7 +274,7 @@ void SignedInThenOffline(const std::filesystem::path& root) {
   CHECK(std::filesystem::exists(lib_root / ("library-ea-" + std::to_string(key) + ".cache")));
   {
     std::lock_guard<std::mutex> lock(fake.mutex);
-    CHECK(fake.urls.size() == 5 && fake.urls[0] == ea::kTokenInfoUrl);  // tokeninfo, games, offers, pages, the page
+    CHECK(fake.urls.size() == 7 && fake.urls[0] == ea::kTokenInfoUrl);  // tokeninfo, games, offers, the page thrice
   }
 
   // Started again without the network: the same account, offline, with its saved games.
@@ -265,6 +292,156 @@ void SignedInThenOffline(const std::filesystem::path& root) {
         text.find("Synthetic Pilot") == std::string::npos && text.find("Titanfall") == std::string::npos);
 }
 
+// One run of the app with the EA store: the controller, its registry and the model, until `until` holds.
+struct App {
+  Simulation model;
+  std::unique_ptr<EaServices> ea;
+  NoSteamSession steam_sessions;
+  NoSteamSignIn steam_sign_in;
+  stores::Registry registry;
+  std::unique_ptr<Controller> controller;
+
+  App(const std::filesystem::path& root, EaWiringConfig config) : model({}, root / "profile.json", ModelMode::Live) {
+    ea = MakeEaServices(std::move(config));
+    CHECK(ea != nullptr);
+    registry.Add(std::make_unique<stores::SteamAccount>(steam_sign_in, steam_sessions));
+    registry.Add(std::make_unique<NoSteamLibrary>());
+    ea->Register(registry, model);
+    controller = std::make_unique<Controller>(model, registry);
+  }
+  ~App() { controller->Shutdown(); }
+  bool Shows(const GameId& id) const {
+    for (const auto& game : model.state().games)
+      if (game.id == id) return true;
+    return false;
+  }
+};
+
+EaWiringConfig Config(const std::filesystem::path& root, Storage& storage, FakeEa& fake) {
+  std::filesystem::create_directories(root / "logs");
+  EaWiringConfig config;
+  config.enabled = true;
+  config.log_directory = (root / "logs").string();
+  config.library_storage = &storage;
+  config.sign_in = SignedIn;
+  config.transport = [&fake] { return fake.Transport(); };
+  config.unix_seconds = [] { return std::int64_t{1760000500}; };
+  return config;
+}
+
+// The EA sign-in replaced under Publishers by another account's while Playden was closed: the saved library shown
+// while it restores is the old account's, and it leaves once the new account answers, even when the new account's
+// games don't load.
+void AnotherAccountTakesTheOldGamesOut(const std::filesystem::path& root) {
+  std::filesystem::create_directories(root / "lib");
+  Storage storage((root / "lib").string());
+  FakeEa fake;
+  {
+    App app(root, Config(root, storage, fake));
+    SpinUntil(*app.controller, [&] {
+      return app.model.state().account(Store::kEa).authentication == AuthState::SignedIn && app.Shows(GameId::Ea("1039093"));
+    });
+  }
+  {
+    std::lock_guard<std::mutex> lock(fake.mutex);
+    fake.user_id = "1000000000002";
+    fake.owned_down = true;
+  }
+  // The runtime host answers once the old account's saved library shows.
+  auto release = std::make_shared<std::atomic<bool>>(false);
+  auto config = Config(root, storage, fake);
+  config.sign_in = [release](bool, const std::atomic<bool>& cancel) {
+    while (!release->load() && !cancel.load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    auto sign_in = SignedIn(false, cancel);
+    sign_in.obtained_at = kSignedInAt + 60;
+    sign_in.display = "Second Pilot";
+    return sign_in;
+  };
+  App app(root, std::move(config));
+  SpinUntil(*app.controller, [&] { return app.Shows(GameId::Ea("1039093")); });
+  release->store(true);
+  SpinUntil(*app.controller, [&] {
+    const auto& account = app.model.state().account(Store::kEa);
+    return account.authentication == AuthState::SignedIn && account.display_name == "Second Pilot" &&
+           !app.Shows(GameId::Ea("1039093")) && !app.model.state().library_loading;
+  });
+  // The new account's key is saved; the old account's saved library stays on disk for its next sign-in.
+  const auto saved = ReadEaAccountKey(storage);
+  CHECK(saved && saved->obtained_at == kSignedInAt + 60 && saved->key == ea::AccountKey("1000000000002"));
+  CHECK(std::filesystem::exists(root / "lib" / ("library-ea-" + std::to_string(ea::AccountKey(kUserId)) + ".cache")));
+}
+
+// The runtime host was busy when the EA store restored (a long Prepare): the Library's refresh reads the sign-in
+// again, since the EA row has no refresh of its own.
+void BusyRestoreIsRetriedByTheLibraryRefresh(const std::filesystem::path& root) {
+  std::filesystem::create_directories(root / "lib");
+  Storage storage((root / "lib").string());
+  FakeEa fake;
+  auto busy = std::make_shared<std::atomic<bool>>(true);
+  auto config = Config(root, storage, fake);
+  config.sign_in = [busy](bool renew, const std::atomic<bool>& cancel) {
+    if (busy->load()) {
+      stores::EaSignIn sign_in;
+      sign_in.status = stores::EaSignIn::Status::kBusy;
+      return sign_in;
+    }
+    return SignedIn(renew, cancel);
+  };
+  App app(root, std::move(config));
+  SpinUntil(*app.controller, [&] { return app.model.state().account(Store::kEa).authentication == AuthState::Failed; });
+  busy->store(false);
+  CHECK(app.model.action("refresh-library"));
+  SpinUntil(*app.controller, [&] {
+    return app.model.state().account(Store::kEa).authentication == AuthState::SignedIn && app.Shows(GameId::Ea("1039093"));
+  });
+}
+
+// What the EA store does about the EA publisher account's view.
+void FollowsThePublisherAccount() {
+  using runtime::PublisherAccountState;
+  const EaPublisherSeen in{PublisherAccountState::kSignedIn, kSignedInAt, true};
+  auto no_pack = in;
+  no_pack.pack_ready = false;
+  auto again = in;
+  again.obtained_at = kSignedInAt + 60;
+  auto expired = in;
+  expired.account = PublisherAccountState::kExpired;
+  const EaPublisherSeen out{PublisherAccountState::kSignedOut, 0, true};
+  const auto follow = [](const std::optional<EaPublisherSeen>& before, const EaPublisherSeen& now, bool held, bool busy,
+                         bool signing_out = false) {
+    return FollowEaPublisherView(before, now, held, busy, signing_out).follow;
+  };
+  // The first view is the startup restore's.
+  CHECK(follow(std::nullopt, in, true, false) == EaPublisherFollow::kNone);
+  CHECK(follow(std::nullopt, in, false, true) == EaPublisherFollow::kNone);
+  CHECK(follow(in, in, true, false) == EaPublisherFollow::kNone);
+  // Another sign-in, an expiry, a sign-out.
+  CHECK(follow(in, again, true, false) == EaPublisherFollow::kRestore);
+  CHECK(follow(in, expired, true, false) == EaPublisherFollow::kRestore);
+  CHECK(follow(in, out, true, false) == EaPublisherFollow::kSignOut);
+  // The pack became ready: a store the restore left without its account reads it again; one with it doesn't.
+  CHECK(follow(no_pack, in, false, false) == EaPublisherFollow::kRestore);
+  CHECK(follow(std::nullopt, in, false, false) == EaPublisherFollow::kRestore);
+  CHECK(follow(no_pack, in, true, false) == EaPublisherFollow::kNone);
+  CHECK(follow(in, no_pack, false, false) == EaPublisherFollow::kNone);
+  auto out_ready = out;
+  out_ready.pack_ready = false;
+  CHECK(follow(out_ready, out, false, false) == EaPublisherFollow::kNone);
+  // A restore still runs when the pack becomes ready (it may have read before it was there): nothing now, and once it
+  // answers without the account, the same view restores.
+  {
+    const auto busy = FollowEaPublisherView(no_pack, in, false, true, false);
+    CHECK(busy.follow == EaPublisherFollow::kNone && busy.seen && !busy.seen->pack_ready);
+    CHECK(follow(busy.seen, in, false, false) == EaPublisherFollow::kRestore);
+  }
+  // The store's own sign-out runs while the player signs in again: followed once the sign-out ends.
+  {
+    const auto signing_out = FollowEaPublisherView(out, again, false, true, true);
+    CHECK(signing_out.follow == EaPublisherFollow::kNone && signing_out.seen && signing_out.seen->account == out.account);
+    CHECK(follow(signing_out.seen, again, false, false) == EaPublisherFollow::kRestore);
+  }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -276,6 +453,9 @@ int main(int argc, char** argv) {
   AccountKeyFile(root / "key");
   NothingWithoutTheLineOrTheRuntime(root / "none");
   SignedInThenOffline(root / "run");
+  AnotherAccountTakesTheOldGamesOut(root / "switch");
+  BusyRestoreIsRetriedByTheLibraryRefresh(root / "busy");
+  FollowsThePublisherAccount();
   std::filesystem::remove_all(root);
   std::puts("homebrew_ea_wiring: ok");
   return 0;

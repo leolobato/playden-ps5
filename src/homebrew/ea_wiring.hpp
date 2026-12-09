@@ -8,6 +8,7 @@
 #include "platform/storage.h"
 #include "steam/store_details_service.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -43,7 +44,7 @@ struct EaWiringConfig {
   RuntimeHost* runtime = nullptr;
   std::chrono::milliseconds token_timeout{std::chrono::seconds(30)};
   // Tests: the runtime host's answer, and EA's transport.
-  std::function<stores::EaSignIn(bool renew)> sign_in;
+  std::function<stores::EaSignIn(bool renew, const std::atomic<bool>& cancel)> sign_in;
   std::function<ea::Transport()> transport;
   std::function<std::int64_t()> unix_seconds;
 };

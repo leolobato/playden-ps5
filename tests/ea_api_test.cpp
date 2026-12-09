@@ -134,6 +134,17 @@ void TestCallServiceLayer() {
   CHECK(CallServiceLayer(down, "good", "{}", cancel).status == ApiStatus::kNetwork);
 }
 
+// Only an error that says the token is refused renews it; one naming another token (a cursor's) doesn't.
+void TestRefusesToken() {
+  CHECK(ea::RefusesToken(R"({"errors":[{"message":"x","extensions":{"code":"UNAUTHENTICATED"}}],"data":null})"));
+  CHECK(ea::RefusesToken(R"({"errors":[{"message":"Unauthorized"}]})"));
+  CHECK(!ea::RefusesToken(R"({"errors":[{"message":"Invalid pagination token"}]})"));
+  CHECK(!ea::RefusesToken(R"({"data":{"me":null}})"));
+  CHECK(!ea::RefusesToken("not json"));
+  CHECK(ea::HasErrors(R"({"errors":[{"message":"Upstream timeout"}],"data":{"g0":null}})"));
+  CHECK(!ea::HasErrors(R"({"errors":[],"data":{"g0":null}})"));
+}
+
 void TestTokenInfo() {
   // The shape EA answers with; synthetic values.
   auto info = ParseTokenInfo(R"({"client_id":"JUNO_PC_CLIENT","scope":"basic.identity","expires_in":259000,)"
@@ -277,6 +288,7 @@ int main() {
   TestLegacyOffers();
   TestInstallRelativePath();
   TestCallServiceLayer();
+  TestRefusesToken();
   TestTokenInfo();
   TestGameDetails();
   TestStorage();

@@ -66,6 +66,23 @@ std::function<std::optional<std::string>(std::string_view)> CommunityRecipeBytes
 // What the "Store name in PS5 titles" setting adds to a game's title name: " (Steam)"; imported games
 // have no store to name.
 std::string TitleStoreSuffix(Store store);
+// The EA publisher account as the controller last saw it (RuntimeSnapshot::publishers): the EA store's account is it.
+struct EaPublisherSeen {
+  runtime::PublisherAccountState account = runtime::PublisherAccountState::kSignedOut;
+  std::uint64_t obtained_at = 0;  // the sign-in's time
+  bool pack_ready = false;        // the pack is loaded, so its sign-in can be read
+};
+enum class EaPublisherFollow { kNone, kRestore, kSignOut };
+struct EaPublisherDecision {
+  EaPublisherFollow follow = EaPublisherFollow::kNone;
+  std::optional<EaPublisherSeen> seen;  // what to remember as last seen
+};
+// What the EA store does about the publisher account's view `now`, `before` the one last seen (none at first): another
+// sign-in, an expiry or a sign-out is followed; the same sign-in is read again once its pack is ready, when the store
+// has no account (`held`: signed in or offline) and nothing runs for it (`busy`), since the read before found no pack.
+// A change met while the store is busy is remembered as unseen, so it is followed once the store is free.
+EaPublisherDecision FollowEaPublisherView(const std::optional<EaPublisherSeen>& before, const EaPublisherSeen& now,
+                                          bool held, bool busy, bool signing_out);
 // Main-thread bridge. The backend/repository outlive this object. IO stays on service
 // workers; the presentation receives no credential tokens.
 class Controller {
@@ -196,6 +213,9 @@ class Controller {
     AuthState established = AuthState::SignedOut;  // SignedIn or Offline while an account is signed in
     bool signing_out = false;      // SignOut asked: only its answer (or a failure) counts until it comes
     bool signing_in = false;       // request is a sign-in the player started (BeginSignIn), not a restore
+    // The account whose games the Library shows for this store (its saved library preloaded, or the account
+    // signed in); 0 for none. Another account answering a restore takes them out first.
+    std::uint64_t shown_key = 0;
   };
   std::vector<OtherAccount> other_accounts_;
   OtherAccount* FindOtherAccount(Store store);
@@ -306,9 +326,9 @@ class Controller {
   PublisherAccounts* publisher_accounts_ = nullptr;
   // The publisher game whose details page last asked the runtime to check its account: asked once per opening.
   std::pair<std::string, GameId> checked_publisher_details_;
-  // The EA publisher account as last seen (its state and sign-in time): the EA store's account is that account, so a
-  // change restores it again, and a sign-out signs the store out (TickPublishers).
-  std::optional<std::pair<runtime::PublisherAccountState, std::uint64_t>> ea_publisher_seen_;
+  // The EA publisher account as last seen: the EA store's account is that account, so a change restores it again, a
+  // sign-out signs the store out, and a pack that becomes ready restores a store left without it (TickPublishers).
+  std::optional<EaPublisherSeen> ea_publisher_seen_;
   void FollowEaPublisher(const RuntimePublisherView& view);
   Simulation& model_;
   std::unique_ptr<stores::Registry> owned_stores_;
