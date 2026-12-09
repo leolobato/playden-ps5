@@ -2,6 +2,7 @@
 #include "stores/epic_details.h"
 
 #include "epic/api.h"
+#include "epic/language_tags.h"
 #include "epic/manifest.h"
 #include "epic/path_rules.h"
 #include "epic/update_diff.h"
@@ -88,6 +89,10 @@ EpicDetailsSource::~EpicDetailsSource() { Shutdown(); }
 void EpicDetailsSource::SetInstalled(InstalledLookup installed) { installed_ = std::move(installed); }
 
 void EpicDetailsSource::SetInstallRoot(RootLookup root) { install_root_ = std::move(root); }
+
+void EpicDetailsSource::SetContentLanguage(std::function<std::string()> language) {
+  content_language_ = std::move(language);
+}
 
 void EpicDetailsSource::Log(const std::string& line) const {
   if (log_) log_(line);
@@ -505,12 +510,36 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
   // Legends: Riot's installer), which fetches the game later. Its size isn't the game's, so none is given.
   const bool installer_only =
       !catalog->process_names.empty() && !epic::ManifestHasProgram(manifest, catalog->process_names);
-  const auto sizes = epic::MeasureManifestSelection(manifest);
+  // The files a language takes (#1484): an installed game's own selection (its record's language, or every file),
+  // otherwise Settings › Game language's. Each language the build can be installed in gets its own sizes, for the
+  // install sheet's Language row.
+  std::string language;
+  if (record && record->epic) language = record->epic->by_language ? record->language : std::string();
+  else if (content_language_) language = content_language_();
+  const auto measure = [&manifest](const std::string& in) {
+    const auto chosen = epic::SelectLanguage(manifest, in);
+    return epic::MeasureManifestSelection(manifest, chosen.by_language ? &chosen.tags : nullptr);
+  };
+  const auto sizes = measure(language);
   out.available = true;
   out.windows_installable = true;
   if (!installer_only) {
     out.download_bytes = sizes.download_bytes;
     out.install_bytes = sizes.install_bytes;
+  }
+  if (auto languages = epic::ManifestLanguages(manifest); languages.size() >= 2) {
+    AppVersion version;
+    version.name = "public";
+    if (!installer_only) {
+      version.download_bytes = sizes.download_bytes;
+      version.install_bytes = sizes.install_bytes;
+      for (const auto& code : languages) {
+        const auto each = measure(code);
+        version.languages.push_back({code, each.download_bytes, each.install_bytes});
+      }
+    }
+    out.versions.push_back(std::move(version));
+    out.languages = std::move(languages);
   }
   out.install_dir = catalog->folder_name;
   LaunchOption launch;
@@ -564,7 +593,9 @@ steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& r
     measured_updates_.clear();
     measured_generation_ = generation;
   }
-  const auto installed_build = record->epic->build_version + "\n" + record->epic->manifest_sha1;
+  // The installed build and its selection: a language change keeps the build but not the files.
+  const auto installed_build = record->epic->build_version + "\n" + record->epic->manifest_sha1 + "\n" +
+                               (record->epic->by_language ? record->language : std::string("*"));
   const auto key = [&](const std::string& latest) { return *root + "\n" + installed_build + "\n" + latest; };
   const auto remember = [&](const std::string& latest) {
     measured_updates_[key(latest)] = {result.download_bytes, result.staged_bytes, result.install_bytes, result.target,
@@ -633,7 +664,11 @@ steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& r
   // Without a readable installed plan this is an estimate (every file counted): hashing a whole game here would hold
   // every Epic page for minutes. Staging, on the install worker, hashes.
   const epic::InstalledFiles installed(*root, /*hash_without_plan=*/false);
-  const auto measure = epic::MeasureUpdate(manifest, installed, cancel);
+  // In the record's language, as the update's staging selects the new build's files (#1484).
+  const auto selection =
+      epic::SelectLanguage(manifest, record->epic->by_language ? record->language : std::string());
+  const auto measure =
+      epic::MeasureUpdate(manifest, installed, cancel, selection.by_language ? &selection.tags : nullptr);
   if (measure.canceled || cancel.load()) {
     result.failed = true;
     return answer("failed", "canceled");

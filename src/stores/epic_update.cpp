@@ -642,7 +642,9 @@ EpicApplyResult ApplyEpicUpdate(const std::string& root, const std::atomic<bool>
     const auto header = epic::ReadPlanHeader(Present(staged_plan) ? staged_plan : Join(root, epic::kPlanPath));
     if (header) keep = header->manifest_sha1;
   }
-  if (!MoveIfPresent(Join(work_epic, "plan"), Join(root, epic::kPlanPath)) ||
+  // The plan's language goes with it (epic/installer.cpp), ahead of it as when it was saved.
+  if (!MoveIfPresent(Join(work_epic, "plan.language"), Join(root, std::string(epic::kPlanPath) + ".language")) ||
+      !MoveIfPresent(Join(work_epic, "plan"), Join(root, epic::kPlanPath)) ||
       !MoveManifests(Join(work_epic, "manifests"), Join(live_epic, "manifests"), keep) ||
       !MoveIfPresent(Join(work, epic::kUpdateFilesName), Join(root, epic::kFileListName)))
     return fail(Error::kStorage);

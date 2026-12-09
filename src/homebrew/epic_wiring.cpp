@@ -69,6 +69,7 @@ EpicServices::EpicServices(EpicWiringConfig config) : config_(std::move(config))
   owned_details_ = std::make_unique<stores::EpicDetailsSource>(*session_, transport, config_.user_root, epic_log);
   if (config_.installed_record) owned_details_->SetInstalled(config_.installed_record);
   if (config_.install_root) owned_details_->SetInstallRoot(config_.install_root);
+  if (config_.content_language) owned_details_->SetContentLanguage(config_.content_language);
   details_ = owned_details_.get();
 }
 

@@ -63,6 +63,9 @@ struct EpicRecord {
   std::vector<std::string> selected_dlc;
   std::vector<std::string> excluded_dlc;
   std::vector<std::string> install_tags;
+  // The files were chosen by the record's language (epic/language_tags.h, #1484): `install_tags` are that language's,
+  // empty for the untagged base alone, and an update keeps the language. False: every file of the build is installed.
+  bool by_language = false;
   bool operator==(const EpicRecord& other) const {
     return build_version == other.build_version && manifest_sha1 == other.manifest_sha1 &&
            namespace_id == other.namespace_id && catalog_item_id == other.catalog_item_id &&
@@ -71,7 +74,7 @@ struct EpicRecord {
            ownership_token == other.ownership_token && prereq_name == other.prereq_name &&
            prereq_path == other.prereq_path && prereq_args == other.prereq_args &&
            selected_dlc == other.selected_dlc && excluded_dlc == other.excluded_dlc &&
-           install_tags == other.install_tags;
+           install_tags == other.install_tags && by_language == other.by_language;
   }
 };
 

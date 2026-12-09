@@ -5710,6 +5710,70 @@ void gog_updates() {
           "the GOG game's update is queued");
 }
 
+// An installed Epic game whose build carries languages (#1484): Game actions offers Language…, with the installed one
+// ticked and each language's size; another language queues one language change; the installed one asks for nothing; a
+// game of one language, or a Steam game, has no row.
+void epic_change_language() {
+    const auto game = playden::GameId{Store::kEpic, "025bf6c6f8f54e9ba1853e2a81dfd896"};
+    const auto single = playden::GameId{Store::kEpic, "125bf6c6f8f54e9ba1853e2a81dfd896"};
+    Simulation live({}, {}, ModelMode::Live);
+    live.SetWallClock(1700000000);
+    live.SetEpicStoreEnabled(true);
+    live.SetStoreInstalls(Store::kEpic, true);
+    live.UpdateVolumes({{"internal", "Console storage", true, 825'000'000'000ull, 512'000'000'000ull}}, "internal");
+    AccountUpdate epic_account;
+    epic_account.authentication = AuthState::SignedIn;
+    epic_account.id = "0123456789abcdef0123456789abcdef";
+    epic_account.display_name = "Synthetic Epic";
+    epic_account.store = Store::kEpic;
+    live.UpdateAccount(epic_account);
+    LibraryUpdate update{{playden::GameSummary{game, "Kerbal", {}, {}, {}}, playden::GameSummary{single, "Solo", {}, {}, {}}},
+                         false, {}, false, false, {}};
+    update.source = Store::kEpic;
+    check(live.UpdateLibrary(update), "Epic's games load");
+    LiveInstalledGame installed{game, 5'000'000'000ull, "internal", true, 0};
+    installed.language = "german";
+    LiveInstalledGame solo{single, 1'000'000'000ull, "internal", true, 0};
+    live.UpdateInstalls({}, {installed, solo});
+    GameVersion version{"public", "", 0, 0, 5'000'000'000ull, 5'000'000'000ull, {}};
+    version.languages = {{"english", 4'900'000'000ull, 4'900'000'000ull}, {"german", 5'000'000'000ull, 5'000'000'000ull},
+                         {"japanese", 5'100'000'000ull, 5'100'000'000ull}};
+    live.UpdateAppDetails(game, 5'000'000'000ull, 5'000'000'000ull, true, {"english", "german", "japanese"}, {}, {version});
+    live.UpdateAppDetails(single, 1'000'000'000ull, 1'000'000'000ull, true, {});
+    const auto open_game_actions = [&](playden::GameId id) {
+        while (!live.state().navigation.modals.empty()) live.action("circle");
+        if (live.state().navigation.route == Route::Details) live.action("circle");
+        check(live.action("details:" + playden::ToKey(id)), "the Epic game's page opens");
+        choose(live, "details-more");
+    };
+
+    open_game_actions(single);
+    check(!row(live, "change-language"), "a build of one language has no Language row");
+
+    open_game_actions(game);
+    const auto* language = row(live, "change-language");
+    check(language && language->enabled && language->value == "German", "Game actions offers Language… with German");
+    choose(live, "change-language");
+    check(live.view().surface == "change-language" && live.view().title == "Language", "the row opens the sheet");
+    const auto* german = row(live, "change-language-german");
+    const auto* english = row(live, "change-language-english");
+    check(german && german->kind == RowKind::Choice && german->selected, "the installed language is ticked");
+    check(english && !english->selected && english->value == "4.9 GB", "another language shows its size");
+    check(live.view().subtitle.find("deletes the other languages' files") != std::string::npos, "the sheet says what happens");
+
+    choose(live, "change-language-german");
+    check(live.TakeInstallRequests().empty(), "the installed language asks for nothing");
+
+    open_game_actions(game);
+    choose(live, "change-language");
+    choose(live, "change-language-english");
+    const auto requests = live.TakeInstallRequests();
+    check(requests.size() == 1 && requests[0].kind == InstallRequestKind::ChangeLanguage && requests[0].game_id == game &&
+              requests[0].language == "english",
+          "another language queues the change");
+    check(live.state().navigation.modals.empty() && live.state().navigation.route == Route::Details, "back on the game's page");
+}
+
 // Manage DLC of an installed GOG game: its owned DLC from the details, as its install record holds them; a toggle says
 // what changes without naming Steam, and Apply queues one DLC change with every GOG DLC to leave out. Offline, the change
 // still queues; signed out of GOG, the row waits for the sign-in; a GOG game whose record isn't read has no row.
@@ -6074,6 +6138,7 @@ int main(int argc, char** argv) {
     gog_view::gog_updates();
     gog_view::update_sheet_zero_bytes();
     gog_view::gog_manage_dlc();
+    gog_view::epic_change_language();
     clean();
     gog_view::gog_scenarios(fixtures);
     clean();

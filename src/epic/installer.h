@@ -73,6 +73,9 @@ class EpicInstaller {
     std::string seed_list;        // optional .playden-files path to preserve case on updates
     bool use_selected_tags = false;
     std::vector<std::string> selected_tags;
+    // The language to install the build in (epic/language_tags.h, a Steam content language code); empty: every file.
+    // A plan saved for another language (or, for a plan an older Playden saved, any language) is planned again.
+    std::string language;
     // Stage an update of the game installed at `root` (see the top of this file) instead of installing.
     bool update = false;
   };
@@ -117,6 +120,10 @@ class EpicInstaller {
     std::string prereq_name;
     std::string prereq_path;
     std::string prereq_args;
+    // The plan's language selection (epic/language_tags.h): by_language false means every file was planned.
+    bool by_language = false;
+    std::string language;
+    std::vector<std::string> install_tags;
     // An update's (Target::update): the staged list's files, their sizes, the installed files the new build lacks,
     // and the disk files hashed for want of an installed plan.
     std::uint64_t staged_files = 0;
@@ -141,6 +148,10 @@ class EpicInstaller {
   // what the Queue shows while the session is still being restored. Nothing when there is no plan of this game, or an
   // update with no staged list yet. Run checks the parts on the drive and reports again.
   static std::optional<Progress> SavedProgress(const Target& target);
+  // The language `target`'s saved plan (its install's, or with Target::update its update's) was made for
+  // (Target::language, empty for every file); nothing when no language was saved with it (no plan, or an older
+  // Playden's). A saved language that doesn't read is "\n", which matches no language.
+  static std::optional<std::string> SavedLanguage(const Target& target);
 
  private:
   Hooks hooks_;

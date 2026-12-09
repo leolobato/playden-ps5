@@ -163,16 +163,19 @@ bool IsRegularFile(const std::string& path) {
   return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
-// The install record of a finished download: the build, its size, file count and launch from `outcome`, the language
-// given, and for an update the installed record's DLC and install tags (`kept`).
+// The install record of a finished download: the build, its size, file count, launch and file selection from `outcome`,
+// its language (the one the files were chosen in, else the one given), and for an update the installed record's DLC
+// (`kept`).
 std::string RecordText(const GameId& id, const epic::EpicInstaller::Outcome& outcome, const std::string& language,
                        const installs::EpicRecord* kept) {
   installs::EpicRecord epic_rec;
   if (kept) {
     epic_rec.selected_dlc = kept->selected_dlc;
     epic_rec.excluded_dlc = kept->excluded_dlc;
-    epic_rec.install_tags = kept->install_tags;
   }
+  // The files the plan chose: by its language, or every file.
+  epic_rec.by_language = outcome.by_language;
+  epic_rec.install_tags = outcome.install_tags;
   epic_rec.build_version = outcome.build_version;
   epic_rec.manifest_sha1 = outcome.manifest_sha1;
   epic_rec.namespace_id = outcome.namespace_id;
@@ -194,7 +197,8 @@ std::string RecordText(const GameId& id, const epic::EpicInstaller::Outcome& out
     primary.arguments = outcome.launch_arguments;
     launches.push_back(std::move(primary));
   }
-  return installs::FormatEpicInstallRecord(id, outcome.install_bytes, outcome.files, language, epic_rec, launches);
+  return installs::FormatEpicInstallRecord(id, outcome.install_bytes, outcome.files,
+                                           outcome.by_language ? outcome.language : language, epic_rec, launches);
 }
 
 }  // namespace
@@ -354,12 +358,23 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
   }
 
   std::string steam_language = options.language;
+  // An install that follows Settings and is resumed keeps the language its plan was made in: Settings changed since
+  // would otherwise make the download start over in the new one.
+  if (steam_language.empty()) {
+    epic::EpicInstaller::Target saved;
+    saved.catalog_item_id = id.value;
+    saved.root = root;
+    if (const auto planned = epic::EpicInstaller::SavedLanguage(saved); planned && !planned->empty() && *planned != "\n")
+      steam_language = *planned;
+  }
   if (steam_language.empty() && content_language_) steam_language = content_language_();
   if (steam_language.empty()) steam_language = "english";
 
   epic::EpicInstaller::Target target;
   target.catalog_item_id = id.value;
   target.root = root;
+  // Only that language's files when the build's install tags name languages (#1484).
+  target.language = steam_language;
 
   auto installer = MakeInstaller(trace);
   const auto outcome = installer.Run(
@@ -412,7 +427,6 @@ installs::InstallRunner::Result EpicInstallRunner::Update(
     const GameId& id, const std::string& root, const installs::InstallOptions& options, const std::atomic<bool>& cancel,
     const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
     const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply) {
-  (void)options;
   Result result;
   if (id.store != Store::kEpic || !id.valid() || root.empty() || root.front() != '/') {
     result.failure = kCantUpdate;
@@ -422,7 +436,7 @@ installs::InstallRunner::Result EpicInstallRunner::Update(
     std::lock_guard<std::mutex> lock(endpoint_mutex_);
     endpoint_.clear();
   }
-  if (!RunOnStack(epic::kPlannerStackBytes, [&] { result = RunUpdate(id, root, cancel, progress, step, may_apply); })) {
+  if (!RunOnStack(epic::kPlannerStackBytes, [&] { result = RunUpdate(id, root, options, cancel, progress, step, may_apply); })) {
     Log("epic update game=" + ToKey(id) + " step=plan result=no_thread");
     result = Result{};
     result.failure = InstallerFailure(Error::kNetwork);
@@ -431,7 +445,7 @@ installs::InstallRunner::Result EpicInstallRunner::Update(
 }
 
 installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
-    const GameId& id, const std::string& root, const std::atomic<bool>& cancel,
+    const GameId& id, const std::string& root, const installs::InstallOptions& options, const std::atomic<bool>& cancel,
     const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
     const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply) {
   Result result;
@@ -468,6 +482,44 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
   }
   std::string language = record->language;
   if (language.empty()) language = "english";
+  // The files are chosen in the record's language when its install was (#1484); a record of every file stays so. A
+  // language change installs the new language's files and removes the old one's.
+  std::string selection_language = record->epic->by_language ? language : std::string();
+  const auto update_state = installs::ReadUpdateState(root);
+  // A language change; or one whose registry line was lost, which comes back in its staging state's language.
+  const bool language_choice =
+      !options.language.empty() &&
+      (options.language_choice || (update_state && update_state->phase == installs::UpdatePhase::kStaging &&
+                                   update_state->language == options.language && options.language != language));
+  if (language_choice) {
+    language = options.language;
+    selection_language = language;
+  }
+  // A staging of another selection (another language's, or of every file) isn't this one's: its file list goes, so
+  // the staging below plans again, and the installer drops what that one staged (a plan of another language).
+  {
+    epic::EpicInstaller::Target staged;
+    staged.catalog_item_id = id.value;
+    staged.root = root;
+    staged.update = true;
+    const auto staged_language = epic::EpicInstaller::SavedLanguage(staged);
+    if (update_state && update_state->phase == installs::UpdatePhase::kStaging &&
+        staged_language.value_or(std::string()) != selection_language) {
+      const std::string files = root + "/" + installs::kUpdateDirName + "/" + epic::kUpdateFilesName;
+      if (std::remove(files.c_str()) != 0 && errno != ENOENT) {
+        Log(game + " step=plan result=storage");
+        result.failure = InstallerFailure(Error::kStorage);
+        return result;
+      }
+      // A staging an older Playden made (no language saved with its plan) is of every file: one is saved, so the
+      // installer plans again.
+      if (!staged_language) {
+        const std::string sidecar = root + "/" + installs::kUpdateDirName + "/epic/plan.language";
+        (void)WriteSynced(root + "/" + installs::kUpdateDirName + "/epic", sidecar, "language \n");
+      }
+      Log(game + " step=plan result=language_changed");
+    }
+  }
 
   const std::string work = root + "/" + installs::kUpdateDirName;
   const std::string state_path = work + "/" + installs::kUpdateStateName;
@@ -497,7 +549,14 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
       result.failure = InstallerFailure(Error::kStorage);
       return result;
     }
-    if (!installs::ReadUpdateState(root) && !WriteSynced(work, state_path, installs::FormatUpdateState(staging_state))) {
+    // Written again when it names another language: a language change over an earlier staging.
+    const auto saved_state = installs::ReadUpdateState(root);
+    if ((!saved_state || saved_state->language != language) &&
+        !WriteSynced(work, state_path, installs::FormatUpdateState(saved_state ? [&] {
+                       auto changed = *saved_state;
+                       changed.language = language;
+                       return changed;
+                     }() : staging_state))) {
       Log(game + " step=plan result=storage");
       result.failure = InstallerFailure(Error::kStorage);
       return result;
@@ -520,6 +579,7 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
     target.catalog_item_id = id.value;
     target.root = root;
     target.update = true;
+    target.language = selection_language;
     auto installer = MakeInstaller(trace);
     const auto outcome = installer.Run(target, cancel, [&](const epic::EpicInstaller::Progress& p) {
       if (!downloading.exchange(true) && step) step(InstallStep::kDownloading);

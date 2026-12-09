@@ -69,8 +69,10 @@ struct UpdateMeasure {
   bool canceled = false;
 };
 
-// The update from the installed build to `manifest` (every file, as an install takes them).
-UpdateMeasure MeasureUpdate(const Manifest& manifest, const InstalledFiles& installed, const std::atomic<bool>& cancel);
+// The update from the installed build to `manifest`: every file, as an install takes them, or with `selected_tags` the
+// files those tags select (SelectManifestFileIndices: a language's, epic/language_tags.h).
+UpdateMeasure MeasureUpdate(const Manifest& manifest, const InstalledFiles& installed, const std::atomic<bool>& cancel,
+                            const std::vector<std::string>* selected_tags = nullptr);
 
 // The update a build is, as the details answer it and its measure names it (GameDetails::Update::target): a number
 // from the build version and the manifest SHA-1, never 0.

@@ -2849,6 +2849,16 @@ void Controller::TickInstalls() {
           model_.NotifyUpdateRefused(request.game_id, refused);
         break;
       }
+      case InstallRequestKind::ChangeLanguage: {
+        // An Epic game's language (#1484): the new language's files come and the old one's go, with the build Epic has
+        // now. The update checks the room the new files need before it downloads them.
+        steam::InstallOptions options;
+        options.language = request.language;
+        options.language_choice = true;
+        if (const auto refused = installs_->Update(request.game_id, options, request.install_bytes); !refused.empty())
+          model_.NotifyUpdateRefused(request.game_id, refused, "Can't change the language");
+        break;
+      }
       case InstallRequestKind::RestoreDrmPrograms: {
         // The game's Steam CEG programs as the depot has them, with the record's branch and language; nothing reserved
         // (a program or two). Other changed files come too, as with any update.
@@ -3097,6 +3107,8 @@ void Controller::TickInstalls() {
   std::vector<LiveInstalledGame> installed;
   for (const auto& game : snapshot.installed) {
     installed.push_back({game.id, game.install_bytes, game.volume_id, game.available, game.finished_at});
+    // An Epic game installed in one language's files: the Language sheet starts from it (#1484).
+    if (game.record && game.record->epic && game.record->epic->by_language) installed.back().language = game.record->language;
     // What Manage DLC starts from: the DLC whose depots the install holds, and the ones the player turned off. A Steam
     // record says so by its depots' owners, a GOG one by its products (the base game first) and its "excluded" list.
     if (game.record && game.id.store == Store::kSteam) {

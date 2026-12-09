@@ -132,6 +132,10 @@ std::optional<EpicRecord> ParseEpic(const Value& value) {
     std::sort(epic.install_tags.begin(), epic.install_tags.end());
     epic.install_tags.erase(std::unique(epic.install_tags.begin(), epic.install_tags.end()), epic.install_tags.end());
   }
+  if (const auto* by_language = value.Find("by_language")) {
+    if (!by_language->is_bool()) return std::nullopt;
+    epic.by_language = by_language->boolean();
+  }
   return epic;
 }
 
@@ -365,6 +369,7 @@ std::string FormatEpicInstallRecord(const GameId& game, std::uint64_t install_by
     for (std::size_t i = 0; i < tags.size(); ++i) text += std::string(i ? "," : "") + "\"" + JsonText(tags[i]) + "\"";
     text += "]";
   }
+  if (epic.by_language) text += ",\"by_language\":true";
 
   text += "},\"launches\":[";
   std::size_t written = 0;

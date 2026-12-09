@@ -12,6 +12,7 @@ add_library(playden_epic STATIC
     "${CMAKE_SOURCE_DIR}/src/epic/hash.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/http.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/installer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/epic/language_tags.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/manifest.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/path_rules.cpp"
     "${CMAKE_SOURCE_DIR}/src/epic/plan_file.cpp"
@@ -126,6 +127,10 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(epic_path_rules_test "${CMAKE_SOURCE_DIR}/tests/epic_path_rules_test.cpp")
     target_link_libraries(epic_path_rules_test PRIVATE playden_epic)
     add_test(NAME epic_path_rules COMMAND epic_path_rules_test)
+
+    add_executable(epic_language_tags_test "${CMAKE_SOURCE_DIR}/tests/epic_language_tags_test.cpp")
+    target_link_libraries(epic_language_tags_test PRIVATE playden_epic)
+    add_test(NAME epic_language_tags COMMAND epic_language_tags_test)
 
     add_executable(epic_launch_test
         "${CMAKE_SOURCE_DIR}/tests/epic_launch_test.cpp"

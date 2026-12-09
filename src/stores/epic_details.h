@@ -72,6 +72,9 @@ class EpicDetailsSource final : public DetailsSource {
   // update; an installed game's folder, for its update's size.
   void SetInstalled(InstalledLookup installed);
   void SetInstallRoot(RootLookup root);
+  // Settings › Game language as a Steam code, for the sizes of a game that isn't installed (#1484): an installed game's
+  // are its record's language. Set before the first request; called on the worker.
+  void SetContentLanguage(std::function<std::string()> language);
 
   Store store() const override { return Store::kEpic; }
   void Request(const GameId& id, std::uint64_t generation) override;
@@ -115,6 +118,7 @@ class EpicDetailsSource final : public DetailsSource {
   LogSink log_;
   InstalledLookup installed_;
   RootLookup install_root_;
+  std::function<std::string()> content_language_;
 
   mutable std::mutex mutex_;
   std::condition_variable wake_;

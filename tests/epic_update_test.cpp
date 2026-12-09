@@ -118,6 +118,7 @@ struct FileSpec {
   std::string path;
   std::string bytes;
   std::uint32_t chunk_seed = 0;
+  std::string tag;  // its one install tag; none when empty
 };
 
 struct Build {
@@ -138,6 +139,7 @@ Build MakeBuild(const std::string& version, const std::vector<FileSpec>& specs, 
     const Sha1Digest file_sha = Sha1Of(spec.bytes.data(), spec.bytes.size());
     if (!files_json.empty()) files_json += ",\n";
     files_json += "{\"Filename\": \"" + spec.path + "\", \"FileHash\": \"" + Blob(file_sha.data(), 20) + "\", ";
+    if (!spec.tag.empty()) files_json += "\"InstallTags\": [\"" + spec.tag + "\"], ";
     if (spec.bytes.empty()) {
       files_json += "\"FileChunkParts\": []}";
       continue;
@@ -383,8 +385,9 @@ int main(int argc, char** argv) {
 
   std::mutex log_mu;
   std::string logs;
+  std::string settings_language = "brazilian";  // Settings › Game language
   stores::EpicInstallRunner runner(
-      session, [&] { return StubTransport(stub); }, [] { return std::string("brazilian"); }, bundled_exe.string(),
+      session, [&] { return StubTransport(stub); }, [&] { return settings_language; }, bundled_exe.string(),
       [&](const std::string& line) {
         std::lock_guard<std::mutex> lk(log_mu);
         logs += line + "\n";
@@ -1038,6 +1041,238 @@ int main(int argc, char** argv) {
         std::puts("epic_update: the drive tells cases apart, case-folding apply check skipped");
       }
     }
+  }
+
+  // 11. Languages (#1484): a build whose install tags name languages installs the chosen one's files only (the
+  //     program from its own folder), an update keeps that language, a language change brings the new language's
+  //     files and deletes the old one's, a paused download asked in another language starts over in it, and a record
+  //     of every file (an older Playden's) stays so.
+  {
+    const auto lang_build = [](const std::string& version, std::uint32_t data_seed) {
+      return MakeBuild(version,
+                       {{"Readme.txt", Pattern(700, 60), 60},
+                        {"English/Game.exe", Pattern(4000, 61), 61, "English"},
+                        {"English/data.bin", Pattern(3000, data_seed), data_seed, "English"},
+                        {"Deutsch/Game.exe", Pattern(4000, 61), 61, "Deutsch"},
+                        {"Deutsch/data.bin", Pattern(3200, data_seed + 1), data_seed + 1, "Deutsch"}},
+                       "English\\\\Game.exe");
+    };
+    const Build v1 = lang_build("1.0.0", 62);
+    const Build v2 = lang_build("2.0.0", 72);
+    const Build v3 = lang_build("3.0.0", 82);
+    const auto holds = [](const fs::path& game, const Build& build, const char* folder) {
+      for (const auto& [rel, bytes] : build.files)
+        if (rel.rfind(folder, 0) == 0 && ReadAll(game / rel) != bytes) return false;
+      return true;
+    };
+    const auto has_folder = [](const fs::path& game, const char* folder) { return fs::exists(game / folder); };
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.build = v1;
+      stub.gets.clear();
+    }
+    const fs::path lang_root = games / "epic-languages";
+    installs::InstallOptions german;
+    german.language = "german";
+    const auto german_change = [] {
+      installs::InstallOptions change;
+      change.language = "german";
+      change.language_choice = true;
+      return change;
+    };
+    CHECK(runner.Install(id, lang_root.string(), german, no_cancel, {}, {}).ok);
+    CHECK(holds(lang_root, v1, "Deutsch/") && holds(lang_root, v1, "Readme.txt"));
+    CHECK(!has_folder(lang_root, "English"));
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      CHECK(stub.gets.count(v1.chunk_of.at("English/data.bin")) == 0);
+    }
+    auto record = Record(lang_root);
+    CHECK(record && record->epic && record->epic->by_language && record->language == "german");
+    CHECK(record->epic->install_tags == std::vector<std::string>{"Deutsch"});
+    CHECK(record->launches.size() == 1 && record->launches[0].executable == "Deutsch/Game.exe" &&
+          record->launches[0].working_directory == "Deutsch");
+    CHECK(record->install_bytes == 700 + 4000 + 3200);
+
+    // The details: the languages, each one's size, the installed game's own; and its update's size in German.
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.build = v2;
+      stub.gets.clear();
+    }
+    {
+      stores::EpicDetailsSource details(session, [&] { return StubTransport(stub); }, user_root.string());
+      details.SetInstalled([&](const GameId&) { return Record(lang_root); });
+      details.SetInstallRoot([&](const GameId&) { return std::optional<std::string>(lang_root.string()); });
+      details.SetContentLanguage([] { return std::string("english"); });
+      details.Request(id, 1);
+      std::optional<stores::GameDetails> answer;
+      WaitUntil([&] {
+        for (auto& d : details.Pump(8)) answer = std::move(d);
+        return answer.has_value();
+      });
+      CHECK(answer->available && answer->languages == (std::vector<std::string>{"english", "german"}));
+      CHECK(answer->install_bytes && *answer->install_bytes == 700 + 4000 + 3200);
+      CHECK(answer->versions.size() == 1 && answer->versions[0].name == "public" &&
+            answer->versions[0].languages.size() == 2);
+      CHECK(answer->versions[0].languages[0].language == "english" &&
+            answer->versions[0].languages[0].install_bytes == 700 + 4000 + 3000);
+      CHECK(answer->versions[0].languages[1].language == "german" &&
+            answer->versions[0].languages[1].install_bytes == 700 + 4000 + 3200);
+      CHECK(details.Measure({id, {}, {}, true}, 1));
+      std::vector<steam::MeasuredSize> sizes;
+      WaitUntil([&] {
+        for (auto& size : details.PumpMeasured()) sizes.push_back(std::move(size));
+        return !sizes.empty();
+      });
+      CHECK(sizes[0].measured && sizes[0].staged_bytes == 3200 && sizes[0].install_bytes == 700 + 4000 + 3200);
+      details.Shutdown();
+    }
+    {
+      stores::EpicDetailsSource details(session, [&] { return StubTransport(stub); }, user_root.string());
+      details.SetContentLanguage([] { return std::string("german"); });
+      details.Request(id, 1);
+      std::optional<stores::GameDetails> answer;
+      WaitUntil([&] {
+        for (auto& d : details.Pump(8)) answer = std::move(d);
+        return answer.has_value();
+      });
+      // Not installed: Settings' language decides the game's size.
+      CHECK(answer->install_bytes && *answer->install_bytes == 700 + 4000 + 3200);
+      details.Shutdown();
+    }
+
+    // An update keeps German: only its changed file comes.
+    CHECK(runner.Update(id, lang_root.string(), {}, no_cancel, {}, {}, always).ok);
+    CHECK(holds(lang_root, v2, "Deutsch/") && !has_folder(lang_root, "English"));
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      CHECK(stub.gets.count(v2.chunk_of.at("English/data.bin")) == 0 &&
+            stub.gets.count(v2.chunk_of.at("Deutsch/data.bin")) == 1);
+    }
+    record = Record(lang_root);
+    CHECK(record && record->epic->by_language && record->language == "german" &&
+          record->epic->build_version == "2.0.0" && record->launches[0].executable == "Deutsch/Game.exe");
+
+    // A language change, with the same build: English's files come, German's go, the base stays.
+    installs::InstallOptions to_english;
+    to_english.language = "english";
+    to_english.language_choice = true;
+    CHECK(runner.Update(id, lang_root.string(), to_english, no_cancel, {}, {}, always).ok);
+    CHECK(holds(lang_root, v2, "English/") && holds(lang_root, v2, "Readme.txt"));
+    CHECK(!has_folder(lang_root, "Deutsch"));
+    record = Record(lang_root);
+    CHECK(record && record->epic->by_language && record->language == "english" &&
+          record->epic->install_tags == std::vector<std::string>{"English"} &&
+          record->launches[0].executable == "English/Game.exe");
+    CHECK(ReadAll(lang_root / kFileListName).find("Deutsch") == std::string::npos);
+
+    // An older Playden's record (every file, no language saved with the plan): an update keeps every file.
+    {
+      auto text = ReadAll(lang_root / installs::kInstallRecordName);
+      const auto at = text.find(",\"by_language\":true");
+      CHECK(at != std::string::npos);
+      text.erase(at, std::string(",\"by_language\":true").size());
+      WriteAll(lang_root / installs::kInstallRecordName, text);
+      fs::remove(lang_root / (std::string(kPlanPath) + ".language"));
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.build = v3;
+    }
+    CHECK(runner.Update(id, lang_root.string(), {}, no_cancel, {}, {}, always).ok);
+    CHECK(holds(lang_root, v3, "English/") && holds(lang_root, v3, "Deutsch/"));
+    record = Record(lang_root);
+    CHECK(record && !record->epic->by_language && record->epic->install_tags.empty() &&
+          record->launches[0].executable == "English/Game.exe");
+
+    // Paused in German, then asked again in English: the German plan goes and English's files are installed.
+    const fs::path paused_root = games / "epic-languages-paused";
+    std::atomic<bool> stop{false};
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.cancel = &stop;
+      stub.cancel_after = 2;
+      stub.chunk_total = 0;
+    }
+    const auto paused = runner.Install(id, paused_root.string(), german, stop, {}, {});
+    CHECK(!paused.ok);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.cancel = nullptr;
+      stub.cancel_after = 0;
+    }
+    CHECK(ReadAll(paused_root / ".playden-epic/plan.language") == "language german\n");
+    installs::InstallOptions english;
+    english.language = "english";
+    CHECK(runner.Install(id, paused_root.string(), english, no_cancel, {}, {}).ok);
+    CHECK(holds(paused_root, v3, "English/") && !fs::exists(paused_root / "Deutsch/data.bin"));
+    record = Record(paused_root);
+    CHECK(record && record->epic->by_language && record->language == "english");
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      CHECK(logs.find("step=plan result=language_changed") != std::string::npos);
+    }
+
+    // Following Settings (no language asked), paused in German, resumed after Settings changed to English: the
+    // download carries on in German.
+    const fs::path settings_root = games / "epic-languages-settings";
+    std::atomic<bool> pause{false};
+    settings_language = "german";
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.cancel = &pause;
+      stub.cancel_after = 1;
+      stub.chunk_total = 0;
+    }
+    CHECK(!runner.Install(id, settings_root.string(), {}, pause, {}, {}).ok);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.cancel = nullptr;
+      stub.cancel_after = 0;
+    }
+    settings_language = "english";
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      logs.clear();
+    }
+    CHECK(runner.Install(id, settings_root.string(), {}, no_cancel, {}, {}).ok);
+    CHECK(holds(settings_root, v3, "Deutsch/") && !has_folder(settings_root, "English"));
+    record = Record(settings_root);
+    CHECK(record && record->epic->by_language && record->language == "german");
+    {
+      std::lock_guard<std::mutex> lk(log_mu);
+      CHECK(logs.find("language_changed") == std::string::npos && logs.find("step=plan result=resumed") != std::string::npos);
+    }
+    settings_language = "brazilian";
+
+    // A staged update of every file (the older record above, waiting for the game to close), then a change to German:
+    // the staging is made again in German, and the game ends with German's files only.
+    const Build v4 = lang_build("4.0.0", 92);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.build = v4;
+    }
+    const auto waiting = runner.Update(id, lang_root.string(), {}, no_cancel, {}, {}, never);
+    CHECK(!waiting.ok && waiting.retry_later);
+    CHECK(stores::EpicUpdateStaged(lang_root.string()));
+    CHECK(runner.Update(id, lang_root.string(), german_change(), no_cancel, {}, {}, always).ok);
+    CHECK(holds(lang_root, v4, "Deutsch/") && !has_folder(lang_root, "English") && !fs::exists(lang_root / ".playden-update"));
+    record = Record(lang_root);
+    CHECK(record && record->epic->by_language && record->language == "german" && record->epic->build_version == "4.0.0");
+
+    // A change to English staged and waiting, whose queue line was lost: it comes back with its staging's language
+    // only (no "langset"), and still finishes in English.
+    const Build v5 = lang_build("5.0.0", 102);
+    {
+      std::lock_guard<std::mutex> lk(stub.mu);
+      stub.build = v5;
+    }
+    CHECK(runner.Update(id, lang_root.string(), to_english, no_cancel, {}, {}, never).retry_later);
+    installs::InstallOptions recovered;
+    recovered.language = "english";
+    CHECK(runner.Update(id, lang_root.string(), recovered, no_cancel, {}, {}, always).ok);
+    CHECK(holds(lang_root, v5, "English/") && !has_folder(lang_root, "Deutsch"));
+    record = Record(lang_root);
+    CHECK(record && record->epic->by_language && record->language == "english" && record->epic->build_version == "5.0.0");
   }
 
   std::puts("epic_update: ok");

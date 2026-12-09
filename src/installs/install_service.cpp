@@ -243,6 +243,8 @@ InstallOptions Registrable(InstallOptions options, const GameId& game) {
     options.excluded_dlc.clear();
     options.dlc_choice = false;
   }
+  // A language change: Epic games only (#1484), with the language it changes to.
+  if (game.store != Store::kEpic || options.language.empty() || options.workshop) options.language_choice = false;
   // Steam's CEG DRM: Steam games only, not with a Workshop items job (which leaves the game's files alone).
   if (options.workshop || !game.steam_app()) options.restore_drm_programs = false;
   if (auto& off = options.workshop_off) {
@@ -278,7 +280,9 @@ struct RegistryEntry {
 // an uninstall whose folder is not deleted yet, or "\tupdate" for an installed game with an update job
 // (then "\tpaused" is the update's), or "\tmove=<volume>\tfrom=<volume>" for one with a move job, then a job's install options as "\tlang=<code>",
 // "\tbranch=<name>" and "\tnodlc=<key>,<key>" (none: the defaults; each DLC's ToKey: a Steam app ID, "gog-<id>"), "\tdlcset" for an update that changes the game's DLC
-// (InstallOptions::dlc_choice; an older Playden skips it and updates with the record's DLC), "\tworkshop" for an update of the game's
+// (InstallOptions::dlc_choice; an older Playden skips it and updates with the record's DLC), "\tlangset" for an update that
+// installs an Epic game in its "lang=" language (InstallOptions::language_choice; an older Playden skips it and updates in
+// the record's language), "\tworkshop" for an update of the game's
 // Workshop items only, with "\twsoff=<id>,<id>" (possibly empty) when it carries the player's choice (InstallOptions::workshop,
 // workshop_off; an older Playden skips both and updates the game), or "\twsall" for one with every item on (InstallOptions::
 // workshop_all; an older Playden keeps the saved choice), "\tdrmexe" for an update that downloads the DRM programs again
@@ -319,6 +323,7 @@ std::optional<RegistryEntry> ParseRegistryLine(std::string_view line) {
       else if (field == "removing") entry.removing = true;
       else if (field == "update") entry.update = true;
       else if (field == "dlcset") entry.options.dlc_choice = true;
+      else if (field == "langset") entry.options.language_choice = true;
       else if (field == "workshop") entry.options.workshop = true;
       else if (field == "wsall") entry.options.workshop_all = true;
       else if (field == "drmexe") entry.options.restore_drm_programs = true;
@@ -739,6 +744,7 @@ bool InstallService::SaveRegistry() {
     // Also with nothing left out: turning every DLC on is a choice too.
     if (job.view.kind == InstallJobKind::kUpdate && job.options.dlc_choice) fields += "\tdlcset";
     if (job.view.kind == InstallJobKind::kUpdate && job.options.restore_drm_programs) fields += "\tdrmexe";
+    if (job.view.kind == InstallJobKind::kUpdate && job.options.language_choice) fields += "\tlangset";
     if (job.view.kind == InstallJobKind::kUpdate && job.options.workshop) {
       fields += "\tworkshop";
       if (job.options.workshop_all) fields += "\twsall";
@@ -900,8 +906,9 @@ std::string InstallService::Update(GameId id, const InstallOptions& options, std
   job.view.workshop_change = job.options.workshop;
   // Workshop items go to the game's bottle, not its drive: nothing is reserved there. A plain update's estimate (its
   // changed files) is reserved but never refuses it up front: the player may start it anyway, and its download checks
-  // the room it needs. A DLC change is refused as an install is.
-  Admit(job, game->volume_id, job.options.workshop ? std::nullopt : estimated_bytes, job.options.dlc_choice);
+  // the room it needs. A DLC or language change is refused as an install is.
+  Admit(job, game->volume_id, job.options.workshop ? std::nullopt : estimated_bytes,
+        job.options.dlc_choice || job.options.language_choice);
   jobs_.push_back(job);
   RunnerFor(id.store)->Queued(id);
   Publish();

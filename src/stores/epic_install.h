@@ -99,7 +99,8 @@ class EpicInstallRunner final : public installs::InstallRunner {
              const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress);
   Result Finish(const GameId& id, const std::string& root, const std::string& steam_language,
                 const epic::EpicInstaller::Outcome& outcome);
-  Result RunUpdate(const GameId& id, const std::string& root, const std::atomic<bool>& cancel,
+  Result RunUpdate(const GameId& id, const std::string& root, const installs::InstallOptions& options,
+                   const std::atomic<bool>& cancel,
                    const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
                    const std::function<void(installs::InstallStep)>& step, const std::function<bool()>& may_apply);
   // ApplyEpicUpdate, its outcome as a Result.

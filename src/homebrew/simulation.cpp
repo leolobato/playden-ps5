@@ -1001,7 +1001,7 @@ std::string action_label(const std::string& key) {
         {"cloud-use-local", "Use console saves"}, {"cloud-confirm-account", "Use this account"},
         {"cloud-confirm-account-all", "Upload all"},
         {"saves-delete-confirm", "Delete saves"}, {"manage-saves", "Manage saves"}, {"saves-leftover-confirm", "Remove"}, {"saves-quit-anyway", "Play without syncing"},
-        {"install-confirm", "Install"}, {"install-version", "Version"}, {"install-language", "Language"}, {"install-dlc", "DLC"}, {"install-dlc-all", "All DLC"}, {"install-dlc-done", "Done"}, {"manage-dlc", "Manage DLC…"}, {"manage-dlc-apply", "Apply changes"}, {"workshop-items", "Workshop items…"}, {"workshop-apply", "Apply changes"}, {"workshop-retry", "Try again"}, {"heading-manage-dlc-installed", "Installed"}, {"heading-manage-dlc-other", "Not installed"}, {"heading-dlc-included", "Included"}, {"heading-dlc-optional", "Optional"}, {"update-confirm", "Download and install"}, {"storage-picker", "Change storage…"},
+        {"install-confirm", "Install"}, {"install-version", "Version"}, {"install-language", "Language"}, {"install-dlc", "DLC"}, {"install-dlc-all", "All DLC"}, {"install-dlc-done", "Done"}, {"manage-dlc", "Manage DLC…"}, {"change-language", "Language…"}, {"manage-dlc-apply", "Apply changes"}, {"workshop-items", "Workshop items…"}, {"workshop-apply", "Apply changes"}, {"workshop-retry", "Try again"}, {"heading-manage-dlc-installed", "Installed"}, {"heading-manage-dlc-other", "Not installed"}, {"heading-dlc-included", "Included"}, {"heading-dlc-optional", "Optional"}, {"update-confirm", "Download and install"}, {"storage-picker", "Change storage…"},
         {"value-edit", "Edit…"}, {"value-reset", "Reset to recipe"}, {"override-add", "Add an override…"},
         {"unlock-setting", "Change anyway"}, {"export-recipe", "Export as file"}, {"share-recipe", "Share recipe"},
         {"share-send", "Send"}, {"share-send-confirm", "Send"}, {"share-vote", "👍 Vote for it instead"}, {"vote-up", "👍 Good"},
@@ -4522,7 +4522,7 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
     for (const auto& game : installed)
         installations.push_back({game.game_id, game.volume_id, game.install_bytes, game.available,
                                  state_.runtime_games.count(game.game_id) && state_.runtime_games.at(game.game_id).ready, false,
-                                 game.finished_at, game.dlc_known, game.installed_dlc, game.excluded_dlc});
+                                 game.finished_at, game.dlc_known, game.installed_dlc, game.excluded_dlc, game.language});
     state_.jobs = std::move(projected);
     sync_self_update_job();
     state_.installations = std::move(installations);
@@ -5218,6 +5218,13 @@ bool Simulation::manage_dlc_offered(GameId id) const {
     const auto* installation = find_installation(state_, id);
     return Traits(id.store).downloads && installation && installation->dlc_known && external_game(id) == nullptr &&
            !manage_dlc(id).empty();
+}
+
+bool Simulation::change_language_offered(GameId id) const {
+    const auto* installation = find_installation(state_, id);
+    const auto* game = find_game(state_, id);
+    return id.store == Store::kEpic && installation && external_game(id) == nullptr && game &&
+           game->content_languages.size() >= 2;
 }
 
 void Simulation::open_manage_dlc(GameId id) {
@@ -8968,6 +8975,11 @@ void Simulation::rebuild_view() {
             else if (view_.facts.empty())
                 view_.subtitle = "Items you turn on download into the game; the files of items you turn off are deleted.";
         }
+        if (modal.id == "change-language") {
+            const auto blocker = manage_dlc_blocker(state_.navigation.selected_game_id);
+            view_.subtitle = !blocker.empty() ? blocker
+                : "Downloads the files of the language you choose and deletes the other languages' files. Runs in Queue.";
+        }
         if (modal.id == "install-language")
             view_.subtitle = "For this game only. New downloads of other games stay in " +
                              playden::steam::LanguageName(state_.content_language) + ".";
@@ -9253,6 +9265,20 @@ void Simulation::rebuild_view() {
                 item.title = playden::steam::LanguageName(code);
                 item.selected = code == state_.content_language;
                 if (item.selected) item.value = "In use";
+            }
+            // An installed Epic game's language: the ones its build carries, the installed one ticked, each with its size.
+            if (modal.id == "change-language" && action_key.rfind("change-language-", 0) == 0) {
+                const auto code = action_key.substr(16);
+                const auto id = state_.navigation.selected_game_id;
+                const auto* installation = find_installation(state_, id);
+                item.kind = RowKind::Choice;
+                item.title = playden::steam::LanguageName(code);
+                item.selected = installation && installation->language == code;
+                if (const auto* game = find_game(state_, id))
+                    for (const auto& version : game->versions)
+                        for (const auto& size : version.languages)
+                            if (version.name == "public" && size.language == code && size.install_bytes)
+                                item.value = format_bytes(size.install_bytes);
             }
             // This install's language: the ones the game carries, with the one it would use ticked.
             if (modal.id == "install-language" && action_key.rfind("install-language-", 0) == 0) {
@@ -10197,6 +10223,10 @@ void Simulation::rebuild_view() {
                 item.subtitle = "Like dinput8=n,b: n uses the game's copy, b Wine's.";
             } else if (settings_ready && action_key == "unlock-setting") {
                 item.dangerous = true;
+            } else if (modal.id == "context" && action_key == "change-language") {
+                const auto* installation = find_installation(state_, settings_game);
+                item.value = installation && !installation->language.empty()
+                    ? playden::steam::LanguageName(installation->language) : std::string("Every language");
             } else if (modal.id == "context" && action_key == "manage-dlc") {
                 // The game's DLC, installed or not: the same check boxes as the install sheet's.
                 const auto offered = manage_dlc(settings_game);
@@ -10782,6 +10812,7 @@ void Simulation::rebuild_view() {
                              "L1/R1 Jump", "Circle Cancel"};
         else if (modal.id == "invite-friends") view_.legends = {"Cross Select", "Circle Cancel"};
         else if (modal.id == "install-language") view_.legends = {"Cross Use this language", "L1/R1 Jump", "Circle Back"};
+        else if (modal.id == "change-language") view_.legends = {"Cross Change to this language", "L1/R1 Jump", "Circle Cancel"};
         else if (modal.id == "filter-compat" || modal.id == "filter-store") view_.legends = {"Cross Choose", "Circle Back"};
         else if (modal.id == "compat-notes" || modal.id == "drm-notices") view_.legends = {"Cross Close", "Circle Back"};
         else if (modal.id == "kept-data" && (!kept_selected_.empty() || !leftover_selected_.empty()))
@@ -15178,6 +15209,43 @@ void Simulation::activate() {
         refresh_game_settings(); save_profile();
     } else if (live() && action_name == "run-once-start") {
         start_setup_program();
+    } else if (action_name == "change-language") {
+        const auto id = state_.navigation.selected_game_id;
+        const auto* game = find_game(state_, id);
+        const auto* installation = find_installation(state_, id);
+        if (!change_language_offered(id) || !game || !installation) return;
+        std::vector<std::string> actions;
+        int focus = 0;
+        for (const auto& code : game->content_languages) {
+            if (code == installation->language) focus = static_cast<int>(actions.size());
+            actions.push_back("change-language-" + code);
+        }
+        actions.push_back("cancel");
+        open_modal({"change-language", "Language", state_.navigation.focus_key, std::move(actions), focus, false});
+    } else if (action_name.rfind("change-language-", 0) == 0) {
+        const auto id = state_.navigation.selected_game_id;
+        const auto* game = find_game(state_, id);
+        const auto* installation = find_installation(state_, id);
+        const auto code = action_name.substr(16);
+        if (!change_language_offered(id) || !game || !installation || !manage_dlc_blocker(id).empty()) return;
+        if (std::find(game->content_languages.begin(), game->content_languages.end(), code) == game->content_languages.end())
+            return;
+        // The language it holds already: nothing to change.
+        if (code == installation->language) {
+            close_modal();
+            return;
+        }
+        if (live()) {
+            InstallRequest request{InstallRequestKind::ChangeLanguage, id};
+            request.language = code;
+            pending_install_requests_.push_back(std::move(request));
+        }
+        // Back on the game's page, where Play says what the change is doing.
+        while (!state_.navigation.modals.empty()) close_modal();
+        push_notice({"update-" + ToKey(id), "Language change queued", "", false, kLiveNoticeSeconds, false,
+                     live() ? (!game->title.empty() ? game->title : std::string("The game")) + " · " +
+                                  playden::steam::LanguageName(code) + " · Follow it in Queue"
+                            : std::string("Fixture: nothing downloads")});
     } else if (action_name == "manage-dlc") {
         const auto game = state_.navigation.selected_game_id;
         if (manage_dlc_offered(game) && manage_dlc_blocker(game).empty()) open_manage_dlc(game);
@@ -16560,6 +16628,7 @@ bool Simulation::action(const std::string& logical_action, bool repeat) {
               state_.navigation.modals.back().id == "game-maintenance" ||
               state_.navigation.modals.back().id == "content-language" ||
               state_.navigation.modals.back().id == "install-language" ||
+              state_.navigation.modals.back().id == "change-language" ||
               state_.navigation.modals.back().id == "install-dlc" ||
               state_.navigation.modals.back().id == "manage-dlc" ||
               state_.navigation.modals.back().id == "workshop-items" ||
@@ -19475,6 +19544,8 @@ std::vector<std::string> Simulation::details_context_actions() const {
     if (cancelable_download(selected)) actions.push_back("cancel-download");
     // Its DLC can be installed or removed later (Manage DLC).
     if (set_up && manage_dlc_offered(selected)) actions.push_back("manage-dlc");
+    // An Epic game's language: the new one's files come and the old one's go (#1484).
+    if (set_up && change_language_offered(selected)) actions.push_back("change-language");
     // A Steam game's Workshop items: the player's subscriptions, downloaded into its bottle (#856).
     if (set_up && workshop_offered(selected)) actions.push_back("workshop-items");
     // The game's saves in the Saves tab; only a store with cloud saves has the link (imported and GOG games have none).

@@ -70,8 +70,12 @@ struct InstallOptions {
   // even when they look unchanged: Steam completes a program only as the depot has it, so a completed program that
   // stopped working gets completed again at the next start. Other files update as usual.
   bool restore_drm_programs = false;
+  // An update of an Epic game that installs it in `language` instead (#1484): that language's files are added and the
+  // old one's removed, and the record keeps the new language. Otherwise an update keeps the record's language.
+  bool language_choice = false;
   bool operator==(const InstallOptions& other) const {
     return language == other.language && branch == other.branch && excluded_dlc == other.excluded_dlc &&
+           language_choice == other.language_choice &&
            dlc_choice == other.dlc_choice && workshop == other.workshop && workshop_off == other.workshop_off &&
            workshop_all == other.workshop_all && restore_drm_programs == other.restore_drm_programs;
   }

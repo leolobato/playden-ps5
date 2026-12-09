@@ -82,7 +82,8 @@ std::uint64_t InstalledFiles::Removed(const std::unordered_set<std::string>& kep
   return removed;
 }
 
-UpdateMeasure MeasureUpdate(const Manifest& manifest, const InstalledFiles& installed, const std::atomic<bool>& cancel) {
+UpdateMeasure MeasureUpdate(const Manifest& manifest, const InstalledFiles& installed, const std::atomic<bool>& cancel,
+                            const std::vector<std::string>* selected_tags) {
   UpdateMeasure out;
   std::unordered_map<Guid, std::uint64_t, GuidHash> chunk_bytes;
   chunk_bytes.reserve(manifest.chunks.size());
@@ -90,7 +91,7 @@ UpdateMeasure MeasureUpdate(const Manifest& manifest, const InstalledFiles& inst
   std::unordered_set<Guid, GuidHash> counted;
   std::unordered_set<std::string> kept;
   // Two spellings of one path are one file on the drive: the install keeps the last one, so that is the one sized.
-  const auto indices = SelectManifestFileIndices(manifest);
+  const auto indices = SelectManifestFileIndices(manifest, selected_tags);
   std::unordered_map<std::string, std::size_t> last;
   for (const auto index : indices) {
     if (const auto path = NormalizePath(manifest.files[index].filename)) last[FoldCase(*path)] = index;

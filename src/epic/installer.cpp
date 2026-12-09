@@ -2,6 +2,7 @@
 #include "epic/installer.h"
 
 #include "epic/api.h"
+#include "epic/language_tags.h"
 #include "epic/line_reader.h"
 #include "epic/manifest.h"
 #include "epic/path_rules.h"
@@ -304,6 +305,23 @@ bool ReadLines(const std::string& path, std::vector<std::string>* lines) {
 
 bool SaveTextAtomically(const std::string& path, const std::string& text, Error* out_err) {
   return SaveBytesAtomically(path, reinterpret_cast<const std::uint8_t*>(text.data()), text.size(), out_err);
+}
+
+// The language a plan was made for (Target::language), saved beside it before the plan is: "language <code>\n", the
+// code empty for every file. Nothing when there is no such file: a plan an older Playden saved, of every file.
+std::string PlanLanguagePath(const PlanLayout& layout) { return layout.plan + ".language"; }
+
+std::optional<std::string> ReadPlanLanguage(const PlanLayout& layout) {
+  const std::string path = PlanLanguagePath(layout);
+  struct stat st {};
+  if (::lstat(path.c_str(), &st) != 0 && errno == ENOENT) return std::nullopt;
+  const auto bytes = ReadFileBytesBounded(path, 256);
+  if (!bytes) return std::string("\n");  // there but unreadable: matches no language, so the plan is made again
+  std::string text(bytes->begin(), bytes->end());
+  constexpr std::string_view kPrefix = "language ";
+  if (text.size() < kPrefix.size() + 1 || text.compare(0, kPrefix.size(), kPrefix) != 0 || text.back() != '\n')
+    return std::string("\n");  // damaged: matches no language, so the plan is made again
+  return text.substr(kPrefix.size(), text.size() - kPrefix.size() - 1);
 }
 
 // Copies a regular file (never through a link) to `path` as SaveBytesAtomically writes it, a piece at a time: a long
@@ -1052,6 +1070,11 @@ void MeasurePlanTotals(const std::vector<PlanEntry>& entries, std::uint64_t* out
 
 EpicInstaller::EpicInstaller(Hooks hooks) : hooks_(std::move(hooks)) {}
 
+std::optional<std::string> EpicInstaller::SavedLanguage(const Target& target) {
+  if (!ValidRoot(target.root)) return std::nullopt;
+  return ReadPlanLanguage(target.update ? UpdateLayout(target.root) : InstallLayout(target.root));
+}
+
 std::optional<EpicInstaller::Progress> EpicInstaller::SavedProgress(const Target& target) {
   if (!IsEpicValue(target.catalog_item_id) || !ValidRoot(target.root)) return std::nullopt;
   const PlanLayout layout = target.update ? UpdateLayout(target.root) : InstallLayout(target.root);
@@ -1293,16 +1316,23 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     PlanHeader header;
     std::vector<PlanEntry> entries;
     bool have_reusable_plan = false;
+    // The language the plan selects files in: the one asked for, or a reused plan's own.
+    std::string planned_language = target.language;
     {
       if (saved_plan_exists) {
         const bool plan_read = saved_plan_read;
         header = std::move(saved_header);
         entries = std::move(saved_entries);
+        // Another language's plan has other files: it goes as another build's would. An older Playden's plan (no
+        // language saved) is of every file and is kept whatever is asked.
+        const auto plan_language = ReadPlanLanguage(layout);
+        const bool same_language = !plan_language || *plan_language == target.language;
         if (plan_read && header.catalog_item_id == asset.catalog_item_id) {
-          if (header.manifest_sha1 == location.sha1 && header.build_version == location.build_version) {
+          if (header.manifest_sha1 == location.sha1 && header.build_version == location.build_version && same_language) {
             have_reusable_plan = true;
+            planned_language = plan_language.value_or(std::string());
           } else {
-            log("epic %s step=plan result=build_changed", job_kind);
+            log("epic %s step=plan result=%s", job_kind, same_language ? "build_changed" : "language_changed");
             // An update's staged files go, never the installed game's.
             if (update) DropStagedUpdate(work, layout);
             else RemovePlacedFilesFromOldPlan(target.root, layout.file_list);
@@ -1366,10 +1396,13 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     }
     raw_manifest_bytes.reset();
 
+    // The files a language takes (epic/language_tags.h); without a language, the tags asked for, or every file.
+    const LanguageSelection selection = SelectLanguage(manifest, planned_language);
+    const std::vector<std::string>* selected_tags =
+        selection.by_language ? &selection.tags : (target.use_selected_tags ? &target.selected_tags : nullptr);
     PathSet resolved_paths;
     if (!have_reusable_plan) {
-      const auto selected =
-          SelectManifestFileIndices(manifest, target.use_selected_tags ? &target.selected_tags : nullptr);
+      const auto selected = SelectManifestFileIndices(manifest, selected_tags);
       // An update keeps the spelling the installed files have on the drive.
       const std::string seed_list = update ? Join(target.root, kFileListName) : target.seed_list;
       if (update) {
@@ -1392,6 +1425,12 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
 
       (void)::unlink(layout.journal.c_str());
       retract_early();
+      // The plan's language first: a plan is never on the drive without it.
+      Error language_err = Error::kNone;
+      if (!SaveTextAtomically(PlanLanguagePath(layout), "language " + planned_language + "\n", &language_err)) {
+        out.error = language_err;
+        return;
+      }
       if (!WriteFileListAtomically(layout.file_list, entries, {".playden-epic/epic-launch.exe"}) ||
           !WritePlanAtomically(layout, header, entries)) {
         out.error = WriteErrorFromErrno(errno);
@@ -1408,7 +1447,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     }
 
     // Resolve launch executable and optional manifest prerequisite against placed files.
-    auto resolved_exe = resolved_paths.ResolveFile(manifest.meta.launch_exe);
+    auto resolved_exe = resolved_paths.ResolveFile(selection.launch_exe);
     if (!resolved_exe) {
       out.error = Error::kNoBuild;
       log("epic %s step=plan result=no_launch_exe", job_kind);
@@ -1424,6 +1463,9 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     out.can_run_offline = catalog.can_run_offline;
     out.ownership_token = catalog.requires_ownership_token;
     out.launch_exe = *resolved_exe;
+    out.by_language = selection.by_language;
+    out.language = selection.language;
+    out.install_tags = selection.tags;
     out.launch_working_dir = ParentRelative(*resolved_exe);
     out.launch_arguments = JoinArguments(manifest.meta.launch_command, catalog.additional_command_line);
     if (!manifest.meta.prereq_path.empty()) {

@@ -107,14 +107,14 @@ enum class LogState { Loading, Ready, Failed };
 inline constexpr double kDrmQuickExitSeconds = 15;
 enum class InstallRequestKind { Install, Pause, Resume, DownloadNow, MoveUp, MoveDown, Cancel, Uninstall, SetDefaultVolume,
                                 DismissCompleted, ClearCompleted, Update, Move, ChangeDlc, ChangeWorkshop,
-                                RestoreDrmPrograms };
+                                RestoreDrmPrograms, ChangeLanguage };
 struct InstallRequest {
     InstallRequestKind kind = InstallRequestKind::Install;
     GameId game_id;
     std::string volume_id;  // SetDefaultVolume, Move: the drive; Install: this install's drive (empty: the default)
     bool delete_saves = false;  // Uninstall only: also delete the game's kept saves and settings
     // Install: the content language chosen in the install sheet for this install (empty: the Settings
-    // download language), and the branch (empty: public).
+    // download language), and the branch (empty: public). ChangeLanguage: the language an Epic game changes to.
     std::string language;
     std::string branch;
     // Install: the install-size estimate of the chosen version (the game's when Steam gives none for it),
@@ -181,6 +181,8 @@ struct LiveInstalledGame {
     bool dlc_known = false;
     std::vector<GameId> installed_dlc;
     std::vector<GameId> excluded_dlc;
+    // An Epic game installed in one language's files (#1484): that language, as Steam names it; empty otherwise.
+    std::string language;
 };
 // Workshop items (#856): what a sync does to one item with it on and with it off (steam::WorkshopAction).
 enum class WorkshopItemAction { Download, Update, Keep, Remove, SkipLegacy, SkipHandPlaced, SkipOff };
@@ -1008,6 +1010,8 @@ struct Installation {
     bool dlc_known = false;
     std::vector<GameId> installed_dlc;
     std::vector<GameId> excluded_dlc;
+    // An Epic game installed in one language's files (#1484): that language; empty when it holds every language's.
+    std::string language;
 };
 
 struct Job {
@@ -2950,6 +2954,9 @@ private:
     // What the DLC turned on install doesn't fit the game's drive (with the install margin).
     [[nodiscard]] bool manage_dlc_short_of_room(GameId id) const;
     [[nodiscard]] bool manage_dlc_offered(GameId id) const;
+    // An installed Epic game whose build can be installed in another language (#1484): the Language sheet's
+    // languages are its details' ones, and its blocker is Manage DLC's.
+    [[nodiscard]] bool change_language_offered(GameId id) const;
     void open_manage_dlc(GameId id);
     // Workshop items (#856) of an installed Steam game: its listing once read (this account's), each item's choice
     // in the sheet, what Apply does, why it can't now, and the sheet's rows.
