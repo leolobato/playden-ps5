@@ -107,7 +107,11 @@ TokenResult Result(TokenResult::Kind kind, long status) {
 TokenResult ParseTokenResponse(const steam::HttpResponse& response) {
   using Kind = TokenResult::Kind;
   // No answer: a timeout, DNS, TLS, a body over the cap, a cancel. The session stays; try again later.
-  if (!response.ok()) return Result(Kind::kNetwork, 0);
+  if (!response.ok()) {
+    auto result = Result(Kind::kNetwork, 0);
+    result.lookup_failed = response.lookup_failed;
+    return result;
+  }
   const long status = response.status_code;
   json::Limits limits;
   limits.max_bytes = kMaxTokenResponseBytes;

@@ -277,21 +277,9 @@ epic::EpicInstaller EpicInstallRunner::MakeInstaller(std::shared_ptr<NetworkTrac
   epic::EpicInstaller::Hooks hooks;
   // Each transport notes its last failure for the run's log line: a stop for the network says what failed (#1476).
   hooks.make_transport = [make = make_transport_, trace]() -> epic::Transport {
-    epic::Transport inner = make ? make() : epic::Transport{};
-    if (!inner) return inner;
-    return [inner = std::move(inner), trace](const steam::HttpRequest& request, const std::atomic<bool>& cancel) {
-      auto response = inner(request, cancel);
-      if (response.ok() && response.status_code == 200 && request.url.find(".chunk") != std::string::npos)
-        trace->chunks.fetch_add(1);
-      const bool failed = !response.ok() && response.error != steam::HttpError::kCanceled;
-      if (failed || response.status_code == 429 || response.status_code >= 500) {
-        std::lock_guard<std::mutex> lock(trace->mutex);
-        trace->last_failure =
-            failed ? steam::HttpFailureName(response) : "status=" + std::to_string(response.status_code);
-        trace->lookup_failed = failed && response.lookup_failed;
-      }
-      return response;
-    };
+    TraceOptions options;
+    options.is_chunk = [](const steam::HttpRequest& request) { return request.url.find(".chunk") != std::string::npos; };
+    return TracedTransport(make ? make() : epic::Transport{}, trace, std::move(options));
   };
   hooks.config = [this] { return session_.config(); };
   hooks.token = [this](const std::atomic<bool>& flag) { return session_.Token(flag); };
@@ -338,43 +326,12 @@ bool EpicInstallRunner::Stopped(Error error, const std::atomic<bool>& cancel, Re
   }
 }
 
-std::string EpicInstallRunner::LastFailure(NetworkTrace& trace) {
-  std::lock_guard<std::mutex> lock(trace.mutex);
-  return trace.last_failure.empty() ? std::string() : " last=" + trace.last_failure;
-}
-
-void EpicInstallRunner::Queued(const GameId& id) {
-  std::lock_guard<std::mutex> lock(network_mutex_);
-  network_stops_.erase(ToKey(id));
-}
+void EpicInstallRunner::Queued(const GameId& id) { network_stops_.Reset(ToKey(id)); }
 
 void EpicInstallRunner::CountNetworkStop(const std::string& key, const std::string& game, NetworkTrace& trace,
                                          Result* result) {
-  const bool progressed = trace.chunks.load() > 0;
-  const bool network_wait = result->retry_later && result->waiting == kWaitingForEpic;
-  int stops = 0;
-  {
-    std::lock_guard<std::mutex> lock(network_mutex_);
-    if (!network_wait) {
-      network_stops_.erase(key);
-      return;
-    }
-    // A run that downloaded something starts a new count: the network came back in between.
-    stops = progressed ? 1 : network_stops_[key] + 1;
-    if (stops >= kNetworkStopsBeforeFailing) network_stops_.erase(key);
-    else network_stops_[key] = stops;
-  }
-  if (stops < kNetworkStopsBeforeFailing) return;
-  bool lookup = false;
-  {
-    std::lock_guard<std::mutex> lock(trace.mutex);
-    lookup = trace.lookup_failed;
-  }
-  // Tried for minutes with nothing downloaded: said once, and Retry download tries again (the download is kept).
-  Log(game + " step=download result=unreachable stops=" + std::to_string(stops) + " lookup=" + (lookup ? "1" : "0"));
-  result->retry_later = false;
-  result->waiting.clear();
-  result->failure = lookup ? kCantFindEpic : kCantReachEpic;
+  network_stops_.Count(key, game, trace, {kWaitingForEpic, kCantFindEpic, kCantReachEpic},
+                       [this](const std::string& line) { Log(line); }, result);
 }
 
 installs::InstallRunner::Result EpicInstallRunner::Run(
@@ -412,7 +369,7 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
                : std::function<void(const epic::EpicInstaller::Progress&)>{});
   if (Stopped(outcome.error, cancel, &result)) {
     Log(game + " step=download result=stopped" + StoppedDetail(outcome) +
-        (outcome.error == Error::kNetwork ? LastFailure(*trace) : std::string()));
+        (outcome.error == Error::kNetwork ? trace->LastFailure() : std::string()));
     CountNetworkStop(ToKey(id), game, *trace, &result);
     return result;
   }
@@ -578,7 +535,7 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
                     static_cast<unsigned long long>(outcome.hashed_files),
                     static_cast<unsigned long long>(outcome.download_bytes));
       Log(game + line + (outcome.error == Error::kNone ? std::string() : StoppedDetail(outcome)) +
-          (outcome.error == Error::kNetwork ? LastFailure(*trace) : std::string()));
+          (outcome.error == Error::kNetwork ? trace->LastFailure() : std::string()));
     }
     const bool stopped = Stopped(outcome.error, cancel, &result);
     CountNetworkStop(ToKey(id), game, *trace, &result);

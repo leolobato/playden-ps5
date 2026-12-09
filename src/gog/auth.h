@@ -65,6 +65,7 @@ struct TokenResult {
   Kind kind = Kind::kNetwork;
   Tokens tokens;    // kOk only
   long status = 0;  // the HTTP status; 0 when there was no answer
+  bool lookup_failed = false;  // kNetwork with no answer because the console's resolver failed (a DNS problem)
 };
 
 // One GET to auth.gog.com/token. The request URL, the code or refresh token passed in and the response body are

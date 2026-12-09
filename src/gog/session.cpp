@@ -344,6 +344,7 @@ AccessToken Session::Token(const std::atomic<bool>& cancel) {
         if (round != refresh_round_ && generation == generation_ && last_refresh_applied_) {
           if (last_refresh_ == Status::kNetwork) {
             result.status = Status::kNetwork;
+            result.lookup_failed = last_refresh_lookup_failed_;
             break;
           }
           // Its new token, even when GOG gave it less than the margin: no second refresh for the same token.
@@ -422,8 +423,10 @@ AccessToken Session::Token(const std::atomic<bool>& cancel) {
         break;
       }
       last_refresh_ = Status::kNetwork;
+      last_refresh_lookup_failed_ = refreshed.lookup_failed;
       last_refresh_applied_ = true;
       result.status = Status::kNetwork;
+      result.lookup_failed = refreshed.lookup_failed;
       break;
     }
   }

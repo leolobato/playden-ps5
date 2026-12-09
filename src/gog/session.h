@@ -81,6 +81,7 @@ struct AccessToken {
   Status status = Status::kSignedOut;
   std::string token;             // kOk only. The caller wipes it when done (Wipe, or the destructor).
   std::uint64_t generation = 0;  // the generation the token belongs to
+  bool lookup_failed = false;    // kNetwork because the console's resolver failed for the refresh (a DNS problem)
 
   AccessToken() = default;
   AccessToken(const AccessToken&) = default;
@@ -157,6 +158,7 @@ class Session {
   bool refreshing_ = false;
   std::uint64_t refresh_round_ = 0;  // goes up when a refresh ends
   AccessToken::Status last_refresh_ = AccessToken::Status::kOk;
+  bool last_refresh_lookup_failed_ = false;  // with last_refresh_ kNetwork: the resolver failed
   bool last_refresh_applied_ = false;  // the last refresh's result counted (not dropped or canceled)
   std::mutex listener_mutex_;  // held while the listener runs, and to replace it; never with mutex_
   std::function<void(std::uint64_t)> revoked_;  // under listener_mutex_

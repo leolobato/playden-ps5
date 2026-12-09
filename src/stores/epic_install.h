@@ -30,12 +30,12 @@
 #include "epic/installer.h"
 #include "epic/session.h"
 #include "installs/install_service.h"
+#include "stores/network_stops.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <functional>
-#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -52,7 +52,7 @@ class EpicInstallRunner final : public installs::InstallRunner {
   static constexpr const char* kChunkUnavailable = "Epic's download for this game is incomplete. Try again later.";
   // After kNetworkStopsBeforeFailing runs in a row stopped by the network with nothing downloaded between them, the
   // job stops waiting and says what was out of reach (#1476): the console's DNS, or Epic.
-  static constexpr int kNetworkStopsBeforeFailing = 8;
+  static constexpr int kNetworkStopsBeforeFailing = NetworkStops::kStopsBeforeFailing;
   static constexpr const char* kCantFindEpic =
       "The PS5 couldn't find Epic's servers. Check its DNS settings, then retry the download.";
   static constexpr const char* kCantReachEpic =
@@ -94,14 +94,6 @@ class EpicInstallRunner final : public installs::InstallRunner {
   void Queued(const GameId& id) override;
 
  private:
-  // What a run's requests last failed with, for its log line and the player's message.
-  struct NetworkTrace {
-    std::mutex mutex;
-    std::string last_failure;  // steam::HttpFailureName, or "status=<code>" for a 429 or 5xx answer
-    bool lookup_failed = false;
-    std::atomic<std::uint64_t> chunks{0};  // chunks downloaded: the run got somewhere
-  };
-
   Result Run(const GameId& id, const std::string& root, const installs::InstallOptions& options,
              const std::atomic<bool>& cancel,
              const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress);
@@ -118,8 +110,6 @@ class EpicInstallRunner final : public installs::InstallRunner {
   // the run downloaded a chunk, and turns the kNetworkStopsBeforeFailing-th one in a row into a failure; any other end
   // starts the count again.
   void CountNetworkStop(const std::string& key, const std::string& game, NetworkTrace& trace, Result* result);
-  // The last failure the run's requests met, " last=<...>", or empty.
-  static std::string LastFailure(NetworkTrace& trace);
   epic::EpicInstaller MakeInstaller(std::shared_ptr<NetworkTrace> trace);
   std::uint64_t Free(const std::string& path) const;
   void Log(const std::string& line) const;
@@ -137,8 +127,7 @@ class EpicInstallRunner final : public installs::InstallRunner {
   mutable std::mutex endpoint_mutex_;
   std::string endpoint_;
 
-  std::mutex network_mutex_;
-  std::map<std::string, int> network_stops_;  // per game key: network stops in a row
+  NetworkStops network_stops_;
 };
 
 }  // namespace playden::stores

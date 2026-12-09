@@ -274,17 +274,22 @@ installs::InstallRunner::Result GogInstallRunner::Install(
     std::lock_guard<std::mutex> lock(endpoint_mutex_);
     endpoint_.clear();
   }
-  if (!RunOnStack(gog::kPlannerStackBytes, [&] { result = Run(id, *product, root, options, cancel, progress); })) {
+  const auto trace = std::make_shared<NetworkTrace>();
+  if (!RunOnStack(gog::kPlannerStackBytes,
+                  [&] { result = Run(id, *product, root, options, cancel, progress, trace); })) {
     Log("gog install game=" + ToKey(id) + " step=plan result=no_thread");
     result = Result{};
     result.failure = InstallerFailure(Error::kNetwork);
   }
+  CountNetworkStop(id, "gog install game=" + ToKey(id), *trace, &result);
   return result;
 }
 
-bool GogInstallRunner::SessionReady(const std::atomic<bool>& cancel, const std::string& game, Result* result) {
+bool GogInstallRunner::SessionReady(const std::atomic<bool>& cancel, const std::string& game, Result* result,
+                                    NetworkTrace& trace) {
   auto token = session_.Token(cancel);
   const auto status = token.status;
+  const bool lookup_failed = token.lookup_failed;
   token.Wipe();
   using Status = gog::AccessToken::Status;
   if (status == Status::kOk) return true;
@@ -293,15 +298,33 @@ bool GogInstallRunner::SessionReady(const std::atomic<bool>& cancel, const std::
     return false;
   }
   const bool network = status == Status::kNetwork;
-  Log(game + " step=plan result=" + (network ? "network" : "signed_out"));
+  // The refresh goes through the session's own transport: its resolver failure is noted here (#1491).
+  if (network) trace.NoteRefresh(lookup_failed);
+  Log(game + " step=plan result=" + (network ? "network" : "signed_out") +
+      (network && lookup_failed ? " at=lookup" : ""));
   result->retry_later = true;
   result->waiting = network ? kWaitingForGog : kWaitingForSignIn;
   return false;
 }
 
-gog::GogInstaller GogInstallRunner::MakeInstaller() {
+void GogInstallRunner::Queued(const GameId& id) { network_stops_.Reset(ToKey(id)); }
+
+void GogInstallRunner::CountNetworkStop(const GameId& id, const std::string& game, NetworkTrace& trace,
+                                        Result* result) {
+  network_stops_.Count(ToKey(id), game, trace, {kWaitingForGog, kCantFindGog, kCantReachGog},
+                       [this](const std::string& line) { Log(line); }, result);
+}
+
+gog::GogInstaller GogInstallRunner::MakeInstaller(std::shared_ptr<NetworkTrace> trace) {
   gog::GogInstaller::Hooks hooks;
-  hooks.make_transport = make_transport_;
+  // Each transport notes its last failure: a stop for the network says what failed, and after enough of them in a
+  // row whether the console's DNS was the cause (#1491). The lines name no address.
+  hooks.make_transport = [make = make_transport_, trace]() -> gog::Transport {
+    TraceOptions options;
+    options.with_address = false;
+    options.any_error_status = true;
+    return TracedTransport(make ? make() : gog::Transport{}, trace, std::move(options));
+  };
   hooks.token = [this](const std::atomic<bool>& flag) { return session_.Token(flag); };
   hooks.invalidate = [this](std::uint64_t generation, std::string_view token) {
     session_.InvalidateAccessToken(generation, token);
@@ -312,7 +335,9 @@ gog::GogInstaller GogInstallRunner::MakeInstaller() {
                           ? tuning_.now_seconds
                           : std::function<std::int64_t()>([] { return static_cast<std::int64_t>(std::time(nullptr)); });
   hooks.log = log_;
-  hooks.endpoint = [this](const char* endpoint) {
+  hooks.endpoint = [this, trace](const char* endpoint) {
+    // A chunk or range downloaded and checked: the run got somewhere.
+    trace->progressed.fetch_add(1);
     std::lock_guard<std::mutex> lock(endpoint_mutex_);
     if (endpoint_ != endpoint) endpoint_ = endpoint;
   };
@@ -354,17 +379,18 @@ bool GogInstallRunner::Stopped(Error error, const std::atomic<bool>& cancel, Res
 
 installs::InstallRunner::Result GogInstallRunner::Run(
     const GameId& id, std::uint64_t product, const std::string& root, const installs::InstallOptions& options,
-    const std::atomic<bool>& cancel, const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress) {
+    const std::atomic<bool>& cancel, const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
+    const std::shared_ptr<NetworkTrace>& trace) {
   Result result;
   const std::string game = "gog install game=" + ToKey(id);
   // A session first: without one the job waits, keeping its place and what it downloaded.
-  if (!SessionReady(cancel, game, &result)) return result;
+  if (!SessionReady(cancel, game, &result, *trace)) return result;
   std::string language = options.language;
   if (language.empty() && content_language_) language = content_language_();
   if (language.empty()) language = "english";
   Log(game + " step=plan result=ok language=" + language);
 
-  auto installer = MakeInstaller();
+  auto installer = MakeInstaller(trace);
   gog::GogInstaller::Target target;
   target.product = product;
   target.root = root;
@@ -380,7 +406,7 @@ installs::InstallRunner::Result GogInstallRunner::Run(
                   outcome.error == Error::kNone ? "ok" : gog::InstallerErrorName(outcome.error), outcome.files,
                   static_cast<unsigned long long>(outcome.install_bytes), outcome.stats.corrupt_retries,
                   outcome.stats.stalls, outcome.stats.link_fetches, outcome.stats.redone_files, outcome.stats.parallel);
-    Log(game + line);
+    Log(game + line + (outcome.error == Error::kNetwork ? trace->LastFailure() : std::string()));
   }
   if (Stopped(outcome.error, cancel, &result)) return result;
   // The record names the language the plan holds (a resume keeps its own), as a Steam code.
@@ -480,12 +506,14 @@ installs::InstallRunner::Result GogInstallRunner::Update(
     std::lock_guard<std::mutex> lock(endpoint_mutex_);
     endpoint_.clear();
   }
+  const auto trace = std::make_shared<NetworkTrace>();
   if (!RunOnStack(gog::kPlannerStackBytes,
-                  [&] { result = RunUpdate(id, *product, root, options, cancel, progress, step, may_apply); })) {
+                  [&] { result = RunUpdate(id, *product, root, options, cancel, progress, step, may_apply, trace); })) {
     Log("gog update game=" + ToKey(id) + " step=plan result=no_thread");
     result = Result{};
     result.failure = InstallerFailure(Error::kNetwork);
   }
+  CountNetworkStop(id, "gog update game=" + ToKey(id), *trace, &result);
   return result;
 }
 
@@ -493,7 +521,8 @@ installs::InstallRunner::Result GogInstallRunner::RunUpdate(
     const GameId& id, std::uint64_t product, const std::string& root, const installs::InstallOptions& options,
     const std::atomic<bool>& cancel,
     const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
-    const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply) {
+    const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply,
+    const std::shared_ptr<NetworkTrace>& trace) {
   Result result;
   const std::string game = "gog update game=" + ToKey(id);
   const auto waiting_for_game = [&] {
@@ -555,7 +584,7 @@ installs::InstallRunner::Result GogInstallRunner::RunUpdate(
   if (GogUpdateStaged(root)) {
     Log(game + " step=stage result=ready");
   } else {
-    if (!SessionReady(cancel, game, &result)) return result;
+    if (!SessionReady(cancel, game, &result, *trace)) return result;
     {
       struct stat info {};
       if ((::mkdir(work.c_str(), 0777) != 0 && errno != EEXIST) || ::lstat(work.c_str(), &info) != 0 ||
@@ -593,7 +622,7 @@ installs::InstallRunner::Result GogInstallRunner::RunUpdate(
       result.failure = InstallerFailure(Error::kStorage);
       return result;
     }
-    auto installer = MakeInstaller();
+    auto installer = MakeInstaller(trace);
     gog::GogInstaller::Target target;
     target.product = product;
     target.root = root;
@@ -625,7 +654,7 @@ installs::InstallRunner::Result GogInstallRunner::RunUpdate(
                     static_cast<unsigned long long>(outcome.hashed_files),
                     static_cast<unsigned long long>(outcome.download_bytes), outcome.stats.corrupt_retries,
                     outcome.stats.link_fetches, outcome.stats.parallel, dlc_missing);
-      Log(game + line);
+      Log(game + line + (outcome.error == Error::kNetwork ? trace->LastFailure() : std::string()));
     }
     if (Stopped(outcome.error, cancel, &result)) return result;
 

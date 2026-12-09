@@ -174,6 +174,15 @@ struct World {
   std::atomic<bool> chunks_down{false};
   // GOG's owned list out of reach: it answers 503.
   std::atomic<bool> owned_down{false};
+  // The builds fetch answers 503 (GOG up, but busy).
+  std::atomic<bool> builds_busy{false};
+  // The console's DNS stops answering: every request to GOG or its CDN times out in the lookup, from the start
+  // (`dns_down`) or once `dns_down_after` chunks were served. Session refreshes go through the auth stub.
+  std::atomic<bool> dns_down{false};
+  int dns_down_after = -1;  // under hold_mutex
+  // The first chunk request's lookup times out; every chunk request after it gets a 404 from the CDN.
+  std::atomic<bool> lookup_then_404{false};
+  std::atomic<bool> first_chunk_seen{false};
 
   // What the apply gate answers; while `block_scripts`, an update's script step waits (its files are in place, its
   // record not yet).
@@ -206,6 +215,11 @@ struct World {
       if ((builds_down.load() && request.kind == Kind::kBuilds) || (chunks_down.load() && request.kind == Kind::kChunk)) {
         Fault fault;
         fault.response = Failure(HttpError::kConnectionFailed);
+        return fault;
+      }
+      if (builds_busy.load() && request.kind == Kind::kBuilds) {
+        Fault fault;
+        fault.response = Answer(503, "");
         return fault;
       }
       if (owned_down.load() && request.kind == Kind::kOwned) {
@@ -241,8 +255,10 @@ struct World {
   gog::Transport Transport() {
     auto inner = cdn.Transport();
     return [this, inner](const HttpRequest& request, const std::atomic<bool>& cancel) mutable {
+      if (DnsDown()) return LookupTimeout();
       const bool chunk = request.url.find("/content-system/v2/store/") != std::string::npos;
       if (!chunk) return inner(request, cancel);
+      if (lookup_then_404.load()) return first_chunk_seen.exchange(true) ? Answer(404, "") : LookupTimeout();
       {
         std::unique_lock<std::mutex> lock(hold_mutex);
         if (revoke_after >= 0 && served >= revoke_after) revoked = true;
@@ -265,6 +281,24 @@ struct World {
       --in_flight;
       return response;
     };
+  }
+
+  bool DnsDown() {
+    if (dns_down.load()) return true;
+    std::lock_guard<std::mutex> lock(hold_mutex);
+    return dns_down_after >= 0 && served >= dns_down_after;
+  }
+  void DnsDownAfter(int chunks) {
+    std::lock_guard<std::mutex> lock(hold_mutex);
+    dns_down_after = chunks;
+  }
+  // What the console's HttpClient answers when its resolver times out; the address must not reach a GOG line.
+  static HttpResponse LookupTimeout() {
+    auto response = Failure(HttpError::kTimeout);
+    response.transport_code = 28;
+    response.lookup_failed = true;
+    response.address = "203.0.113.5";
+    return response;
   }
 
   void Hold(int after) {
@@ -385,7 +419,8 @@ struct World {
       for (const std::string& secret :
            {kUsername, kUserId, std::string("synthetic-access-"), std::string("synthetic-refresh-"),
             std::string("SyntheticCode"), std::string("signature"), std::string("wsSecret"), std::string("nva="),
-            std::string("https://"), std::string("example.invalid")})
+            std::string("https://"), std::string("example.invalid"), std::string("addr="),
+            std::string("203.0.113.5")})
         if (line.find(secret) != std::string::npos) {
           std::fprintf(stderr, "log line names %s: %s\n", secret.c_str(), line.c_str());
           std::exit(1);
@@ -1747,7 +1782,199 @@ void UninstallMidDlcChange() {
   CHECK(!Exists(world.Root()));
   std::printf("uninstall mid DLC change ok\n");
 }
+// ---- Network stops (#1491) ----
+
+const std::atomic<bool> kNoCancel{false};
+
+GogInstallRunner::Result RunInstall(World& world) {
+  return world.runner->Install(kGame, world.Root().string(), {}, kNoCancel, {}, {});
+}
+
+// The console's DNS stops answering mid-download. Each try waits to reach GOG and logs what failed; after
+// kNetworkStopsBeforeFailing tries in a row with nothing downloaded the download fails, saying the PS5 couldn't find
+// GOG's servers. The next try starts a new count, and once DNS answers again the download carries on from its journal.
+void DnsOutageStopsTheWaits() {
+  World world;
+  world.parallel = 1;
+  world.SignIn();
+  world.StartRunner();
+  world.DnsDownAfter(2);
+  const auto first = RunInstall(world);
+  CHECK(!first.ok && first.retry_later && first.waiting == GogInstallRunner::kWaitingForGog);
+  CHECK(world.Logged("gog install game=gog-1900000001 step=download result=network"));
+  CHECK(world.Logged(" last=timeout curl=28 at=lookup"));
+  CHECK(Exists(world.Root() / ".playden-download/gog-journal"));
+  // The first try downloaded two chunks; the next ones get nowhere.
+  for (int attempt = 2; attempt < GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+    const auto again = RunInstall(world);
+    CHECK(!again.ok && again.retry_later && again.waiting == GogInstallRunner::kWaitingForGog);
+  }
+  CHECK(!world.Logged("result=unreachable"));
+  const auto gave_up = RunInstall(world);
+  CHECK(!gave_up.ok && !gave_up.retry_later && gave_up.waiting.empty());
+  CHECK(gave_up.failure == GogInstallRunner::kCantFindGog);
+  CHECK(world.Logged("gog install game=gog-1900000001 step=download result=unreachable stops=" +
+                     std::to_string(GogInstallRunner::kNetworkStopsBeforeFailing) + " lookup=1"));
+  CHECK(Exists(world.Root() / ".playden-download/gog-journal"));
+  // Tried again after that: a new count, so it waits as before.
+  CHECK(RunInstall(world).retry_later);
+  // DNS answers again: the rest is downloaded, no chunk twice.
+  world.DnsDownAfter(-1);
+  CHECK(RunInstall(world).ok);
+  world.CheckInstalledAt(world.Root());
+  world.CheckNoChunkTwice();
+  world.CheckLogs();
+  std::printf("a dns outage stops the waits ok\n");
+}
+
+// Without any download between them the stops count up; a try that downloads something starts the count again.
+void ProgressStartsTheCountAgain() {
+  World world;
+  world.parallel = 1;
+  world.SignIn();
+  world.StartRunner();
+  world.dns_down = true;
+  for (int attempt = 1; attempt < GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+    CHECK(RunInstall(world).retry_later);
+  // GOG is reached for a moment: a chunk is downloaded before the lookups fail again.
+  world.dns_down = false;
+  world.DnsDownAfter(1);
+  CHECK(RunInstall(world).retry_later);
+  world.DnsDownAfter(-1);
+  world.dns_down = true;
+  for (int attempt = 2; attempt < GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+    CHECK(RunInstall(world).retry_later);
+  CHECK(RunInstall(world).failure == GogInstallRunner::kCantFindGog);
+  world.dns_down = false;
+  CHECK(RunInstall(world).ok);
+  world.CheckInstalledAt(world.Root());
+  std::printf("progress starts the count again ok\n");
+}
+
+// GOG answers 503 every time: the stops say "Can't reach GOG", not DNS.
+void BusyGogSaysCantReach() {
+  World world;
+  world.SignIn();
+  world.StartRunner();
+  world.builds_busy = true;
+  GogInstallRunner::Result last;
+  for (int attempt = 1; attempt <= GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt) last = RunInstall(world);
+  CHECK(!last.retry_later && last.failure == GogInstallRunner::kCantReachGog);
+  CHECK(world.Logged(" last=status=503"));
+  CHECK(world.Logged("result=unreachable stops=" + std::to_string(GogInstallRunner::kNetworkStopsBeforeFailing) +
+                     " lookup=0"));
+  std::printf("a busy gog says it can't be reached ok\n");
+}
+
+// A lookup failed once, then the CDN answered 404 for every chunk: GOG was found, so the stops say "Can't reach GOG"
+// and the lines name the 404, not the lookup.
+void AnswerClearsAnEarlierLookupFailure() {
+  World world;
+  world.parallel = 1;
+  world.SignIn();
+  world.StartRunner();
+  world.lookup_then_404 = true;
+  GogInstallRunner::Result last;
+  for (int attempt = 1; attempt <= GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt) last = RunInstall(world);
+  CHECK(!last.retry_later && last.failure == GogInstallRunner::kCantReachGog);
+  CHECK(world.Logged("step=download result=network") && world.Logged(" last=status=404"));
+  CHECK(world.Logged("result=unreachable stops=" + std::to_string(GogInstallRunner::kNetworkStopsBeforeFailing) +
+                     " lookup=0"));
+  world.CheckLogs();
+  std::printf("an answer clears an earlier lookup failure ok\n");
+}
+
+// A new job for the game (canceled and queued again) starts its own count.
+void QueuedStartsTheCountAgain() {
+  World world;
+  world.SignIn();
+  world.StartRunner();
+  world.dns_down = true;
+  for (int attempt = 1; attempt < GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+    CHECK(RunInstall(world).retry_later);
+  world.runner->Queued(kGame);
+  for (int attempt = 1; attempt < GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt)
+    CHECK(RunInstall(world).retry_later);
+  CHECK(RunInstall(world).failure == GogInstallRunner::kCantFindGog);
+  std::printf("a queued job starts the count again ok\n");
+}
+
+// The token's refresh gets no answer: those stops count too, for an install and an update (it goes through the
+// session's own transport, so it can't tell a DNS failure: "Can't reach GOG").
+void TokenRefreshStopsCount() {
+  World world;
+  world.InstallA();
+  world.PublishB();
+  world.clock += 7200;  // the access token has expired
+  const auto other = world.internal / "gog-other";
+  GogInstallRunner::Result last;
+  for (int attempt = 1; attempt <= GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+    world.auth.Script(Endpoint::kToken, Failure(HttpError::kTimeout));
+    last = world.runner->Install(kGame, other.string(), {}, kNoCancel, {}, {});
+    if (attempt < GogInstallRunner::kNetworkStopsBeforeFailing)
+      CHECK(last.retry_later && last.waiting == GogInstallRunner::kWaitingForGog);
+  }
+  CHECK(!last.retry_later && last.failure == GogInstallRunner::kCantReachGog);
+  CHECK(world.Logged("gog install game=gog-1900000001 step=plan result=network"));
+  CHECK(world.Logged("gog install game=gog-1900000001 step=download result=unreachable stops=" +
+                     std::to_string(GogInstallRunner::kNetworkStopsBeforeFailing) + " lookup=0"));
+  // The refresh's lookups time out: the update's stops say the PS5 couldn't find GOG's servers.
+  for (int attempt = 1; attempt <= GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+    world.auth.Script(Endpoint::kToken, World::LookupTimeout());
+    last = world.runner->Update(kGame, world.Root().string(), {}, kNoCancel, {}, {}, [] { return true; });
+  }
+  CHECK(!last.retry_later && last.failure == GogInstallRunner::kCantFindGog);
+  CHECK(world.Logged("gog update game=gog-1900000001 step=plan result=network at=lookup"));
+  CHECK(world.Logged("gog update game=gog-1900000001 step=download result=unreachable stops=" +
+                     std::to_string(GogInstallRunner::kNetworkStopsBeforeFailing) + " lookup=1"));
+  world.CheckA();
+  std::printf("token refresh stops count ok\n");
+}
+
+// An update while the DNS is down fails the same way, and the game stays installed and playable at A.
+void UpdateDnsOutageFails() {
+  World world;
+  world.InstallA();
+  world.PublishB();
+  world.dns_down = true;
+  GogInstallRunner::Result last;
+  for (int attempt = 1; attempt <= GogInstallRunner::kNetworkStopsBeforeFailing; ++attempt) {
+    last = world.runner->Update(kGame, world.Root().string(), {}, kNoCancel, {}, {}, [] { return true; });
+    if (attempt < GogInstallRunner::kNetworkStopsBeforeFailing)
+      CHECK(last.retry_later && last.waiting == GogInstallRunner::kWaitingForGog);
+  }
+  CHECK(!last.retry_later && last.failure == GogInstallRunner::kCantFindGog);
+  CHECK(world.Logged("gog update game=gog-1900000001 step=stage result=network"));
+  CHECK(world.Logged(" last=timeout curl=28 at=lookup"));
+  world.CheckA();
+  world.dns_down = false;
+  CHECK(world.runner->Update(kGame, world.Root().string(), {}, kNoCancel, {}, {}, [] { return true; }).ok);
+  world.CheckLogs();
+  std::printf("an update during a dns outage fails ok\n");
+}
+
+// Through the queue: the service tries again by itself until the download fails with the DNS sentence; Retry
+// download (Resume) carries on from the journal once DNS answers, fetching no chunk twice.
+void RetryDownloadCarriesOn() {
+  World world;
+  world.parallel = 1;
+  world.SignIn();
+  world.Start(1ms);
+  world.DnsDownAfter(2);
+  world.service->Install(kGame);
+  world.WaitState(InstallJobState::kFailed, GogInstallRunner::kCantFindGog);
+  CHECK(Exists(world.Root() / ".playden-download/gog-journal"));
+  world.DnsDownAfter(-1);
+  world.service->Resume(kGame);
+  world.WaitInstalled();
+  world.CheckInstalledAt(world.Root());
+  world.CheckNoChunkTwice();
+  world.CheckLogs();
+  std::printf("retry download carries on ok\n");
+}
+
 }  // namespace
+
 
 int main(int argc, char** argv) {
   CHECK(argc == 3);
@@ -1765,6 +1992,12 @@ int main(int argc, char** argv) {
   WaitsToReachGog();
   WaitsWhenBuildsUnreachable();
   WaitsWhenCdnDown();
+  DnsOutageStopsTheWaits();
+  ProgressStartsTheCountAgain();
+  BusyGogSaysCantReach();
+  AnswerClearsAnEarlierLookupFailure();
+  QueuedStartsTheCountAgain();
+  RetryDownloadCarriesOn();
   UninstallRemovesEverything();
   MovesToUsb();
   FreeSpaceShort();
@@ -1782,6 +2015,8 @@ int main(int argc, char** argv) {
   UninstallsMidUpdate();
   MoveRefusedDuringUpdate();
   UpdatesToTheSameBuild();
+  TokenRefreshStopsCount();
+  UpdateDnsOutageFails();
   ExcludedDlcRules();
   InstallsWithoutATurnedOffDlc();
   UpdateKeepsTurnedOffDlcOff();

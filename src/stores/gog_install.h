@@ -64,21 +64,28 @@
 // keeps its place and its partial download, and the next sign-in's RetryWaiting(Store::kGog) carries it on from the
 // journal. GOG or its CDN out of reach (the token's refresh, the builds or meta fetch, a chunk that failed its five
 // tries mid-download) makes it wait with kWaitingForGog: it keeps its journal and tries again by itself after the
-// service's growing wait, or at once on RetryWaiting(Store::kGog).
+// service's growing wait, or at once on RetryWaiting(Store::kGog). After kNetworkStopsBeforeFailing such waits in a row
+// with no chunk downloaded between them (stores/network_stops.h), the job fails instead, saying the PS5 couldn't find
+// GOG's servers (the console's resolver failed) or can't reach GOG; Retry download carries on from the journal, and a
+// new job for the game (Queued) starts the count again.
 //
 // install.log gets "gog install game=gog-<id> step=<plan|download|script|record> result=<..>" and "gog update
 // game=gog-<id> step=<plan|stage|record|script|apply|finish> result=<..>" lines with counts (the stage line's
 // dlc_missing too), "gog update-discard result=<..>", and the installer's own lines: product IDs, counts and endpoint
-// names, never the account, a token, a path or an address.
+// names, never the account, a token, a path or an address. A download or stage line that stopped for the network ends
+// with " last=<failure>" (steam::HttpFailureName without the address, " at=lookup" when the resolver failed, or
+// "status=<code>"), and the failure that ends the waits logs "step=download result=unreachable stops=N lookup=0|1".
 
 #include "gog/http.h"
 #include "gog/installer.h"
 #include "gog/session.h"
 #include "installs/install_service.h"
+#include "stores/network_stops.h"
 
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -97,6 +104,13 @@ class GogInstallRunner final : public installs::InstallRunner {
  public:
   static constexpr const char* kWaitingForSignIn = "Downloads paused · Sign in to GOG";
   static constexpr const char* kWaitingForGog = "Waiting to reach GOG. It tries again by itself.";
+  // After kNetworkStopsBeforeFailing runs in a row stopped by the network with nothing downloaded between them, the
+  // job stops waiting and says what was out of reach (#1491): the console's DNS, or GOG.
+  static constexpr int kNetworkStopsBeforeFailing = NetworkStops::kStopsBeforeFailing;
+  static constexpr const char* kCantFindGog =
+      "The PS5 couldn't find GOG's servers. Check its DNS settings, then retry the download.";
+  static constexpr const char* kCantReachGog =
+      "Can't reach GOG. Check the PS5's internet connection, then retry the download.";
 
   // Free bytes of the drive holding a folder; nothing when it can't be read.
   using FreeBytes = std::function<std::optional<std::uint64_t>(const std::string& path)>;
@@ -137,11 +151,14 @@ class GogInstallRunner final : public installs::InstallRunner {
   std::string Remove(const std::string& root) override;
   // "GOG", or "GOG · fastly" once a chunk came from a CDN endpoint GOG names.
   std::string DownloadServerName() const override;
+  // A new job for the game starts its own count of network stops.
+  void Queued(const GameId& id) override;
 
  private:
   Result Run(const GameId& id, std::uint64_t product, const std::string& root, const installs::InstallOptions& options,
              const std::atomic<bool>& cancel,
-             const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress);
+             const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
+             const std::shared_ptr<NetworkTrace>& trace);
   // After a complete download: launches, scripts, the record (with `excluded`, less the plan's products), then
   // .playden-download goes.
   Result Finish(const GameId& id, std::uint64_t product, const std::string& root, const std::string& steam_language,
@@ -149,14 +166,19 @@ class GogInstallRunner final : public installs::InstallRunner {
   Result RunUpdate(const GameId& id, std::uint64_t product, const std::string& root,
                    const installs::InstallOptions& options, const std::atomic<bool>& cancel,
                    const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
-                   const std::function<void(installs::InstallStep)>& step, const std::function<bool()>& may_apply);
+                   const std::function<void(installs::InstallStep)>& step, const std::function<bool()>& may_apply,
+                   const std::shared_ptr<NetworkTrace>& trace);
   // ApplyGogUpdate with the install scripts, its outcome as a Result.
   Result Apply(const GameId& id, const std::string& root, const std::atomic<bool>& cancel);
   // A token now: false with `result` saying why the job stops or waits. `game` starts the log line.
-  bool SessionReady(const std::atomic<bool>& cancel, const std::string& game, Result* result);
+  // A refresh that can't reach GOG is noted in `trace` (whether the resolver failed).
+  bool SessionReady(const std::atomic<bool>& cancel, const std::string& game, Result* result, NetworkTrace& trace);
   // Whether a download's error ends the run, with `result` saying how; kNone goes on.
   bool Stopped(gog::GogInstaller::Outcome::Error error, const std::atomic<bool>& cancel, Result* result);
-  gog::GogInstaller MakeInstaller();
+  // After a run of the game ends with `result`: NetworkStops::Count with GOG's wording.
+  void CountNetworkStop(const GameId& id, const std::string& game, NetworkTrace& trace, Result* result);
+  // The installer, its requests noted in `trace` and each chunk or range it downloads counted there.
+  gog::GogInstaller MakeInstaller(std::shared_ptr<NetworkTrace> trace);
   // Each of `products`' goggame-<id>.script at the top of `root`, once with its copies.
   void RunScripts(const std::string& game, const std::string& root, const std::vector<std::uint64_t>& products,
                   const std::string& gog_language);
@@ -172,6 +194,8 @@ class GogInstallRunner final : public installs::InstallRunner {
 
   mutable std::mutex endpoint_mutex_;
   std::string endpoint_;  // the last chunk's endpoint name; empty before one
+
+  NetworkStops network_stops_;
 };
 
 }  // namespace playden::stores
