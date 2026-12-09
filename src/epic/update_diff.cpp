@@ -84,36 +84,47 @@ std::uint64_t InstalledFiles::Removed(const std::unordered_set<std::string>& kep
 
 UpdateMeasure MeasureUpdate(const Manifest& manifest, const InstalledFiles& installed, const std::atomic<bool>& cancel,
                             const std::vector<std::string>* selected_tags) {
+  return MeasureUpdate(std::vector<const Manifest*>{&manifest}, installed, cancel, selected_tags);
+}
+
+UpdateMeasure MeasureUpdate(const std::vector<const Manifest*>& manifests, const InstalledFiles& installed,
+                            const std::atomic<bool>& cancel, const std::vector<std::string>* selected_tags) {
   UpdateMeasure out;
   std::unordered_map<Guid, std::uint64_t, GuidHash> chunk_bytes;
-  chunk_bytes.reserve(manifest.chunks.size());
-  for (const auto& chunk : manifest.chunks) chunk_bytes.emplace(chunk.guid, chunk.file_size);
+  for (const auto* manifest : manifests)
+    for (const auto& chunk : manifest->chunks) chunk_bytes.emplace(chunk.guid, chunk.file_size);
   std::unordered_set<Guid, GuidHash> counted;
   std::unordered_set<std::string> kept;
-  // Two spellings of one path are one file on the drive: the install keeps the last one, so that is the one sized.
-  const auto indices = SelectManifestFileIndices(manifest, selected_tags);
-  std::unordered_map<std::string, std::size_t> last;
-  for (const auto index : indices) {
-    if (const auto path = NormalizePath(manifest.files[index].filename)) last[FoldCase(*path)] = index;
-  }
-  for (const auto index : indices) {
-    if (cancel.load()) {
-      out.canceled = true;
-      return out;
+  // Two spellings of one path are one file on the drive: the install keeps the last one (a later manifest's over an
+  // earlier one's, as the plan merges them), so that is the one sized.
+  std::vector<std::vector<std::size_t>> indices;
+  std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> last;
+  for (std::size_t m = 0; m < manifests.size(); ++m) {
+    indices.push_back(SelectManifestFileIndices(*manifests[m], m == 0 ? selected_tags : nullptr));
+    for (const auto index : indices.back()) {
+      if (const auto path = NormalizePath(manifests[m]->files[index].filename)) last[FoldCase(*path)] = {m, index};
     }
-    const auto& file = manifest.files[index];
-    const auto path = NormalizePath(file.filename);
-    if (!path) continue;
-    const auto key = FoldCase(*path);
-    if (last.at(key) != index) continue;
-    kept.insert(key);
-    out.install_bytes += file.file_size;
-    if (installed.Unchanged(*path, file.file_size, file.sha1)) continue;
-    ++out.changed;
-    out.staged_bytes += file.file_size;
-    for (const auto& part : file.chunk_parts) {
-      if (!counted.insert(part.guid).second) continue;
-      if (const auto found = chunk_bytes.find(part.guid); found != chunk_bytes.end()) out.download_bytes += found->second;
+  }
+  for (std::size_t m = 0; m < manifests.size(); ++m) {
+    for (const auto index : indices[m]) {
+      if (cancel.load()) {
+        out.canceled = true;
+        return out;
+      }
+      const auto& file = manifests[m]->files[index];
+      const auto path = NormalizePath(file.filename);
+      if (!path) continue;
+      const auto key = FoldCase(*path);
+      if (last.at(key) != std::make_pair(m, index)) continue;
+      kept.insert(key);
+      out.install_bytes += file.file_size;
+      if (installed.Unchanged(*path, file.file_size, file.sha1)) continue;
+      ++out.changed;
+      out.staged_bytes += file.file_size;
+      for (const auto& part : file.chunk_parts) {
+        if (!counted.insert(part.guid).second) continue;
+        if (const auto found = chunk_bytes.find(part.guid); found != chunk_bytes.end()) out.download_bytes += found->second;
+      }
     }
   }
   out.removed = installed.Removed(kept);
@@ -134,6 +145,16 @@ std::uint64_t UpdateTarget(std::string_view build_version, std::string_view mani
   mix(std::string_view("\n", 1));
   mix(manifest_sha1);
   return hash == 0 ? 1 : hash;
+}
+
+std::uint64_t UpdateTarget(std::string_view build_version, std::string_view manifest_sha1,
+                           const std::vector<DlcBuildId>& dlc) {
+  if (dlc.empty()) return UpdateTarget(build_version, manifest_sha1);
+  std::string text(build_version);
+  text += '\n';
+  text += manifest_sha1;
+  for (const auto& d : dlc) text += "\n" + d.catalog_item_id + "\t" + d.build_version + "\t" + d.manifest_sha1;
+  return UpdateTarget(text, "dlc");
 }
 
 }  // namespace playden::epic

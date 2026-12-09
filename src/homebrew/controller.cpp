@@ -3109,37 +3109,7 @@ void Controller::TickInstalls() {
     installed.push_back({game.id, game.install_bytes, game.volume_id, game.available, game.finished_at});
     // An Epic game installed in one language's files: the Language sheet starts from it (#1484).
     if (game.record && game.record->epic && game.record->epic->by_language) installed.back().language = game.record->language;
-    // What Manage DLC starts from: the DLC whose depots the install holds, and the ones the player turned off. A Steam
-    // record says so by its depots' owners, a GOG one by its products (the base game first) and its "excluded" list.
-    if (game.record && game.id.store == Store::kSteam) {
-      auto& live = installed.back();
-      live.dlc_known = true;
-      for (const auto dlc : game.record->excluded_dlc)
-        if (dlc != 0) live.excluded_dlc.push_back(GameId::Steam(dlc));
-      for (const auto& depot : game.record->depots) {
-        if (depot.owner == 0 || depot.owner == game.record->app_id) continue;
-        const auto owner = GameId::Steam(depot.owner);
-        if (std::find(live.installed_dlc.begin(), live.installed_dlc.end(), owner) == live.installed_dlc.end())
-          live.installed_dlc.push_back(owner);
-      }
-    } else if (game.record && game.record->gog && game.id.store == Store::kGog) {
-      auto& live = installed.back();
-      const auto& gog = *game.record->gog;
-      live.dlc_known = true;
-      const auto base = game.id.gog_product();
-      for (std::size_t i = 1; i < gog.products.size(); ++i) {
-        const auto dlc = GameId::Gog(gog.products[i]);
-        if (!dlc.valid() || gog.products[i] == base) continue;
-        if (std::find(live.installed_dlc.begin(), live.installed_dlc.end(), dlc) == live.installed_dlc.end())
-          live.installed_dlc.push_back(dlc);
-      }
-      for (const auto product : gog.excluded) {
-        const auto dlc = GameId::Gog(product);
-        if (!dlc.valid() || product == base) continue;
-        if (std::find(live.excluded_dlc.begin(), live.excluded_dlc.end(), dlc) == live.excluded_dlc.end())
-          live.excluded_dlc.push_back(dlc);
-      }
-    }
+    if (game.record) ApplyRecordDlc(game.id, *game.record, &installed.back());
   }
   std::vector<LiveCompletedDownload> completed;
   for (const auto& finished : snapshot.completed)
@@ -3147,6 +3117,47 @@ void Controller::TickInstalls() {
                          finished.updated});
   model_.UpdateInstalls(jobs, installed, completed);
 }
+// What Manage DLC starts from: the DLC whose depots the install holds, and the ones the player turned off. A Steam
+// record says so by its depots' owners, a GOG one by its products (the base game first) and its "excluded" list, an
+// Epic one by its selected and excluded DLC (#1483).
+void ApplyRecordDlc(const GameId& id, const installs::InstalledRecord& record, LiveInstalledGame* live) {
+  const auto add = [](std::vector<GameId>* list, const GameId& dlc) {
+    if (std::find(list->begin(), list->end(), dlc) == list->end()) list->push_back(dlc);
+  };
+  if (id.store == Store::kSteam) {
+    live->dlc_known = true;
+    for (const auto dlc : record.excluded_dlc)
+      if (dlc != 0) add(&live->excluded_dlc, GameId::Steam(dlc));
+    for (const auto& depot : record.depots) {
+      if (depot.owner == 0 || depot.owner == record.app_id) continue;
+      add(&live->installed_dlc, GameId::Steam(depot.owner));
+    }
+  } else if (record.gog && id.store == Store::kGog) {
+    const auto& gog = *record.gog;
+    live->dlc_known = true;
+    const auto base = id.gog_product();
+    for (std::size_t i = 1; i < gog.products.size(); ++i) {
+      const auto dlc = GameId::Gog(gog.products[i]);
+      if (dlc.valid() && gog.products[i] != base) add(&live->installed_dlc, dlc);
+    }
+    for (const auto product : gog.excluded) {
+      const auto dlc = GameId::Gog(product);
+      if (dlc.valid() && product != base) add(&live->excluded_dlc, dlc);
+    }
+  } else if (record.epic && id.store == Store::kEpic) {
+    const auto& epic = *record.epic;
+    live->dlc_known = true;
+    for (const auto& value : epic.selected_dlc) {
+      const auto dlc = GameId::Epic(value);
+      if (dlc.valid() && dlc != id) add(&live->installed_dlc, dlc);
+    }
+    for (const auto& value : epic.excluded_dlc) {
+      const auto dlc = GameId::Epic(value);
+      if (dlc.valid() && dlc != id) add(&live->excluded_dlc, dlc);
+    }
+  }
+}
+
 void Controller::TickStoreDetails() {
   if (!store_details_) return;
   // The store is public: a game's description is asked for when its details open.

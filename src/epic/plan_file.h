@@ -48,6 +48,24 @@ inline constexpr std::uint64_t kMaxPartsPerFile = 1u << 20;
 // source and manifest feature level are kept once per file. A v1 plan doesn't parse: the install plans again.
 inline constexpr int kPlanVersion = 2;
 
+// A DLC whose manifest the plan merges over the base game's (#1483): its build's identity, so a resume or an update
+// reuses the plan only while Epic names the same DLC builds. Written as one `S` line each after the header, only when
+// the plan has DLC, so a plan without DLC reads as before (an older Playden can't read a plan with DLC: it plans
+// again, or for an update hashes the files).
+struct PlanSource {
+  std::string catalog_item_id;  // 32 lowercase hex
+  std::string app_name;
+  std::string namespace_id;
+  std::string build_version;
+  std::string manifest_sha1;  // 40 lowercase hex
+  bool operator==(const PlanSource& o) const {
+    return catalog_item_id == o.catalog_item_id && app_name == o.app_name && namespace_id == o.namespace_id &&
+           build_version == o.build_version && manifest_sha1 == o.manifest_sha1;
+  }
+  bool operator!=(const PlanSource& o) const { return !(*this == o); }
+};
+inline constexpr std::size_t kMaxPlanSources = 256;
+
 struct PlanHeader {
   int version = kPlanVersion;
   std::string build_version;
@@ -57,6 +75,7 @@ struct PlanHeader {
   std::string catalog_item_id;  // 32 lowercase hex
   std::uint64_t total_install_bytes = 0;
   std::uint64_t total_download_bytes = 0;
+  std::vector<PlanSource> dlc;  // sorted by catalog_item_id, each once; never the base game
 };
 
 // One slice of a chunk in a file. Fixed size, no heap: a 100 GB game has about 100,000 of them.
@@ -100,6 +119,12 @@ PlanLayout UpdateLayout(const std::string& root);
 
 std::string FormatHeaderLine(const PlanHeader& header);
 bool ParseHeaderLine(std::string_view line, PlanHeader* out);
+// The header's `S` lines (none without DLC), and one parsed into `out`'s dlc.
+std::string FormatSourceLines(const PlanHeader& header);
+bool ParseSourceLine(std::string_view line, PlanHeader* out);
+// A DLC build a plan's `S` line and the install record can carry: a catalog item ID, a build version (at most 256 bytes),
+// the manifest's SHA-1, an app name and a namespace, none with a tab or a control character.
+bool IsValidPlanSource(const PlanSource& source);
 
 std::string FormatEntryText(const PlanEntry& entry);
 

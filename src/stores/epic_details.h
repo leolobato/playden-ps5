@@ -20,6 +20,18 @@
 // under way (.playden-update/update.json) is not measured. Answers are kept on the worker by the folder, the record's
 // build and the new one, so measuring again asks Epic nothing.
 //
+// Owned DLC (#1483): the game's owned DLC with a Windows build (epic::OwnedDlcAssets; an installed game's record's DLC
+// count too) are fetched as an install would take them: each one's live build and manifest, its title from the catalog
+// cache or Epic (none when Epic doesn't describe it).
+// - dlc: one entry per such DLC, by catalog item ID, with its own manifest's sizes (on by default, as Epic installs owned
+//   DLC). download_bytes and install_bytes count the base game and every DLC an install takes (an installed game's
+//   leave out the DLC its record left out). Epic not answering for a DLC leaves `dlc` empty and the sizes the base
+//   game's ("details dlc result=failed"); a later refresh fills it.
+// - An installed game: update.newer also when a DLC it holds has another build now, or one it would take is new;
+//   update.new_dlc when an owned DLC with files is in neither the record's selected nor its excluded DLC. update.target
+//   names the base build and the DLC builds the update installs (epic::UpdateTarget).
+// - Measure merges those DLC's manifests over the base game's (epic::MeasureUpdate), as the update's plan does.
+//
 // The catalog item cache is read and written without waiting for the effective UID (CatalogCache::LoadIfFree): while
 // the runtime worker holds it for a batch, a page asks Epic for the item instead ("details catalog cache=busy").
 //
@@ -28,6 +40,7 @@
 
 #include "epic/catalog_cache.h"
 #include "epic/http.h"
+#include "epic/manifest.h"
 #include "epic/session.h"
 #include "installs/install_record.h"
 #include "stores/details_source.h"
@@ -104,6 +117,22 @@ class EpicDetailsSource final : public DetailsSource {
   void Run();
   void EnsureTransport();
   GameDetails Fetch(const GameId& id, std::uint64_t generation, const std::atomic<bool>& cancel);
+  // An owned DLC with a live build, its title (may be empty) and, when kept, its parsed manifest.
+  struct LiveDlc {
+    epic::Asset asset;
+    std::string title;
+    std::string build_version;
+    std::string manifest_sha1;
+    std::uint64_t download_bytes = 0;
+    std::uint64_t install_bytes = 0;
+    std::unique_ptr<epic::Manifest> manifest;
+  };
+  // The owned DLC of `catalog`'s game without `excluded` (see the top), in catalog item ID order; false when Epic
+  // didn't answer for one of them, or (`too_big`) when the manifests to keep pass kMaxKeptDlcManifestBytes.
+  static constexpr std::size_t kMaxKeptDlcManifestBytes = 16u * 1024 * 1024;
+  bool FetchLiveDlc(const epic::CatalogItem& catalog, const std::vector<std::string>& excluded,
+                    const std::vector<std::string>& known, bool keep_manifests, const std::atomic<bool>& cancel,
+                    std::vector<LiveDlc>* out, bool* too_big = nullptr);
   steam::MeasuredSize MeasureUpdate(const steam::SizeRequest& request, std::uint64_t generation,
                                     const std::atomic<bool>& cancel);
   // A token, with the owned assets read for it (one retry after a 401); `status` says why not.
@@ -143,6 +172,8 @@ class EpicDetailsSource final : public DetailsSource {
   bool transport_made_ = false;
   std::uint64_t assets_session_gen_ = 0;
   std::map<std::string, epic::Asset> assets_by_catalog_;
+  // Set by CheckInstalled: the owned assets are read again, so a check sees DLC bought since the last one (#1483).
+  std::atomic<bool> assets_stale_{false};
   // The build Epic last named for each game (by catalog item ID), by a fetch or a measure.
   std::map<std::string, std::string> latest_builds_;
   // Measured updates, by the folder, the record's build and the new one; for measured_generation_ only.

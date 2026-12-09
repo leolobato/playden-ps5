@@ -399,7 +399,9 @@ bool MoveIfPresent(const std::string& from, const std::string& to) {
 
 // The new build's manifest (named by its SHA-1) moved into the live manifests folder; the other builds' manifests
 // there go. Only when the work folder still has it: a finish carried on after the move finds it in place.
-bool MoveManifests(const std::string& from, const std::string& to, const std::string& keep) {
+// The new plan's manifests (the base game's and each DLC's, #1483, by SHA-1) go into place; any other goes.
+bool MoveManifests(const std::string& from, const std::string& to, const std::vector<std::string>& keep) {
+  const auto kept = [&keep](const std::string& name) { return std::find(keep.begin(), keep.end(), name) != keep.end(); };
   if (!Present(from)) return true;
   if (!IsDirectory(from) || !EnsureFolder(to)) return false;
   std::vector<std::string> names;
@@ -407,17 +409,17 @@ bool MoveManifests(const std::string& from, const std::string& to, const std::st
   for (const auto& name : names) {
     const auto source = Join(from, name);
     if (!IsRegular(source)) continue;  // the sweep at the end takes it
-    if (name == keep) {
+    if (kept(name)) {
       if (std::rename(source.c_str(), Join(to, name).c_str()) != 0) return false;
     } else if (std::remove(source.c_str()) != 0 && errno != ENOENT) {
       return false;
     }
   }
-  if (keep.empty() || !IsRegular(Join(to, keep))) return true;
+  if (keep.empty() || !IsRegular(Join(to, keep.front()))) return true;
   names.clear();
   if (!Names(to, &names)) return true;
   for (const auto& name : names)
-    if (name != keep && IsRegular(Join(to, name))) std::remove(Join(to, name).c_str());
+    if (!kept(name) && IsRegular(Join(to, name))) std::remove(Join(to, name).c_str());
   return true;
 }
 
@@ -445,8 +447,19 @@ bool EpicUpdateStaged(const std::string& root) {
   const auto record = installs::ReadInstallRecord(Join(work, kEpicUpdateRecordName));
   if (!record || !record->epic) return false;
   const auto header = epic::ReadPlanHeader(epic::UpdateLayout(root).plan);
-  return header && header->build_version == record->epic->build_version &&
-         header->manifest_sha1 == record->epic->manifest_sha1;
+  if (!header || header->build_version != record->epic->build_version ||
+      header->manifest_sha1 != record->epic->manifest_sha1 || header->catalog_item_id != record->epic->catalog_item_id)
+    return false;
+  // The same DLC builds as the plan staged (#1483): a record from another staging is not put in place.
+  const auto& builds = record->epic->dlc_builds;
+  if (builds.size() != header->dlc.size()) return false;
+  for (std::size_t i = 0; i < builds.size(); ++i) {
+    if (builds[i].catalog_item_id != header->dlc[i].catalog_item_id ||
+        builds[i].build_version != header->dlc[i].build_version ||
+        builds[i].manifest_sha1 != header->dlc[i].manifest_sha1)
+      return false;
+  }
+  return true;
 }
 
 bool EpicUpdateFoldersClear(const std::string& root) {
@@ -636,11 +649,14 @@ EpicApplyResult ApplyEpicUpdate(const std::string& root, const std::atomic<bool>
   const auto work_epic = Join(work, kWorkEpicDir);
   const auto live_epic = Join(root, epic::kEpicDirName);
   if (!EnsureFolder(live_epic)) return fail(Error::kStorage);
-  std::string keep;
+  std::vector<std::string> keep;  // the base game's first
   {
     const auto staged_plan = Join(work_epic, "plan");
     const auto header = epic::ReadPlanHeader(Present(staged_plan) ? staged_plan : Join(root, epic::kPlanPath));
-    if (header) keep = header->manifest_sha1;
+    if (header) {
+      keep.push_back(header->manifest_sha1);
+      for (const auto& dlc : header->dlc) keep.push_back(dlc.manifest_sha1);
+    }
   }
   // The plan's language goes with it (epic/installer.cpp), ahead of it as when it was saved.
   if (!MoveIfPresent(Join(work_epic, "plan.language"), Join(root, std::string(epic::kPlanPath) + ".language")) ||

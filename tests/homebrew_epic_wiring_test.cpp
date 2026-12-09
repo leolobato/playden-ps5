@@ -117,6 +117,30 @@ int main(int argc, char** argv) {
   std::filesystem::create_directories(logs_root);
   std::filesystem::create_directories(art_root);
 
+  // 0. Manage DLC starts from an Epic install record's DLC (#1483): the selected ones are installed, the excluded ones
+  //    turned off; a record without the epic object, or of another store's game, says nothing about Epic DLC.
+  {
+    const GameId game = GameId::Epic(kEpicGameA);
+    installs::InstalledRecord record;
+    installs::EpicRecord epic;
+    epic.catalog_item_id = kEpicGameA;
+    epic.selected_dlc = {"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", kEpicGameA};
+    epic.excluded_dlc = {"cccccccccccccccccccccccccccccccc", "not-an-id"};
+    record.epic = epic;
+    LiveInstalledGame live;
+    ApplyRecordDlc(game, record, &live);
+    CHECK(live.dlc_known);
+    CHECK((live.installed_dlc == std::vector<GameId>{GameId::Epic("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"),
+                                                     GameId::Epic("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")}));
+    CHECK((live.excluded_dlc == std::vector<GameId>{GameId::Epic("cccccccccccccccccccccccccccccccc")}));
+    LiveInstalledGame none;
+    ApplyRecordDlc(game, installs::InstalledRecord{}, &none);
+    CHECK(!none.dlc_known && none.installed_dlc.empty());
+    LiveInstalledGame gog;
+    ApplyRecordDlc(GameId::Gog(1900000001), record, &gog);
+    CHECK(!gog.dlc_known);
+  }
+
   // 1. Disabled + stay_signed_in=false deletes any leftover session file and makes nothing.
   {
     epic::SessionStore seed({user_root.string(), true, {}});

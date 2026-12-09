@@ -192,6 +192,8 @@ int main(int argc, char** argv) {
       return Json(200,
                   R"({"22222222222222222222222222222222":{"id":"22222222222222222222222222222222","namespace":"ns2","title":"Maneater","description":"Eat, explore and evolve.","categories":[{"path":"games"}],"customAttributes":{"OwnershipToken":{"value":"true"}}}})");
     }
+    // The DLC (its catalog item names Game1 as main game) has no build to install: Game1's sizes are its own.
+    if (req.url.find("/catalogItem/33333333333333333333333333333333/") != std::string::npos) return Json(404, "{}");
     if (req.url.find("/launcher/api/public/assets/v2/platform/Windows/namespace/ns1/") != std::string::npos ||
         req.url.find("/launcher/api/public/assets/v2/platform/Windows/namespace/ns2/") != std::string::npos) {
       return Json(200, std::string(R"({"elements":[{"appName":"Game1App","buildVersion":"1.2.3","hash":")") +

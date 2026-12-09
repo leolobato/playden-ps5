@@ -106,6 +106,25 @@ struct DownloadBytesResult {
   Bytes bytes;
 };
 
+// The owned DLC of the game `catalog` describes that have files to install (#1483): the Windows assets of the catalog
+// items its dlcItemList names (a DLC with nothing to download, entitlement-only, has no asset), one per item (the
+// first app name), sorted by catalog item ID, without the ones `excluded` names. An item `known` names (the DLC an
+// install already holds) counts as the game's DLC too when the catalog's list lacks it, so an update never deletes an
+// owned DLC because the list changed. At most kMaxOwnedDlc.
+// The launch configuration names at most 64 DLC (epic-launch's ELC_MAX_DLC): an install holds no more.
+inline constexpr std::size_t kMaxOwnedDlc = 64;
+std::vector<Asset> OwnedDlcAssets(const CatalogItem& catalog, const std::vector<Asset>& assets,
+                                  const std::vector<std::string>& excluded = {},
+                                  const std::vector<std::string>& known = {});
+
+// A game's dlcItemList may leave DLC out: a DLC also says which game it belongs to, in its own catalog item's
+// mainGameItem (Legendary goes by that alone), and shares the game's namespace. The owned assets to ask about: the ones in
+// the game's namespace (`namespace_id`, its asset's) other than the game and the DLC its list names, one per item, sorted by catalog item ID, at most
+// kMaxOwnedDlc. One whose catalog item names the game as its main game (IsDlcOf) is its DLC: pass it in `known`.
+std::vector<Asset> UnlistedDlcCandidates(const CatalogItem& catalog, std::string_view namespace_id,
+                                         const std::vector<Asset>& assets);
+bool IsDlcOf(const CatalogItem& item, const CatalogItem& game);
+
 // Only Epic's HTTPS image CDN hosts are accepted for artwork URLs.
 bool IsAllowedEpicImageUrl(std::string_view url);
 

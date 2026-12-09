@@ -24,6 +24,17 @@
 //   their journal (keyed by the new plan's index): unchanged files cost nothing. The space check, progress and
 //   download_bytes count the staged files only (held is 0). Nothing staged is kNone at once.
 // kCanceled, kSignedOut and kNetwork keep the journal and the staging folder for the next run.
+//
+// Owned DLC (#1483): the DLC epic::OwnedDlcAssets names for the game's catalog item, without Target::excluded_dlc, are
+// installed with it. Each DLC's live build (its own ManifestLocation and manifest) is merged over the base game's into
+// the one plan, in catalog item ID order (a path two of them place: the last one's file), each file keeping its
+// source's ID (PlanEntry::source_id) so its chunks come from that source's CDN links, refreshed per source. The plan
+// header names each DLC's build (PlanSource): a saved plan is reused only while Epic names the base build and the same
+// DLC builds, so another DLC choice or a DLC update plans again (an update then stages what changed: a DLC turned on
+// downloads, one turned off is deleted when the update is put in place). A DLC Epic has no live build for (404) is left
+// out (Outcome::dlc_skipped); any other failure to fetch a DLC's location or manifest stops the run as the base game's
+// would, so an update never deletes a DLC for want of an answer. The launch program and the prerequisite come from the
+// base game's manifest only.
 
 #include "epic/chunk_fetch.h"
 #include "epic/client_config.h"
@@ -78,6 +89,10 @@ class EpicInstaller {
     std::string language;
     // Stage an update of the game installed at `root` (see the top of this file) instead of installing.
     bool update = false;
+    // The owned DLC (catalog item IDs, 32 lowercase hex) left out: every other one is installed (see the top).
+    std::vector<std::string> excluded_dlc;
+    // The DLC the game holds now (an update: the record's): owned, they count as its DLC (epic::OwnedDlcAssets).
+    std::vector<std::string> known_dlc;
   };
 
   struct Progress {
@@ -100,6 +115,7 @@ class EpicInstaller {
       kNotOwned,
       kPartnerLauncher,
       kChunkUnavailable,  // a chunk every CDN says is missing, or still refused after the links were refreshed
+      kDlcUnavailable,    // a DLC the install holds (Target::known_dlc, not left out) has no build for this account
     };
     Error error = Error::kProtocol;
     std::uint64_t install_bytes = 0;
@@ -124,6 +140,10 @@ class EpicInstaller {
     bool by_language = false;
     std::string language;
     std::vector<std::string> install_tags;
+    // The DLC the plan holds, as its header names them (sorted by catalog item ID), and the owned DLC Epic has no
+    // live build for.
+    std::vector<PlanSource> dlc;
+    std::size_t dlc_skipped = 0;
     // An update's (Target::update): the staged list's files, their sizes, the installed files the new build lacks,
     // and the disk files hashed for want of an installed plan.
     std::uint64_t staged_files = 0;

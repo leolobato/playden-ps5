@@ -217,4 +217,26 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_test(NAME epic_update_native_policy COMMAND epic_update_native_policy_test
         "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
         "${CMAKE_CURRENT_BINARY_DIR}/epic_update_native_policy.tmp")
+    add_executable(epic_dlc_test "${CMAKE_SOURCE_DIR}/tests/epic_dlc_test.cpp")
+    target_link_libraries(epic_dlc_test PRIVATE playden_epic_store)
+    add_test(NAME epic_dlc COMMAND epic_dlc_test
+        "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
+        "${CMAKE_CURRENT_BINARY_DIR}/epic_dlc.tmp")
+
+    add_executable(epic_dlc_native_policy_test
+        "${CMAKE_SOURCE_DIR}/tests/epic_dlc_test.cpp"
+        "${CMAKE_SOURCE_DIR}/src/stores/epic_details.cpp"
+        "${CMAKE_SOURCE_DIR}/src/stores/epic_install.cpp"
+        "${CMAKE_SOURCE_DIR}/src/stores/epic_update.cpp"
+        ${playden_epic_sources}
+        "${CMAKE_SOURCE_DIR}/src/platform/managed_directory.cpp")
+    target_include_directories(epic_dlc_native_policy_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_compile_features(epic_dlc_native_policy_test PRIVATE cxx_std_17)
+    target_compile_definitions(epic_dlc_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1)
+    target_link_libraries(epic_dlc_native_policy_test PRIVATE playden_steam_cm playden_steam_core
+        playden_storage playden_library playden_steam_http playden_steam_protocol playden_runtime_artifact_hash
+        playden_miniz playden_curl_8_22 Threads::Threads)
+    add_test(NAME epic_dlc_native_policy COMMAND epic_dlc_native_policy_test
+        "${CMAKE_SOURCE_DIR}/runtime/epic-launch/epic-launch.exe"
+        "${CMAKE_CURRENT_BINARY_DIR}/epic_dlc_native_policy.tmp")
 endif()

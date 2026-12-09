@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <limits>
@@ -56,6 +57,7 @@ const char* InstallerFailure(Error error) {
     case Error::kNotOwned: return "Epic says this account doesn't own this game.";
     case Error::kPartnerLauncher: return EpicInstallRunner::kPartnerLauncherUnsupported;
     case Error::kChunkUnavailable: return EpicInstallRunner::kChunkUnavailable;
+    case Error::kDlcUnavailable: return EpicInstallRunner::kDlcUnavailable;
     case Error::kNone:
     case Error::kCanceled:
     case Error::kSignedOut: break;
@@ -77,6 +79,7 @@ const char* ErrorName(Error error) {
     case Error::kNotOwned: return "not_owned";
     case Error::kPartnerLauncher: return "partner_launcher";
     case Error::kChunkUnavailable: return "chunk_unavailable";
+    case Error::kDlcUnavailable: return "dlc_unavailable";
   }
   return "protocol";
 }
@@ -163,16 +166,16 @@ bool IsRegularFile(const std::string& path) {
   return ::lstat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode);
 }
 
-// The install record of a finished download: the build, its size, file count, launch and file selection from `outcome`,
-// its language (the one the files were chosen in, else the one given), and for an update the installed record's DLC
-// (`kept`).
+// The install record of a finished download: the build, its size, file count, launch, file selection and DLC from
+// `outcome`, the DLC left out (`excluded`), and its language (the one the files were chosen in, else the one given).
 std::string RecordText(const GameId& id, const epic::EpicInstaller::Outcome& outcome, const std::string& language,
-                       const installs::EpicRecord* kept) {
+                       const std::vector<std::string>& excluded) {
   installs::EpicRecord epic_rec;
-  if (kept) {
-    epic_rec.selected_dlc = kept->selected_dlc;
-    epic_rec.excluded_dlc = kept->excluded_dlc;
+  for (const auto& dlc : outcome.dlc) {
+    epic_rec.selected_dlc.push_back(dlc.catalog_item_id);
+    epic_rec.dlc_builds.push_back({dlc.catalog_item_id, dlc.build_version, dlc.manifest_sha1});
   }
+  epic_rec.excluded_dlc = excluded;
   // The files the plan chose: by its language, or every file.
   epic_rec.by_language = outcome.by_language;
   epic_rec.install_tags = outcome.install_tags;
@@ -202,6 +205,22 @@ std::string RecordText(const GameId& id, const epic::EpicInstaller::Outcome& out
 }
 
 }  // namespace
+
+std::vector<std::string> EpicExcludedDlc(const installs::InstallOptions& options, bool update,
+                                         const installs::EpicRecord* record) {
+  std::vector<std::string> excluded;
+  for (const auto& dlc : options.excluded_dlc)
+    if (dlc.store == Store::kEpic && dlc.valid()) excluded.push_back(dlc.value);
+  if (update && !options.dlc_choice && record)
+    excluded.insert(excluded.end(), record->excluded_dlc.begin(), record->excluded_dlc.end());
+  if (record) {
+    const auto& base = record->catalog_item_id;
+    excluded.erase(std::remove(excluded.begin(), excluded.end(), base), excluded.end());
+  }
+  std::sort(excluded.begin(), excluded.end());
+  excluded.erase(std::unique(excluded.begin(), excluded.end()), excluded.end());
+  return excluded;
+}
 
 EpicInstallRunner::EpicInstallRunner(epic::Session& session, std::function<epic::Transport()> make_transport,
                                      std::function<std::string()> content_language, std::string launcher_exe_path,
@@ -375,6 +394,9 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
   target.root = root;
   // Only that language's files when the build's install tags name languages (#1484).
   target.language = steam_language;
+  target.excluded_dlc = EpicExcludedDlc(options, /*update=*/false, nullptr);
+  target.excluded_dlc.erase(std::remove(target.excluded_dlc.begin(), target.excluded_dlc.end(), id.value),
+                            target.excluded_dlc.end());
 
   auto installer = MakeInstaller(trace);
   const auto outcome = installer.Run(
@@ -389,11 +411,12 @@ installs::InstallRunner::Result EpicInstallRunner::Run(
     return result;
   }
   CountNetworkStop(ToKey(id), game, *trace, &result);
-  return Finish(id, root, steam_language, outcome);
+  return Finish(id, root, steam_language, target.excluded_dlc, outcome);
 }
 
 installs::InstallRunner::Result EpicInstallRunner::Finish(const GameId& id, const std::string& root,
                                                           const std::string& steam_language,
+                                                          const std::vector<std::string>& excluded,
                                                           const epic::EpicInstaller::Outcome& outcome) {
   Result result;
   const std::string game = "epic install game=" + ToKey(id);
@@ -407,7 +430,7 @@ installs::InstallRunner::Result EpicInstallRunner::Finish(const GameId& id, cons
     }
   }
 
-  const std::string record_json = RecordText(id, outcome, steam_language, nullptr);
+  const std::string record_json = RecordText(id, outcome, steam_language, excluded);
   if (!WriteSynced(root, root + "/" + installs::kInstallRecordName, record_json)) {
     Log(game + " step=record result=failed");
     result.failure = InstallerFailure(Error::kStorage);
@@ -417,7 +440,7 @@ installs::InstallRunner::Result EpicInstallRunner::Finish(const GameId& id, cons
     Log(game + " step=cleanup result=warn");
   }
   Log(game + " step=record result=ok files=" + std::to_string(outcome.files) +
-      " bytes=" + std::to_string(outcome.install_bytes));
+      " bytes=" + std::to_string(outcome.install_bytes) + " dlc=" + std::to_string(outcome.dlc.size()));
   result.ok = true;
   result.install_bytes = outcome.install_bytes;
   return result;
@@ -524,6 +547,19 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
   const std::string work = root + "/" + installs::kUpdateDirName;
   const std::string state_path = work + "/" + installs::kUpdateStateName;
   const std::string record_path = work + "/" + kEpicUpdateRecordName;
+  const auto excluded = EpicExcludedDlc(options, /*update=*/true, &*record->epic);
+  // A staging finished for another DLC choice is not put in place: planned again (with a session) for this one.
+  // Only in the game's own work folder (no link to another).
+  if (const auto staged = IsRealFolder(work) ? installs::ReadInstallRecord(record_path) : std::nullopt;
+      staged && staged->epic && staged->epic->excluded_dlc != excluded) {
+    Log(game + " step=plan result=dlc_changed");
+    if (std::remove(record_path.c_str()) == 0) {
+      SyncFolder(work);
+    } else if (errno != ENOENT) {
+      result.failure = InstallerFailure(Error::kStorage);
+      return result;
+    }
+  }
   installs::UpdateState staging_state;
   staging_state.phase = installs::UpdatePhase::kStaging;
   staging_state.language = language;
@@ -580,6 +616,8 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
     target.root = root;
     target.update = true;
     target.language = selection_language;
+    target.excluded_dlc = excluded;
+    target.known_dlc = record->epic->selected_dlc;
     auto installer = MakeInstaller(trace);
     const auto outcome = installer.Run(target, cancel, [&](const epic::EpicInstaller::Progress& p) {
       if (!downloading.exchange(true) && step) step(InstallStep::kDownloading);
@@ -602,9 +640,9 @@ installs::InstallRunner::Result EpicInstallRunner::RunUpdate(
     if (stopped) return result;
 
     // (c) The new record, before the phase leaves staging: an apply that is interrupted finishes from it.
-    const bool written = WriteSynced(work, record_path, RecordText(id, outcome, language, &*record->epic));
+    const bool written = WriteSynced(work, record_path, RecordText(id, outcome, language, excluded));
     Log(game + " step=record result=" + (written ? "ok" : "failed") + " files=" + std::to_string(outcome.files) +
-        " bytes=" + std::to_string(outcome.install_bytes));
+        " bytes=" + std::to_string(outcome.install_bytes) + " dlc=" + std::to_string(outcome.dlc.size()));
     if (!written) {
       result.failure = InstallerFailure(Error::kStorage);
       return result;

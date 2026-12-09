@@ -20,6 +20,13 @@
 // (d) checks every folder the new build needs can be made (a file the game wrote in the way fails the update while
 //     the game is still playable), then asks `may_apply`: false waits with kWaitingForGame, everything staged;
 // (e) sets the phase to replacing, reports kApplying and ApplyEpicUpdate puts the files in place.
+// Owned DLC (#1483, epic/installer.h): an install takes every owned DLC with a build except the ones it leaves out
+// (EpicExcludedDlc); the record names the DLC installed (selected_dlc) with their builds (dlc_builds) and the ones left
+// out (excluded_dlc). An update leaves out the record's too, so a DLC turned off stays off, and takes a DLC bought since
+// (New DLC). Manage DLC's change (`options.dlc_choice`) is an update whose `options.excluded_dlc` alone is the choice:
+// on the same build a DLC turned on is staged and downloaded, and one only turned off stages nothing and the apply
+// deletes its files. An update staged in full for another choice (its work-folder record names other excluded DLC) is
+// planned again with a session rather than put in place ("step=plan result=dlc_changed").
 // A game whose folder is gone (its drive unplugged) fails at once and nothing is made where it was. DiscardUpdate
 // deletes a canceled update's work folder (DiscardEpicUpdate), refused once replacing has started.
 //
@@ -40,8 +47,15 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace playden::stores {
+
+// The DLC an Epic run leaves out (catalog item IDs, sorted, each once), as GogExcludedDlc does for GOG. An install: the
+// options' Epic DLC. An update: those and what the install `record` left out, so a DLC turned off stays off; one that
+// changes the game's DLC (`options.dlc_choice`, Manage DLC): the options' alone, which can turn DLC on again.
+std::vector<std::string> EpicExcludedDlc(const installs::InstallOptions& options, bool update,
+                                         const installs::EpicRecord* record);
 
 class EpicInstallRunner final : public installs::InstallRunner {
  public:
@@ -50,6 +64,9 @@ class EpicInstallRunner final : public installs::InstallRunner {
   static constexpr const char* kPartnerLauncherUnsupported =
       "Requires a third-party launcher that Playden can't run.";
   static constexpr const char* kChunkUnavailable = "Epic's download for this game is incomplete. Try again later.";
+  static constexpr const char* kDlcUnavailable =
+      "Epic doesn't offer a DLC this game has to this account. Turn it off in Manage DLC, or sign in to the account "
+      "that owns it.";
   // After kNetworkStopsBeforeFailing runs in a row stopped by the network with nothing downloaded between them, the
   // job stops waiting and says what was out of reach (#1476): the console's DNS, or Epic.
   static constexpr int kNetworkStopsBeforeFailing = NetworkStops::kStopsBeforeFailing;
@@ -80,8 +97,8 @@ class EpicInstallRunner final : public installs::InstallRunner {
                  const std::function<void(std::uint64_t done, std::uint64_t total, std::uint64_t held)>& progress,
                  const std::function<void(installs::InstallStep)>& step) override;
 
-  // The update described at the top. It keeps the installed language; `options` choose nothing (Epic updates have no
-  // choices yet).
+  // The update described at the top. It keeps the installed language; `options` choose only the DLC left out
+  // (EpicExcludedDlc), and with `dlc_choice` change the game's DLC.
   Result Update(const GameId& id, const std::string& root, const installs::InstallOptions& options,
                 const std::atomic<bool>& cancel,
                 const std::function<void(std::uint64_t done, std::uint64_t total, std::uint64_t held)>& progress,
@@ -98,7 +115,7 @@ class EpicInstallRunner final : public installs::InstallRunner {
              const std::atomic<bool>& cancel,
              const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress);
   Result Finish(const GameId& id, const std::string& root, const std::string& steam_language,
-                const epic::EpicInstaller::Outcome& outcome);
+                const std::vector<std::string>& excluded, const epic::EpicInstaller::Outcome& outcome);
   Result RunUpdate(const GameId& id, const std::string& root, const installs::InstallOptions& options,
                    const std::atomic<bool>& cancel,
                    const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,

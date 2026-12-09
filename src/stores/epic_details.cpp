@@ -4,6 +4,7 @@
 #include "epic/api.h"
 #include "epic/language_tags.h"
 #include "epic/manifest.h"
+#include "epic/plan_file.h"
 #include "epic/path_rules.h"
 #include "epic/update_diff.h"
 
@@ -13,6 +14,7 @@
 #include <cstdio>
 
 #include <algorithm>
+#include <optional>
 #include <string_view>
 #include <utility>
 
@@ -44,6 +46,14 @@ bool NormalizeRelativeLaunchExe(std::string_view raw, std::string* normalized) {
   if (out.empty()) return false;
   *normalized = std::move(out);
   return true;
+}
+
+// The builds an update installs, as the measure cache keys them: the base game's, then each DLC's.
+std::string BuildKey(const std::string& build_version, const std::string& sha1,
+                     const std::vector<epic::DlcBuildId>& dlc) {
+  std::string key = build_version + "\n" + sha1;
+  for (const auto& d : dlc) key += "\n" + d.catalog_item_id + "\t" + d.build_version + "\t" + d.manifest_sha1;
+  return key;
 }
 
 std::string JoinArguments(std::string_view a, std::string_view b) {
@@ -221,6 +231,7 @@ bool EpicDetailsSource::CheckInstalled(const std::vector<GameId>& ids, std::uint
     check_.account_generation = generation;
     check_.total = games.size();
     check_pending_ = std::move(games);
+    assets_stale_.store(true);
   }
   wake_.notify_all();
   return true;
@@ -344,7 +355,7 @@ void EpicDetailsSource::Run() {
 
 bool EpicDetailsSource::EnsureOwnedAssets(std::string_view access_token, std::uint64_t session_gen,
                                           const std::atomic<bool>& cancel, epic::ApiStatus* out_status) {
-  if (assets_session_gen_ == session_gen && !assets_by_catalog_.empty()) {
+  if (assets_session_gen_ == session_gen && !assets_by_catalog_.empty() && !assets_stale_.exchange(false)) {
     *out_status = epic::ApiStatus::kOk;
     return true;
   }
@@ -521,12 +532,6 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     return epic::MeasureManifestSelection(manifest, chosen.by_language ? &chosen.tags : nullptr);
   };
   const auto sizes = measure(language);
-  out.available = true;
-  out.windows_installable = true;
-  if (!installer_only) {
-    out.download_bytes = sizes.download_bytes;
-    out.install_bytes = sizes.install_bytes;
-  }
   if (auto languages = epic::ManifestLanguages(manifest); languages.size() >= 2) {
     AppVersion version;
     version.name = "public";
@@ -541,26 +546,254 @@ GameDetails EpicDetailsSource::Fetch(const GameId& id, std::uint64_t generation,
     out.versions.push_back(std::move(version));
     out.languages = std::move(languages);
   }
+  const std::string launch_command = manifest.meta.launch_command;
+  manifest = epic::Manifest{};
+  out.available = true;
+  out.windows_installable = true;
   out.install_dir = catalog->folder_name;
   LaunchOption launch;
   launch.executable = std::move(launch_exe);
-  launch.arguments = JoinArguments(manifest.meta.launch_command, catalog->additional_command_line);
+  launch.arguments = JoinArguments(launch_command, catalog->additional_command_line);
   out.launches.push_back(std::move(launch));
   Log(installer_only ? "details result=ok sizes=installer_only" : "details result=ok");
+
+  // The owned DLC an install takes (#1483): an installed game's record names the DLC it holds and left out.
+  std::vector<std::string> record_excluded, record_selected;
+  if (record && record->epic) {
+    record_excluded = record->epic->excluded_dlc;
+    record_selected = record->epic->selected_dlc;
+  }
+  std::vector<LiveDlc> dlc;
+  const bool dlc_known = FetchLiveDlc(*catalog, {}, record_selected, /*keep_manifests=*/false, cancel, &dlc);
+  if (!dlc_known && record) {
+    // An installed game's answer would say its DLC are gone or current: no answer, so the update list keeps what it had
+    // and the check counts as failed (asked again).
+    latest_builds_.erase(id.value);
+    out = GameDetails{};
+    out.id = id;
+    out.account_generation = generation;
+    out.failed = true;
+    Log("details result=dlc_failed");
+    return out;
+  }
+  if (!dlc_known) {
+    dlc.clear();
+    Log("details dlc result=failed");
+  } else if (!catalog->dlc_catalog_ids.empty() || !dlc.empty()) {
+    // How many DLC the catalog lists, and how many owned ones (listed or not) Epic has a build of.
+    char line[96];
+    std::snprintf(line, sizeof(line), "details dlc listed=%zu live=%zu", catalog->dlc_catalog_ids.size(), dlc.size());
+    Log(line);
+  }
+  std::uint64_t download_bytes = sizes.download_bytes, install_bytes = sizes.install_bytes;
+  const auto in = [](const std::vector<std::string>& list, const std::string& id) {
+    return std::find(list.begin(), list.end(), id) != list.end();
+  };
+  std::vector<epic::DlcBuildId> update_dlc;  // what an update installs: the owned DLC the record doesn't leave out
+  for (const auto& d : dlc) {
+    DlcChoice choice;
+    choice.id = GameId::Epic(d.asset.catalog_item_id);
+    choice.name = d.title;
+    choice.download_bytes = d.download_bytes;
+    choice.install_bytes = d.install_bytes;
+    out.dlc.push_back(std::move(choice));
+    if (in(record_excluded, d.asset.catalog_item_id)) continue;
+    download_bytes += d.download_bytes;
+    install_bytes += d.install_bytes;
+    update_dlc.push_back({d.asset.catalog_item_id, d.build_version, d.manifest_sha1});
+  }
+  // A DLC the install holds that this account doesn't have a build of (another account installed it): listed too, so
+  // Manage DLC can turn it off. Nothing to download; an update while it's on stops (EpicInstaller kDlcUnavailable).
+  for (const auto& held : record_selected) {
+    const auto dlc_id = GameId::Epic(held);
+    if (!dlc_id.valid() || dlc_id == id ||
+        std::any_of(out.dlc.begin(), out.dlc.end(), [&](const DlcChoice& c) { return c.id == dlc_id; }))
+      continue;
+    DlcChoice choice;
+    choice.id = dlc_id;
+    bool busy = false;
+    if (auto cached = catalog_cache_.LoadIfFree(asset.namespace_id, held, &busy)) choice.name = cached->item.title;
+    out.dlc.push_back(std::move(choice));
+  }
+  if (dlc_known) latest_builds_[id.value] = BuildKey(loc.location.build_version, loc.location.sha1, update_dlc);
+  if (!installer_only) {
+    out.download_bytes = download_bytes;
+    out.install_bytes = install_bytes;
+    // The Language row's sizes take the same DLC as the total: a DLC's files don't depend on the language.
+    for (auto& version : out.versions) {
+      version.download_bytes += download_bytes - sizes.download_bytes;
+      version.install_bytes += install_bytes - sizes.install_bytes;
+      for (auto& each : version.languages) {
+        each.download_bytes += download_bytes - sizes.download_bytes;
+        each.install_bytes += install_bytes - sizes.install_bytes;
+      }
+    }
+  }
   if (record) {
-    // Builds are opaque: another build version or another manifest is an update.
+    // Builds are opaque: another build version or another manifest is an update, the base game's or a DLC's.
     const char* update = "none";
     if (record->epic) {
       update = "current";
-      if (loc.location.build_version != record->epic->build_version || loc.location.sha1 != record->epic->manifest_sha1) {
-        out.update.newer = true;
-        out.update.target = epic::UpdateTarget(loc.location.build_version, loc.location.sha1);
-        update = "newer";
+      bool newer =
+          loc.location.build_version != record->epic->build_version || loc.location.sha1 != record->epic->manifest_sha1;
+      for (const auto& d : dlc) {
+        if (in(record_excluded, d.asset.catalog_item_id)) continue;
+        const auto& builds = record->epic->dlc_builds;
+        const auto held = std::find_if(builds.begin(), builds.end(), [&](const installs::EpicDlcBuild& b) {
+          return b.catalog_item_id == d.asset.catalog_item_id;
+        });
+        if (held == builds.end()) {
+          // Not held and not left out: bought since, or never installed (an install from before DLC were).
+          if (d.install_bytes != 0) out.update.new_dlc = true;
+        } else if (held->build_version != d.build_version || held->manifest_sha1 != d.manifest_sha1) {
+          newer = true;
+        }
+      }
+      if (newer || out.update.new_dlc) {
+        out.update.newer = newer;
+        out.update.target = epic::UpdateTarget(loc.location.build_version, loc.location.sha1, update_dlc);
+        update = newer ? "newer" : "new_dlc";
       }
     }
     Log(std::string("details update result=") + update);
   }
+  loc.location.WipeSecrets();
   return out;
+}
+
+bool EpicDetailsSource::FetchLiveDlc(const epic::CatalogItem& catalog, const std::vector<std::string>& excluded,
+                                     const std::vector<std::string>& known, bool keep_manifests,
+                                     const std::atomic<bool>& cancel, std::vector<LiveDlc>* out, bool* too_big) {
+  out->clear();
+  if (too_big) *too_big = false;
+  std::vector<epic::Asset> assets;
+  for (const auto& [id, asset] : assets_by_catalog_) assets.push_back(asset);
+  std::string namespace_id = catalog.namespace_id;
+  if (const auto base = assets_by_catalog_.find(catalog.id); base != assets_by_catalog_.end())
+    namespace_id = base->second.namespace_id;
+  const auto candidates = epic::UnlistedDlcCandidates(catalog, namespace_id, assets);
+  if (catalog.dlc_catalog_ids.empty() && known.empty() && candidates.empty()) return true;
+  auto token = session_.Token(cancel);
+  if (token.status != epic::AccessToken::Status::kOk) {
+    token.Wipe();
+    return false;
+  }
+  // The DLC the game's list leaves out, by their own catalog items' main game: the cache's (the library keeps every
+  // owned item's), or Epic's.
+  std::vector<std::string> with_unlisted = known;
+  for (const auto& candidate : candidates) {
+    if (std::find(with_unlisted.begin(), with_unlisted.end(), candidate.catalog_item_id) != with_unlisted.end()) continue;
+    bool busy = false;
+    std::optional<epic::CatalogItem> item;
+    if (auto cached = catalog_cache_.LoadIfFree(candidate.namespace_id, candidate.catalog_item_id, &busy)) {
+      item = std::move(cached->item);
+    } else {
+      auto cfg = session_.config();
+      auto fetched = epic::FetchCatalogItem(transport_, cfg, candidate.namespace_id, candidate.catalog_item_id,
+                                            token.token, "US", "en-US", cancel);
+      cfg.Wipe();
+      if (fetched.status == epic::ApiStatus::kNotFound) continue;
+      if (fetched.status != epic::ApiStatus::kOk) {
+        token.Wipe();
+        return false;
+      }
+      if (fetched.item.namespace_id.empty()) fetched.item.namespace_id = candidate.namespace_id;
+      bool save_busy = false;
+      if (!busy) catalog_cache_.SaveIfFree(epic::CachedCatalogItem{0, fetched.item}, &save_busy);
+      item = std::move(fetched.item);
+    }
+    if (epic::IsDlcOf(*item, catalog)) with_unlisted.push_back(candidate.catalog_item_id);
+  }
+  if (!candidates.empty()) {
+    // Owned items in the game's namespace its list doesn't name, and how many of them name it as their main game.
+    char line[96];
+    std::snprintf(line, sizeof(line), "details dlc unlisted_asked=%zu unlisted_dlc=%zu", candidates.size(),
+                  with_unlisted.size() - known.size());
+    Log(line);
+  }
+  const auto owned = epic::OwnedDlcAssets(catalog, assets, excluded, with_unlisted);
+  if (owned.empty()) {
+    token.Wipe();
+    return true;
+  }
+  std::size_t kept_bytes = 0;
+  for (const auto& asset : owned) {
+    if (cancel.load()) {
+      token.Wipe();
+      return false;
+    }
+    auto cfg = session_.config();
+    auto loc = epic::FetchManifestLocation(transport_, cfg, asset.namespace_id, asset.catalog_item_id, asset.app_name,
+                                           token.token, cancel);
+    if (loc.status == epic::ApiStatus::kNotFound) {  // owned, but no live build to install
+      cfg.Wipe();
+      continue;
+    }
+    if (loc.status != epic::ApiStatus::kOk) {
+      cfg.Wipe();
+      token.Wipe();
+      return false;
+    }
+    auto raw = epic::DownloadVerifiedManifest(transport_, cfg, loc.location, cancel);
+    if (raw.status != epic::ApiStatus::kOk) {
+      loc.location.WipeSecrets();
+      cfg.Wipe();
+      token.Wipe();
+      return false;
+    }
+    // Kept for a measure, the DLC manifests stay in memory beside the base game's: past a bound, no measure (the
+    // update shows without a size) rather than the 128 MiB console heap running out.
+    if (keep_manifests && (kept_bytes += raw.bytes.size()) > kMaxKeptDlcManifestBytes) {
+      loc.location.WipeSecrets();
+      cfg.Wipe();
+      token.Wipe();
+      if (too_big) *too_big = true;
+      return false;
+    }
+    auto manifest = std::make_unique<epic::Manifest>();
+    const auto parsed = epic::ParseManifest(raw.bytes.data(), raw.bytes.size(), loc.location.secrets, manifest.get());
+    raw.bytes = {};
+    if (parsed != epic::ManifestStatus::kOk) {
+      loc.location.WipeSecrets();
+      cfg.Wipe();
+      token.Wipe();
+      return false;
+    }
+    LiveDlc dlc;
+    dlc.asset = asset;
+    dlc.build_version = loc.location.build_version;
+    dlc.manifest_sha1 = loc.location.sha1;
+    if (!epic::IsValidPlanSource({asset.catalog_item_id, asset.app_name, asset.namespace_id, dlc.build_version,
+                                  dlc.manifest_sha1})) {  // a build an install couldn't record
+      loc.location.WipeSecrets();
+      cfg.Wipe();
+      token.Wipe();
+      return false;
+    }
+    loc.location.WipeSecrets();
+    const auto sizes = epic::MeasureManifestSelection(*manifest);
+    dlc.download_bytes = sizes.download_bytes;
+    dlc.install_bytes = sizes.install_bytes;
+    if (keep_manifests) dlc.manifest = std::move(manifest);
+    // Its title: the catalog cache's, or Epic's; none when neither describes it (not a reason to fail).
+    bool busy = false;
+    if (auto cached = catalog_cache_.LoadIfFree(asset.namespace_id, asset.catalog_item_id, &busy)) {
+      dlc.title = cached->item.title;
+    } else {
+      auto item = epic::FetchCatalogItem(transport_, cfg, asset.namespace_id, asset.catalog_item_id, token.token, "US",
+                                         "en-US", cancel);
+      if (item.status == epic::ApiStatus::kOk) {
+        dlc.title = item.item.title;
+        if (item.item.namespace_id.empty()) item.item.namespace_id = asset.namespace_id;
+        bool save_busy = false;
+        if (!busy) catalog_cache_.SaveIfFree(epic::CachedCatalogItem{0, item.item}, &save_busy);
+      }
+    }
+    cfg.Wipe();
+    out->push_back(std::move(dlc));
+  }
+  token.Wipe();
+  return true;
 }
 
 steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& request, std::uint64_t generation,
@@ -593,10 +826,14 @@ steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& r
     measured_updates_.clear();
     measured_generation_ = generation;
   }
-  // The installed build and its selection: a language change keeps the build but not the files.
-  const auto installed_build = record->epic->build_version + "\n" + record->epic->manifest_sha1 + "\n" +
-                               (record->epic->by_language ? record->language : std::string("*"));
-  const auto key = [&](const std::string& latest) { return *root + "\n" + installed_build + "\n" + latest; };
+  std::vector<epic::DlcBuildId> held;
+  for (const auto& b : record->epic->dlc_builds) held.push_back({b.catalog_item_id, b.build_version, b.manifest_sha1});
+  const auto installed_build = BuildKey(record->epic->build_version, record->epic->manifest_sha1, held);
+  // The installed selection too: a language change keeps the builds but not the files (#1484).
+  const std::string installed_language = record->epic->by_language ? record->language : std::string("*");
+  const auto key = [&](const std::string& latest) {
+    return *root + "\n" + installed_build + "\n" + installed_language + "\n\n" + latest;
+  };
   const auto remember = [&](const std::string& latest) {
     measured_updates_[key(latest)] = {result.download_bytes, result.staged_bytes, result.install_bytes, result.target,
                                       changed, removed};
@@ -627,6 +864,25 @@ steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& r
     return answer("skipped", "not_owned");
   }
   const auto asset = found_asset->second;
+  // The DLC the update installs need the game's DLC list: the catalog cache's item, or Epic's.
+  std::optional<epic::CatalogItem> catalog;
+  {
+    bool busy = false;
+    if (auto cached = catalog_cache_.LoadIfFree(asset.namespace_id, asset.catalog_item_id, &busy)) {
+      catalog = std::move(cached->item);
+    } else {
+      auto cfg = session_.config();
+      auto fetched = epic::FetchCatalogItem(transport_, cfg, asset.namespace_id, asset.catalog_item_id, token.token,
+                                            "US", "en-US", cancel);
+      cfg.Wipe();
+      if (fetched.status != epic::ApiStatus::kOk) {
+        token.Wipe();
+        result.failed = true;
+        return answer("failed", cancel.load() ? "canceled" : "network");
+      }
+      catalog = std::move(fetched.item);
+    }
+  }
   auto cfg = session_.config();
   auto loc = epic::FetchManifestLocation(transport_, cfg, asset.namespace_id, asset.catalog_item_id, asset.app_name,
                                          token.token, cancel);
@@ -637,11 +893,23 @@ steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& r
     result.failed = true;
     return answer("failed", cancel.load() ? "canceled" : "network");
   }
-  const auto latest = loc.location.build_version + "\n" + loc.location.sha1;
+  std::vector<LiveDlc> dlc;
+  bool too_big = false;
+  if (!FetchLiveDlc(*catalog, record->epic->excluded_dlc, record->epic->selected_dlc, /*keep_manifests=*/true, cancel,
+                    &dlc, &too_big)) {
+    cfg.Wipe();
+    loc.location.WipeSecrets();
+    if (too_big) return answer("skipped", "dlc_manifests_too_big");
+    result.failed = true;
+    return answer("failed", cancel.load() ? "canceled" : "network");
+  }
+  std::vector<epic::DlcBuildId> update_dlc;
+  for (const auto& d : dlc) update_dlc.push_back({d.asset.catalog_item_id, d.build_version, d.manifest_sha1});
+  const auto latest = BuildKey(loc.location.build_version, loc.location.sha1, update_dlc);
   latest_builds_[request.id.value] = latest;
-  result.target = epic::UpdateTarget(loc.location.build_version, loc.location.sha1);
-  if (loc.location.build_version == record->epic->build_version && loc.location.sha1 == record->epic->manifest_sha1) {
-    // The installed build is the live one: nothing to download.
+  result.target = epic::UpdateTarget(loc.location.build_version, loc.location.sha1, update_dlc);
+  if (latest == installed_build) {
+    // The installed builds are the live ones: nothing to download.
     cfg.Wipe();
     loc.location.WipeSecrets();
     result.measured = true;
@@ -661,14 +929,16 @@ steam::MeasuredSize EpicDetailsSource::MeasureUpdate(const steam::SizeRequest& r
   loc.location.WipeSecrets();
   raw.bytes = {};
   if (parsed != epic::ManifestStatus::kOk) return answer("skipped", "damaged");
+  std::vector<const epic::Manifest*> manifests{&manifest};
+  for (const auto& d : dlc) manifests.push_back(d.manifest.get());
   // Without a readable installed plan this is an estimate (every file counted): hashing a whole game here would hold
   // every Epic page for minutes. Staging, on the install worker, hashes.
   const epic::InstalledFiles installed(*root, /*hash_without_plan=*/false);
-  // In the record's language, as the update's staging selects the new build's files (#1484).
+  // In the record's language, as the update's staging selects the new build's files (#1484); a DLC's files all count.
   const auto selection =
       epic::SelectLanguage(manifest, record->epic->by_language ? record->language : std::string());
   const auto measure =
-      epic::MeasureUpdate(manifest, installed, cancel, selection.by_language ? &selection.tags : nullptr);
+      epic::MeasureUpdate(manifests, installed, cancel, selection.by_language ? &selection.tags : nullptr);
   if (measure.canceled || cancel.load()) {
     result.failed = true;
     return answer("failed", "canceled");

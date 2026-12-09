@@ -73,9 +73,22 @@ struct UpdateMeasure {
 // files those tags select (SelectManifestFileIndices: a language's, epic/language_tags.h).
 UpdateMeasure MeasureUpdate(const Manifest& manifest, const InstalledFiles& installed, const std::atomic<bool>& cancel,
                             const std::vector<std::string>* selected_tags = nullptr);
+// The same for a plan merged from several manifests, the base game's first, then each DLC's (#1483): a later
+// manifest's file at a path an earlier one has wins, as the installer's plan places it. `selected_tags` selects the
+// base game's files only; a DLC's are all taken, as the installer takes them.
+UpdateMeasure MeasureUpdate(const std::vector<const Manifest*>& manifests, const InstalledFiles& installed,
+                            const std::atomic<bool>& cancel, const std::vector<std::string>* selected_tags = nullptr);
 
 // The update a build is, as the details answer it and its measure names it (GameDetails::Update::target): a number
 // from the build version and the manifest SHA-1, never 0.
 std::uint64_t UpdateTarget(std::string_view build_version, std::string_view manifest_sha1);
+// With the DLC the update installs (sorted by catalog item ID): the same number as above when there are none.
+struct DlcBuildId {
+  std::string catalog_item_id;
+  std::string build_version;
+  std::string manifest_sha1;
+};
+std::uint64_t UpdateTarget(std::string_view build_version, std::string_view manifest_sha1,
+                           const std::vector<DlcBuildId>& dlc);
 
 }  // namespace playden::epic

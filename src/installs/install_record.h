@@ -44,6 +44,16 @@ inline constexpr std::size_t kMaxGogRecordProducts = 1024;
 inline constexpr std::size_t kMaxEpicRecordDlc = 1024;
 inline constexpr std::size_t kMaxEpicRecordTags = 256;
 
+// The build of one DLC an Epic install holds (#1483): an update compares it with the build Epic names now.
+struct EpicDlcBuild {
+  std::string catalog_item_id;
+  std::string build_version;
+  std::string manifest_sha1;
+  bool operator==(const EpicDlcBuild& o) const {
+    return catalog_item_id == o.catalog_item_id && build_version == o.build_version && manifest_sha1 == o.manifest_sha1;
+  }
+};
+
 // What an Epic install holds: the installed buildVersion and base manifest SHA-1, the asset/catalog identity needed by
 // epic-launch.exe and update/DLC checks, offline/ownership-token flags, any manifest prerequisite installer, and the
 // installed/excluded DLC catalogItemIds.
@@ -66,6 +76,9 @@ struct EpicRecord {
   // The files were chosen by the record's language (epic/language_tags.h, #1484): `install_tags` are that language's,
   // empty for the untagged base alone, and an update keeps the language. False: every file of the build is installed.
   bool by_language = false;
+  // The builds of selected_dlc, sorted by catalog item ID ("dlc_builds"; an older Playden skips the key). A record
+  // written before DLC were installed has none.
+  std::vector<EpicDlcBuild> dlc_builds;
   bool operator==(const EpicRecord& other) const {
     return build_version == other.build_version && manifest_sha1 == other.manifest_sha1 &&
            namespace_id == other.namespace_id && catalog_item_id == other.catalog_item_id &&
@@ -74,7 +87,8 @@ struct EpicRecord {
            ownership_token == other.ownership_token && prereq_name == other.prereq_name &&
            prereq_path == other.prereq_path && prereq_args == other.prereq_args &&
            selected_dlc == other.selected_dlc && excluded_dlc == other.excluded_dlc &&
-           install_tags == other.install_tags && by_language == other.by_language;
+           install_tags == other.install_tags && by_language == other.by_language &&
+           dlc_builds == other.dlc_builds;
   }
 };
 

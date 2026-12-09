@@ -342,6 +342,60 @@ CatalogResult ParseCatalogResponse(std::string_view body, std::string_view catal
   return out;
 }
 
+std::vector<Asset> UnlistedDlcCandidates(const CatalogItem& catalog, std::string_view namespace_id,
+                                         const std::vector<Asset>& assets) {
+  std::map<std::string, Asset> by_item;
+  const std::string base = LowerAscii(catalog.id);
+  for (const auto& raw : assets) {
+    const std::string id = LowerAscii(raw.catalog_item_id);
+    if (!IsCatalogItemId(id) || id == base || raw.app_name.empty() || raw.namespace_id.empty() ||
+        raw.namespace_id != namespace_id)
+      continue;
+    if (std::find(catalog.dlc_catalog_ids.begin(), catalog.dlc_catalog_ids.end(), id) != catalog.dlc_catalog_ids.end())
+      continue;
+    auto asset = raw;
+    asset.catalog_item_id = id;
+    const auto found = by_item.find(id);
+    if (found == by_item.end() || asset.app_name < found->second.app_name) by_item[id] = std::move(asset);
+  }
+  std::vector<Asset> out;
+  for (auto& [id, asset] : by_item) {
+    if (out.size() >= kMaxOwnedDlc) break;
+    out.push_back(std::move(asset));
+  }
+  return out;
+}
+
+bool IsDlcOf(const CatalogItem& item, const CatalogItem& game) {
+  const std::string base = LowerAscii(game.id);
+  return !base.empty() && LowerAscii(item.id) != base && LowerAscii(item.main_game_catalog_id) == base;
+}
+
+std::vector<Asset> OwnedDlcAssets(const CatalogItem& catalog, const std::vector<Asset>& assets,
+                                  const std::vector<std::string>& excluded,
+                                  const std::vector<std::string>& known) {
+  std::map<std::string, Asset> by_item;
+  const std::string base = LowerAscii(catalog.id);
+  for (const auto& raw : assets) {
+    const std::string id = LowerAscii(raw.catalog_item_id);
+    if (!IsCatalogItemId(id) || id == base || raw.app_name.empty() || raw.namespace_id.empty()) continue;
+    if (std::find(catalog.dlc_catalog_ids.begin(), catalog.dlc_catalog_ids.end(), id) == catalog.dlc_catalog_ids.end() &&
+        std::find(known.begin(), known.end(), id) == known.end())
+      continue;
+    if (std::find(excluded.begin(), excluded.end(), id) != excluded.end()) continue;
+    auto asset = raw;
+    asset.catalog_item_id = id;
+    const auto found = by_item.find(id);
+    if (found == by_item.end() || asset.app_name < found->second.app_name) by_item[id] = std::move(asset);
+  }
+  std::vector<Asset> out;
+  for (auto& [id, asset] : by_item) {
+    if (out.size() >= kMaxOwnedDlc) break;
+    out.push_back(std::move(asset));
+  }
+  return out;
+}
+
 CatalogResult FetchCatalogItem(Transport& transport, const ClientConfig& config, std::string_view namespace_id,
                                std::string_view catalog_item_id, std::string_view access_token,
                                std::string_view country, std::string_view locale, const std::atomic<bool>& cancel) {

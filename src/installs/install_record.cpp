@@ -136,6 +136,26 @@ std::optional<EpicRecord> ParseEpic(const Value& value) {
     if (!by_language->is_bool()) return std::nullopt;
     epic.by_language = by_language->boolean();
   }
+  if (const auto* builds = value.Find("dlc_builds")) {
+    if (!builds->is_array() || builds->array().size() > kMaxEpicRecordDlc) return std::nullopt;
+    for (const auto& entry : builds->array()) {
+      if (!entry.is_object()) return std::nullopt;
+      EpicDlcBuild build;
+      if (!OptionalCleanString(entry, "id", 64, &build.catalog_item_id) || !IsEpicValue(build.catalog_item_id) ||
+          build.catalog_item_id == epic.catalog_item_id ||
+          !OptionalCleanString(entry, "build_version", 256, &build.build_version) || build.build_version.empty() ||
+          !OptionalCleanString(entry, "manifest_sha1", 40, &build.manifest_sha1) || !IsSha1Hex(build.manifest_sha1))
+        return std::nullopt;
+      epic.dlc_builds.push_back(std::move(build));
+    }
+    std::sort(epic.dlc_builds.begin(), epic.dlc_builds.end(),
+              [](const EpicDlcBuild& a, const EpicDlcBuild& b) { return a.catalog_item_id < b.catalog_item_id; });
+    epic.dlc_builds.erase(std::unique(epic.dlc_builds.begin(), epic.dlc_builds.end(),
+                                      [](const EpicDlcBuild& a, const EpicDlcBuild& b) {
+                                        return a.catalog_item_id == b.catalog_item_id;
+                                      }),
+                          epic.dlc_builds.end());
+  }
   return epic;
 }
 
@@ -359,6 +379,30 @@ std::string FormatEpicInstallRecord(const GameId& game, std::uint64_t install_by
   };
   append_epic_ids("selected_dlc", epic.selected_dlc);
   append_epic_ids("excluded_dlc", epic.excluded_dlc);
+
+  {
+    std::vector<EpicDlcBuild> builds;
+    for (const auto& build : epic.dlc_builds)
+      if (IsEpicValue(build.catalog_item_id) && build.catalog_item_id != epic.catalog_item_id &&
+          !build.build_version.empty() && build.build_version.size() <= 256 && IsSha1Hex(build.manifest_sha1))
+        builds.push_back(build);
+    std::sort(builds.begin(), builds.end(),
+              [](const EpicDlcBuild& a, const EpicDlcBuild& b) { return a.catalog_item_id < b.catalog_item_id; });
+    builds.erase(std::unique(builds.begin(), builds.end(),
+                             [](const EpicDlcBuild& a, const EpicDlcBuild& b) {
+                               return a.catalog_item_id == b.catalog_item_id;
+                             }),
+                 builds.end());
+    if (builds.size() > kMaxEpicRecordDlc) builds.resize(kMaxEpicRecordDlc);
+    if (!builds.empty()) {
+      text += ",\"dlc_builds\":[";
+      for (std::size_t i = 0; i < builds.size(); ++i)
+        text += std::string(i ? "," : "") + "{\"id\":\"" + JsonText(builds[i].catalog_item_id) +
+                "\",\"build_version\":\"" + JsonText(builds[i].build_version) + "\",\"manifest_sha1\":\"" +
+                JsonText(builds[i].manifest_sha1) + "\"}";
+      text += "]";
+    }
+  }
 
   if (!epic.install_tags.empty()) {
     std::vector<std::string> tags = epic.install_tags;

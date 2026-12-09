@@ -184,6 +184,7 @@ bool ParseHeaderLine(std::string_view line, PlanHeader* out) {
   if (!ParseU64(f[7], &inst) || !ParseU64(f[8], &dl)) return false;
 
   out->version = kPlanVersion;
+  out->dlc.clear();
   out->build_version = std::string(f[2]);
   out->manifest_sha1 = std::string(f[3]);
   out->app_name = std::string(f[4]);
@@ -193,6 +194,55 @@ bool ParseHeaderLine(std::string_view line, PlanHeader* out) {
   out->total_download_bytes = dl;
   return true;
 }
+
+std::string FormatSourceLines(const PlanHeader& h) {
+  std::string out;
+  for (const auto& d : h.dlc) {
+    out += "S\t" + d.catalog_item_id + "\t" + d.build_version + "\t" + d.manifest_sha1 + "\t" + d.app_name + "\t" +
+           d.namespace_id + "\n";
+  }
+  return out;
+}
+
+bool ParseSourceLine(std::string_view line, PlanHeader* out) {
+  if (!out || line.empty()) return false;
+  const auto f = SplitTabs(line);
+  if (f.size() != 6 || f[0] != "S") return false;
+  for (const auto seg : f) {
+    if (HasTabOrControl(seg)) return false;
+  }
+  Sha1Digest dummy{};
+  if (!IsCatalogItemId(f[1]) || f[2].empty() || f[2].size() > 256 || !ParseSha1Digest(f[3], &dummy) || f[4].empty() ||
+      f[5].empty())
+    return false;
+  // Sorted, each once, never the base game, and bounded.
+  if (f[1] == out->catalog_item_id || out->dlc.size() >= kMaxPlanSources ||
+      (!out->dlc.empty() && !(out->dlc.back().catalog_item_id < f[1])))
+    return false;
+  PlanSource source;
+  source.catalog_item_id = std::string(f[1]);
+  source.build_version = std::string(f[2]);
+  source.manifest_sha1 = std::string(f[3]);
+  source.app_name = std::string(f[4]);
+  source.namespace_id = std::string(f[5]);
+  out->dlc.push_back(std::move(source));
+  return true;
+}
+
+bool IsValidPlanSource(const PlanSource& s) {
+  for (const std::string_view field : {std::string_view(s.catalog_item_id), std::string_view(s.build_version),
+                                       std::string_view(s.manifest_sha1), std::string_view(s.app_name),
+                                       std::string_view(s.namespace_id)}) {
+    if (field.empty() || HasTabOrControl(field)) return false;
+  }
+  Sha1Digest dummy{};
+  return IsCatalogItemId(s.catalog_item_id) && s.build_version.size() <= 256 && s.manifest_sha1.size() == 40 &&
+         ParseSha1Digest(s.manifest_sha1, &dummy);
+}
+
+namespace {
+bool IsSourceLine(const std::string& line) { return line.size() > 2 && line[0] == 'S' && line[1] == '\t'; }
+}  // namespace
 
 std::string PlanChunkPath(const PlanEntry& entry, const PlanPart& part) {
   ChunkInfo chunk;
@@ -229,7 +279,7 @@ bool WritePlanAtomically(const PlanLayout& layout, const PlanHeader& header, con
   const int fd = ::open(layout.plan_tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
   if (fd < 0) return false;
 
-  bool ok = WriteAllFd(fd, FormatHeaderLine(header));
+  bool ok = WriteAllFd(fd, FormatHeaderLine(header)) && WriteAllFd(fd, FormatSourceLines(header));
   for (std::size_t i = 0; ok && i < entries.size(); ++i) {
     ok = WriteAllFd(fd, FormatEntryText(entries[i]));
   }
@@ -254,6 +304,11 @@ std::optional<PlanHeader> ReadPlanHeader(const std::string& plan_path) {
   if (!reader.Next(&line, &complete) || !complete) return std::nullopt;
   PlanHeader h;
   if (!ParseHeaderLine(line, &h)) return std::nullopt;
+  while (reader.Next(&line, &complete)) {
+    if (!complete || !IsSourceLine(line)) break;
+    if (!ParseSourceLine(line, &h)) return std::nullopt;
+  }
+  if (reader.failed()) return std::nullopt;
   return h;
 }
 
@@ -267,8 +322,14 @@ bool ReadPlan(const std::string& plan_path, PlanHeader* header, std::vector<Plan
   bool complete = false;
   if (!reader.Next(&line, &complete) || !complete || !ParseHeaderLine(line, header)) return false;
 
+  bool sources = true;  // `S` lines come right after the header
   while (reader.Next(&line, &complete)) {
     if (!complete || line.empty()) return false;
+    if (IsSourceLine(line)) {
+      if (!sources || !ParseSourceLine(line, header)) return false;
+      continue;
+    }
+    sources = false;
     const auto f = SplitTabs(line);
     if (f.empty()) return false;
     if (f[0] == "D") {
@@ -342,8 +403,14 @@ bool ReadPlanFiles(const std::string& plan_path, PlanHeader* header,
   bool complete = false;
   if (!reader.Next(&line, &complete) || !complete || !ParseHeaderLine(line, header)) return false;
   std::uint64_t parts_left = 0;
+  bool sources = true;  // `S` lines come right after the header
   while (reader.Next(&line, &complete)) {
     if (!complete || line.empty()) return false;
+    if (sources && IsSourceLine(line)) {
+      if (!ParseSourceLine(line, header)) return false;
+      continue;
+    }
+    sources = false;
     if (parts_left > 0) {
       if (line[0] != 'P' || line.size() < 2 || line[1] != '\t') return false;
       --parts_left;

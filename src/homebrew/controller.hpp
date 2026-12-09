@@ -9,6 +9,7 @@
 #include "steam/app_details_service.h"
 #include "steam/store_details_service.h"
 #include "steam/install_service.h"
+#include "installs/install_record.h"
 #include "installs/installed_location.h"
 #include "steam/cloud_service.h"
 #include "homebrew/runtime_host.hpp"
@@ -37,6 +38,9 @@ class WorkshopListingService;
 }
 
 namespace playden::homebrew {
+// Manage DLC's starting point from an install record (dlc_known, installed_dlc, excluded_dlc): Steam's depot owners,
+// GOG's products and left-out DLC, Epic's selected and excluded DLC. Nothing for a record of another store.
+void ApplyRecordDlc(const GameId& id, const installs::InstalledRecord& record, LiveInstalledGame* live);
 // The community recipe objects the cache must keep, as the main thread last knew them: the
 // recipes installed games use (RuntimeSnapshot::community_references), every saved choice and the
 // ones an open Install sheet or switch confirmation holds. Nothing until the runtime is ready with its

@@ -774,88 +774,88 @@ ChunkFetchSpec FetchSpecFor(const PlanEntry& entry, const PlanPart& part) {
   return spec;
 }
 
-bool BuildPlanEntriesFromManifest(const Manifest& manifest, const std::vector<std::size_t>& selected_indices,
-                                  const std::string& source_id, const std::string& seed_list,
-                                  std::vector<PlanEntry>* out_entries, PathSet* out_paths) {
-  out_entries->clear();
-  SeedPathsFromFileList(seed_list, out_paths);
+// Merges the selected files of one manifest after another into one plan (the base game's, then each DLC's, #1483),
+// one manifest at a time so only one is held: a later manifest's file at a path an earlier one placed (case-folded)
+// replaces it, as a later file in one manifest does (last writer wins, matching Steam/GOG).
+class PlanBuilder {
+ public:
+  explicit PlanBuilder(PathSet* paths) : paths_(paths) {}
 
-  std::unordered_map<Guid, const ChunkInfo*, GuidHash> chunk_by_guid;
-  chunk_by_guid.reserve(manifest.chunks.size());
-  for (const auto& ch : manifest.chunks) chunk_by_guid.emplace(ch.guid, &ch);
+  bool Add(const Manifest& manifest, const std::vector<std::size_t>& selected_indices, const std::string& source_id) {
+    std::unordered_map<Guid, const ChunkInfo*, GuidHash> chunk_by_guid;
+    chunk_by_guid.reserve(manifest.chunks.size());
+    for (const auto& ch : manifest.chunks) chunk_by_guid.emplace(ch.guid, &ch);
 
-  // Add selected files to PathSet (last writer wins on duplicate case-folded file paths, matching Steam/GOG).
-  struct PlacedFile {
-    std::size_t manifest_index = 0;
-    std::string canonical_path;
-  };
-  std::vector<std::optional<PlacedFile>> placed(selected_indices.size());
-  std::set<std::string> parent_dirs;
+    for (const std::size_t idx : selected_indices) {
+      if (idx >= manifest.files.size()) return false;
+      const FileEntry& mf = manifest.files[idx];
+      const std::size_t at = files_.size();
+      const auto added = paths_->Add(mf.filename, /*is_directory=*/false, !mf.symlink_target.empty(), at);
+      if (!added.ok()) return false;
+      if (added.replaced && *added.replaced < files_.size()) files_[*added.replaced].reset();
 
-  for (std::size_t pos = 0; pos < selected_indices.size(); ++pos) {
-    const std::size_t idx = selected_indices[pos];
-    if (idx >= manifest.files.size()) return false;
-    const FileEntry& mf = manifest.files[idx];
-    const auto added = out_paths->Add(mf.filename, /*is_directory=*/false, !mf.symlink_target.empty(), pos);
-    if (!added.ok()) return false;
-    if (added.replaced && *added.replaced < placed.size()) placed[*added.replaced].reset();
-    placed[pos] = PlacedFile{idx, added.path};
+      PlanEntry entry;
+      entry.directory = false;
+      entry.path = added.path;
+      entry.size = mf.file_size;
+      entry.sha1 = mf.sha1;
+      entry.flags = mf.flags;
+      entry.feature_level = manifest.meta.feature_level;
+      entry.source_id = source_id;
+      entry.parts.reserve(mf.chunk_parts.size());
+      std::uint64_t offset = 0;
+      for (const auto& part : mf.chunk_parts) {
+        const auto ch_it = chunk_by_guid.find(part.guid);
+        if (ch_it == chunk_by_guid.end()) return false;
+        const ChunkInfo* ch = ch_it->second;
+        if (part.offset > ch->window_size || part.size > ch->window_size - part.offset) return false;
+        if (offset > mf.file_size || part.size > mf.file_size - offset) return false;
 
-    std::string_view rel = added.path;
-    std::size_t slash = rel.find('/');
-    while (slash != std::string_view::npos) {
-      parent_dirs.emplace(rel.substr(0, slash));
-      slash = rel.find('/', slash + 1);
+        PlanPart pp;
+        pp.chunk_guid = ch->guid;
+        pp.secret_guid = ch->secret_guid;
+        pp.chunk_sha1 = ch->sha1;
+        pp.rolling_hash = ch->rolling_hash;
+        pp.group_number = ch->group_number;
+        pp.compressed_size = ch->file_size;
+        pp.window_size = ch->window_size;
+        pp.slice_offset = part.offset;
+        pp.slice_size = part.size;
+        pp.file_offset = offset;
+        entry.parts.push_back(pp);
+        offset += part.size;
+      }
+      if (offset != mf.file_size) return false;
+      files_.push_back(std::move(entry));
     }
+    return true;
   }
 
-  for (const auto& dir : parent_dirs) {
-    PlanEntry d;
-    d.directory = true;
-    d.path = dir;
-    out_entries->push_back(std::move(d));
-  }
-
-  for (const auto& item : placed) {
-    if (!item) continue;
-    const FileEntry& mf = manifest.files[item->manifest_index];
-    PlanEntry entry;
-    entry.directory = false;
-    entry.path = item->canonical_path;
-    entry.size = mf.file_size;
-    entry.sha1 = mf.sha1;
-    entry.flags = mf.flags;
-    entry.feature_level = manifest.meta.feature_level;
-    entry.source_id = source_id;
-    entry.parts.reserve(mf.chunk_parts.size());
-
-    std::uint64_t offset = 0;
-    for (const auto& part : mf.chunk_parts) {
-      const auto ch_it = chunk_by_guid.find(part.guid);
-      if (ch_it == chunk_by_guid.end()) return false;
-      const ChunkInfo* ch = ch_it->second;
-      if (part.offset > ch->window_size || part.size > ch->window_size - part.offset) return false;
-      if (offset > mf.file_size || part.size > mf.file_size - offset) return false;
-
-      PlanPart pp;
-      pp.chunk_guid = ch->guid;
-      pp.secret_guid = ch->secret_guid;
-      pp.chunk_sha1 = ch->sha1;
-      pp.rolling_hash = ch->rolling_hash;
-      pp.group_number = ch->group_number;
-      pp.compressed_size = ch->file_size;
-      pp.window_size = ch->window_size;
-      pp.slice_offset = part.offset;
-      pp.slice_size = part.size;
-      pp.file_offset = offset;
-      entry.parts.push_back(pp);
-      offset += part.size;
+  // The plan's entries: every folder the placed files need (sorted), then the files in the order they were placed.
+  void Finish(std::vector<PlanEntry>* out_entries) {
+    out_entries->clear();
+    std::set<std::string> parent_dirs;
+    for (const auto& file : files_) {
+      if (!file) continue;
+      std::string_view rel = file->path;
+      for (std::size_t slash = rel.find('/'); slash != std::string_view::npos; slash = rel.find('/', slash + 1))
+        parent_dirs.emplace(rel.substr(0, slash));
     }
-    if (offset != mf.file_size) return false;
-    out_entries->push_back(std::move(entry));
+    for (const auto& dir : parent_dirs) {
+      PlanEntry d;
+      d.directory = true;
+      d.path = dir;
+      out_entries->push_back(std::move(d));
+    }
+    for (auto& file : files_)
+      if (file) out_entries->push_back(std::move(*file));
+    files_.clear();
   }
-  return true;
-}
+
+ private:
+  PathSet* paths_;
+  std::vector<std::optional<PlanEntry>> files_;
+};
 
 // What a resume keeps of an earlier run of the same plan (#1469): the files written in full, and the parts of the files
 // that were being written, each checked on the drive against the SHA-1 its journal line gives.
@@ -1282,9 +1282,30 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       return;
     }
 
-    // 3. Fetch fresh ManifestLocation (CDN base URLs + in-memory chunk encryption keys).
-    ManifestLocation location;
+    const auto api_error = [&](ApiStatus status) {
+      return cancel.load() ? Error::kCanceled
+                           : (status == ApiStatus::kUnauthorized ? Error::kSignedOut
+                              : status == ApiStatus::kNetwork    ? Error::kNetwork
+                                                                 : Error::kProtocol);
+    };
+
+    // 3. Fetch fresh ManifestLocation (CDN base URLs + in-memory chunk encryption keys), the base game's, then each owned
+    // DLC's (#1483). sources[0] is the base game; sources[1 + i] is dlc_ids[i].
+    struct Source {
+      Asset asset;
+      ManifestLocation location;
+    };
+    std::vector<std::unique_ptr<Source>> sources;
+    // Every source's keys are wiped however the run ends, a DLC failing after the base game's location came included.
+    struct LocationGuard {
+      std::vector<std::unique_ptr<Source>>& sources;
+      ~LocationGuard() {
+        for (auto& source : sources) source->location.WipeSecrets();
+      }
+    } loc_guard{sources};
     {
+      auto base = std::make_unique<Source>();
+      base->asset = asset;
       auto cfg = make_cfg();
       auto loc_res = FetchManifestLocation(planner_transport, cfg, asset.namespace_id, asset.catalog_item_id,
                                            asset.app_name, tok.token, cancel);
@@ -1297,20 +1318,91 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       }
       if (loc_res.status != ApiStatus::kOk) {
         tok.Wipe();
-        out.error = cancel.load() ? Error::kCanceled
-                                  : (loc_res.status == ApiStatus::kUnauthorized ? Error::kSignedOut
-                                     : loc_res.status == ApiStatus::kNetwork    ? Error::kNetwork
-                                                                                : Error::kProtocol);
+        out.error = api_error(loc_res.status);
         return;
       }
-      location = std::move(loc_res.location);
+      base->location = std::move(loc_res.location);
+      sources.push_back(std::move(base));
+    }
+    // The DLC the game's list leaves out, by their own catalog items' main game. Epic not answering for one stops the run
+    // like a DLC's location does; one Epic doesn't describe is not this game's.
+    std::vector<std::string> known_dlc = target.known_dlc;
+    for (const auto& candidate : UnlistedDlcCandidates(catalog, asset.namespace_id, assets.assets)) {
+      if (std::find(known_dlc.begin(), known_dlc.end(), candidate.catalog_item_id) != known_dlc.end()) continue;
+      auto cfg = make_cfg();
+      auto item = FetchCatalogItem(planner_transport, cfg, candidate.namespace_id, candidate.catalog_item_id, tok.token,
+                                   "US", "en-US", cancel);
+      cfg.Wipe();
+      if (item.status == ApiStatus::kNotFound) continue;
+      if (item.status != ApiStatus::kOk) {
+        tok.Wipe();
+        out.error = api_error(item.status);
+        log("epic %s step=plan result=dlc_catalog_failed", job_kind);
+        return;
+      }
+      if (IsDlcOf(item.item, catalog)) known_dlc.push_back(candidate.catalog_item_id);
+    }
+    std::vector<PlanSource> dlc_ids;
+    for (const auto& dlc_asset : OwnedDlcAssets(catalog, assets.assets, target.excluded_dlc, known_dlc)) {
+      auto cfg = make_cfg();
+      auto loc_res = FetchManifestLocation(planner_transport, cfg, dlc_asset.namespace_id, dlc_asset.catalog_item_id,
+                                           dlc_asset.app_name, tok.token, cancel);
+      cfg.Wipe();
+      ++out.stats.link_fetches;
+      // A DLC the install doesn't hold yet that Epic refuses (no live build, a refusal that isn't the network) is left out, so it can't keep the game from installing; one it holds stops the run below.
+      const bool held = std::find(target.known_dlc.begin(), target.known_dlc.end(), dlc_asset.catalog_item_id) !=
+                        target.known_dlc.end();
+      // (401 or 403 right after the base game's location came with the same token: the DLC's entitlement.)
+      if (loc_res.status == ApiStatus::kNotFound ||
+          (!held && (loc_res.status == ApiStatus::kProtocol || loc_res.status == ApiStatus::kUnauthorized))) {
+        loc_res.location.WipeSecrets();
+        ++out.dlc_skipped;
+        continue;
+      }
+      if (loc_res.status != ApiStatus::kOk) {
+        tok.Wipe();
+        out.error = api_error(loc_res.status);
+        log("epic %s step=plan result=dlc_location_failed", job_kind);
+        return;
+      }
+      auto source = std::make_unique<Source>();
+      source->asset = dlc_asset;
+      source->location = std::move(loc_res.location);
+      PlanSource id;
+      id.catalog_item_id = dlc_asset.catalog_item_id;
+      id.app_name = dlc_asset.app_name;
+      id.namespace_id = dlc_asset.namespace_id;
+      id.build_version = source->location.build_version;
+      id.manifest_sha1 = source->location.sha1;
+      if (!IsValidPlanSource(id) && !held) {  // a build the plan and the record couldn't name
+        ++out.dlc_skipped;
+        log("epic %s step=plan result=dlc_location_invalid", job_kind);
+        continue;  // `source` wipes its keys as it goes
+      }
+      if (!IsValidPlanSource(id)) {
+        tok.Wipe();
+        out.error = Error::kProtocol;
+        log("epic %s step=plan result=dlc_location_invalid", job_kind);
+        return;
+      }
+      dlc_ids.push_back(std::move(id));
+      sources.push_back(std::move(source));
     }
     tok.Wipe();
+    // A DLC the install holds and the player didn't turn off must be in the plan: one the account no longer has an asset
+    // or a build of (another account signed in, Epic withdrew it) stops the update instead of deleting its files.
+    for (const auto& held : target.known_dlc) {
+      if (std::find(target.excluded_dlc.begin(), target.excluded_dlc.end(), held) != target.excluded_dlc.end()) continue;
+      const bool planned = std::any_of(dlc_ids.begin(), dlc_ids.end(),
+                                       [&](const PlanSource& s) { return s.catalog_item_id == held; });
+      if (!planned) {
+        out.error = Error::kDlcUnavailable;
+        log("epic %s step=plan result=dlc_unavailable", job_kind);
+        return;
+      }
+    }
+    const ManifestLocation& location = sources.front()->location;
 
-    struct LocationGuard {
-      ManifestLocation& loc;
-      ~LocationGuard() { loc.WipeSecrets(); }
-    } loc_guard{location};
 
     // 4. Load saved plan on resume (checking build identity) or build a fresh plan.
     PlanHeader header;
@@ -1328,7 +1420,8 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
         const auto plan_language = ReadPlanLanguage(layout);
         const bool same_language = !plan_language || *plan_language == target.language;
         if (plan_read && header.catalog_item_id == asset.catalog_item_id) {
-          if (header.manifest_sha1 == location.sha1 && header.build_version == location.build_version && same_language) {
+          if (header.manifest_sha1 == location.sha1 && header.build_version == location.build_version &&
+              header.dlc == dlc_ids && same_language) {
             have_reusable_plan = true;
             planned_language = plan_language.value_or(std::string());
           } else {
@@ -1362,88 +1455,113 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
       }
     }
 
-    const std::string saved_manifest_path = layout.manifest_dir + "/" + location.sha1;
-    std::optional<Bytes> raw_manifest_bytes = ReadFileBytesBounded(saved_manifest_path, kMaxManifestDownloadBytes);
-    if (raw_manifest_bytes && Sha1HexOf(raw_manifest_bytes->data(), raw_manifest_bytes->size()) != location.sha1) {
-      raw_manifest_bytes.reset();
-    }
-    if (!raw_manifest_bytes) {
-      auto cfg = make_cfg();
-      auto dl = DownloadVerifiedManifest(planner_transport, cfg, location, cancel);
-      cfg.Wipe();
-      if (dl.status != ApiStatus::kOk) {
-        out.error = cancel.load() ? Error::kCanceled
-                                  : (dl.status == ApiStatus::kNetwork ? Error::kNetwork : Error::kCorrupt);
-        if (out.error == Error::kCorrupt)
-          log("epic %s step=manifest result=corrupt status=%ld", job_kind, dl.http_status);
-        return;
+    // A source's manifest: the saved copy when its SHA-1 still matches, else downloaded and saved. Parsed one at a time.
+    const auto load_manifest = [&](const ManifestLocation& loc, Manifest* parsed) -> bool {
+      const std::string saved_manifest_path = layout.manifest_dir + "/" + loc.sha1;
+      std::optional<Bytes> raw_manifest_bytes = ReadFileBytesBounded(saved_manifest_path, kMaxManifestDownloadBytes);
+      if (raw_manifest_bytes && Sha1HexOf(raw_manifest_bytes->data(), raw_manifest_bytes->size()) != loc.sha1) {
+        raw_manifest_bytes.reset();
       }
-      Error save_err = Error::kNone;
-      if (!SaveBytesAtomically(saved_manifest_path, dl.bytes.data(), dl.bytes.size(), &save_err)) {
-        out.error = save_err;
-        return;
+      if (!raw_manifest_bytes) {
+        auto cfg = make_cfg();
+        auto dl = DownloadVerifiedManifest(planner_transport, cfg, loc, cancel);
+        cfg.Wipe();
+        if (dl.status != ApiStatus::kOk) {
+          out.error = cancel.load() ? Error::kCanceled
+                                    : (dl.status == ApiStatus::kNetwork ? Error::kNetwork : Error::kCorrupt);
+          if (out.error == Error::kCorrupt)
+            log("epic %s step=manifest result=corrupt status=%ld", job_kind, dl.http_status);
+          return false;
+        }
+        Error save_err = Error::kNone;
+        if (!SaveBytesAtomically(saved_manifest_path, dl.bytes.data(), dl.bytes.size(), &save_err)) {
+          out.error = save_err;
+          return false;
+        }
+        raw_manifest_bytes = std::move(dl.bytes);
       }
-      raw_manifest_bytes = std::move(dl.bytes);
-    }
+      std::string manifest_reason;
+      if (ParseManifest(raw_manifest_bytes->data(), raw_manifest_bytes->size(), loc.secrets, parsed, &manifest_reason) !=
+          ManifestStatus::kOk) {
+        out.error = Error::kCorrupt;
+        log("epic %s step=manifest result=unreadable reason=%s", job_kind, manifest_reason.c_str());
+        return false;
+      }
+      return true;
+    };
 
-    Manifest manifest;
-    std::string manifest_reason;
-    if (ParseManifest(raw_manifest_bytes->data(), raw_manifest_bytes->size(), location.secrets, &manifest,
-                      &manifest_reason) != ManifestStatus::kOk) {
-      out.error = Error::kCorrupt;
-      log("epic %s step=manifest result=unreadable reason=%s", job_kind, manifest_reason.c_str());
-      return;
-    }
-    raw_manifest_bytes.reset();
-
-    // The files a language takes (epic/language_tags.h); without a language, the tags asked for, or every file.
-    const LanguageSelection selection = SelectLanguage(manifest, planned_language);
-    const std::vector<std::string>* selected_tags =
-        selection.by_language ? &selection.tags : (target.use_selected_tags ? &target.selected_tags : nullptr);
+    // The base game's manifest gives the launch facts and the language's files (epic/language_tags.h); only its meta
+    // and that selection are kept once the plan is made.
+    ManifestMeta base_meta;
+    LanguageSelection selection;
     PathSet resolved_paths;
-    if (!have_reusable_plan) {
-      const auto selected = SelectManifestFileIndices(manifest, selected_tags);
-      // An update keeps the spelling the installed files have on the drive.
-      const std::string seed_list = update ? Join(target.root, kFileListName) : target.seed_list;
-      if (update) {
-        // A staged list names the files of the plan it was made from.
-        (void)::unlink(Join(work, kUpdateStagedName).c_str());
-      }
-      if (!BuildPlanEntriesFromManifest(manifest, selected, asset.catalog_item_id, seed_list, &entries,
-                                        &resolved_paths)) {
-        out.error = Error::kProtocol;
-        return;
-      }
-      std::size_t file_count = 0;
-      MeasurePlanTotals(entries, &header.total_install_bytes, &header.total_download_bytes, &file_count);
-      header.version = kPlanVersion;
-      header.build_version = location.build_version;
-      header.manifest_sha1 = location.sha1;
-      header.app_name = asset.app_name;
-      header.namespace_id = asset.namespace_id;
-      header.catalog_item_id = asset.catalog_item_id;
+    {
+      Manifest manifest;
+      if (!load_manifest(location, &manifest)) return;
+      base_meta = manifest.meta;
+      selection = SelectLanguage(manifest, planned_language);
+      if (!have_reusable_plan) {
+        // An update keeps the spelling the installed files have on the drive.
+        const std::string seed_list = update ? Join(target.root, kFileListName) : target.seed_list;
+        if (update) {
+          // A staged list names the files of the plan it was made from.
+          (void)::unlink(Join(work, kUpdateStagedName).c_str());
+        }
+        SeedPathsFromFileList(seed_list, &resolved_paths);
+        PlanBuilder builder(&resolved_paths);
+        // The base game's files: a language's, else the tags asked for, else every file. A DLC's are every file (or the
+        // tags asked for): its tags are its own.
+        const std::vector<std::string>* tags = target.use_selected_tags ? &target.selected_tags : nullptr;
+        const std::vector<std::string>* base_tags = selection.by_language ? &selection.tags : tags;
+        if (!builder.Add(manifest, SelectManifestFileIndices(manifest, base_tags), asset.catalog_item_id)) {
+          out.error = Error::kProtocol;
+          return;
+        }
+        // The parsed base manifest goes before the next one is read (a 100 GB game's is tens of MB of the console's
+        // 128 MiB app heap).
+        manifest = Manifest{};
+        for (std::size_t i = 0; i < dlc_ids.size(); ++i) {
+          Manifest dlc_manifest;
+          if (!load_manifest(sources[i + 1]->location, &dlc_manifest)) return;
+          if (!builder.Add(dlc_manifest, SelectManifestFileIndices(dlc_manifest, tags), dlc_ids[i].catalog_item_id)) {
+            out.error = Error::kProtocol;
+            log("epic %s step=plan result=dlc_unplaceable", job_kind);
+            return;
+          }
+        }
+        builder.Finish(&entries);
+        std::size_t file_count = 0;
+        MeasurePlanTotals(entries, &header.total_install_bytes, &header.total_download_bytes, &file_count);
+        header.version = kPlanVersion;
+        header.build_version = location.build_version;
+        header.manifest_sha1 = location.sha1;
+        header.app_name = asset.app_name;
+        header.namespace_id = asset.namespace_id;
+        header.catalog_item_id = asset.catalog_item_id;
+        header.dlc = dlc_ids;
 
-      (void)::unlink(layout.journal.c_str());
-      retract_early();
-      // The plan's language first: a plan is never on the drive without it.
-      Error language_err = Error::kNone;
-      if (!SaveTextAtomically(PlanLanguagePath(layout), "language " + planned_language + "\n", &language_err)) {
-        out.error = language_err;
-        return;
+        (void)::unlink(layout.journal.c_str());
+        retract_early();
+        // The plan's language first: a plan is never on the drive without it.
+        Error language_err = Error::kNone;
+        if (!SaveTextAtomically(PlanLanguagePath(layout), "language " + planned_language + "\n", &language_err)) {
+          out.error = language_err;
+          return;
+        }
+        if (!WriteFileListAtomically(layout.file_list, entries, {".playden-epic/epic-launch.exe"}) ||
+            !WritePlanAtomically(layout, header, entries)) {
+          out.error = WriteErrorFromErrno(errno);
+          return;
+        }
+        log("epic %s step=plan result=created files=%zu download=%llu install=%llu dlc=%zu dlc_skipped=%zu", job_kind,
+            file_count, static_cast<unsigned long long>(header.total_download_bytes),
+            static_cast<unsigned long long>(header.total_install_bytes), dlc_ids.size(), out.dlc_skipped);
+      } else {
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+          (void)resolved_paths.Add(entries[i].path, entries[i].directory, /*is_symlink=*/false, i);
+        }
+        log("epic %s step=plan result=resumed entries=%zu dlc=%zu", job_kind, entries.size(), header.dlc.size());
       }
-      if (!WriteFileListAtomically(layout.file_list, entries, {".playden-epic/epic-launch.exe"}) ||
-          !WritePlanAtomically(layout, header, entries)) {
-        out.error = WriteErrorFromErrno(errno);
-        return;
-      }
-      log("epic %s step=plan result=created files=%zu download=%llu install=%llu", job_kind, file_count,
-          static_cast<unsigned long long>(header.total_download_bytes),
-          static_cast<unsigned long long>(header.total_install_bytes));
-    } else {
-      for (std::size_t i = 0; i < entries.size(); ++i) {
-        (void)resolved_paths.Add(entries[i].path, entries[i].directory, /*is_symlink=*/false, i);
-      }
-      log("epic %s step=plan result=resumed entries=%zu", job_kind, entries.size());
     }
 
     // Resolve launch executable and optional manifest prerequisite against placed files.
@@ -1459,6 +1577,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     out.namespace_id = header.namespace_id;
     out.catalog_item_id = header.catalog_item_id;
     out.app_name = header.app_name;
+    out.dlc = header.dlc;
     out.deployment_id = location.deployment_id;
     out.can_run_offline = catalog.can_run_offline;
     out.ownership_token = catalog.requires_ownership_token;
@@ -1467,19 +1586,18 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     out.language = selection.language;
     out.install_tags = selection.tags;
     out.launch_working_dir = ParentRelative(*resolved_exe);
-    out.launch_arguments = JoinArguments(manifest.meta.launch_command, catalog.additional_command_line);
-    if (!manifest.meta.prereq_path.empty()) {
-      if (auto rp = resolved_paths.ResolveFile(manifest.meta.prereq_path)) {
-        out.prereq_name = manifest.meta.prereq_name;
+    out.launch_arguments = JoinArguments(base_meta.launch_command, catalog.additional_command_line);
+    if (!base_meta.prereq_path.empty()) {
+      if (auto rp = resolved_paths.ResolveFile(base_meta.prereq_path)) {
+        out.prereq_name = base_meta.prereq_name;
         out.prereq_path = *rp;
-        out.prereq_args = manifest.meta.prereq_args;
+        out.prereq_args = base_meta.prereq_args;
       }
     }
     MeasurePlanTotals(entries, &out.install_bytes, &out.download_bytes, &out.files);
 
-    // The plan and the launch facts are taken: the parsed manifest and the path index go before the download (a
-    // 100 GB game's manifest is tens of MB of the console's 128 MiB app heap).
-    manifest = Manifest{};
+    // The plan and the launch facts are taken: the path index goes before the download.
+    base_meta = ManifestMeta{};
     resolved_paths = PathSet{};
 
     // An update downloads only the files that changed (epic/update_diff.h); an install, every file.
@@ -1693,21 +1811,43 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
     out.stats.parallel = worker_count;
     const ChunkPause pause_fn = hooks_.pause ? hooks_.pause : ChunkPause(DefaultChunkPause);
 
+    // Each source's CDN links and keys (the base game's, then each DLC's in the header's order), refreshed per source.
+    // A file's source is its entry's source_id (empty in a plan made before DLC: the base game).
+    struct ActiveLinks {
+      std::vector<std::string> base_urls;
+      std::map<std::string, std::string> secrets;
+      std::uint64_t gen = 1;
+    };
     std::mutex location_mu;
-    std::vector<std::string> active_base_urls = location.base_urls;
-    std::map<std::string, std::string> active_secrets = location.secrets;
-    std::uint64_t location_gen = 1;
+    std::vector<ActiveLinks> active(sources.size());
+    for (std::size_t i = 0; i < sources.size(); ++i) {
+      active[i].base_urls = sources[i]->location.base_urls;
+      active[i].secrets = sources[i]->location.secrets;
+    }
+    std::vector<std::uint16_t> entry_source(entries.size(), 0);
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+      const auto& id = entries[i].source_id;
+      if (id.empty() || id == header.catalog_item_id) continue;
+      for (std::size_t d = 0; d < header.dlc.size(); ++d) {
+        if (header.dlc[d].catalog_item_id == id) {
+          entry_source[i] = static_cast<std::uint16_t>(d + 1);
+          break;
+        }
+      }
+    }
 
-    const auto refresh_links = [&](std::uint64_t failed_gen) -> Error {
+    const auto refresh_links = [&](std::size_t source, std::uint64_t failed_gen) -> Error {
       std::lock_guard<std::mutex> lock(location_mu);
-      if (location_gen != failed_gen) return Error::kNone;
+      if (active[source].gen != failed_gen) return Error::kNone;
+      const Asset& source_asset = sources[source]->asset;
+      const std::string& expected_sha1 = source == 0 ? header.manifest_sha1 : header.dlc[source - 1].manifest_sha1;
       AccessToken rtok;
       if (const Error te = get_token(&rtok); te != Error::kNone) return te;
       ManifestLocationResult refreshed;
       for (int attempt = 0; attempt < 2; ++attempt) {
         auto cfg = make_cfg();
-        refreshed = FetchManifestLocation(planner_transport, cfg, asset.namespace_id, asset.catalog_item_id,
-                                          asset.app_name, rtok.token, cancel);
+        refreshed = FetchManifestLocation(planner_transport, cfg, source_asset.namespace_id,
+                                          source_asset.catalog_item_id, source_asset.app_name, rtok.token, cancel);
         cfg.Wipe();
         ++out.stats.link_fetches;
         if (refreshed.status == ApiStatus::kUnauthorized && attempt == 0 && hooks_.invalidate) {
@@ -1723,28 +1863,29 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
         return cancel.load() ? Error::kCanceled
                              : (refreshed.status == ApiStatus::kUnauthorized ? Error::kSignedOut : Error::kNetwork);
       }
-      if (refreshed.location.sha1 != header.manifest_sha1) {
+      if (refreshed.location.sha1 != expected_sha1) {
         refreshed.location.WipeSecrets();
         return Error::kNetwork;
       }
-      for (auto& u : active_base_urls) platform::ZeroizeSecret(u);
-      for (auto& kv : active_secrets) platform::ZeroizeSecret(kv.second);
-      active_base_urls = std::move(refreshed.location.base_urls);
-      active_secrets = std::move(refreshed.location.secrets);
-      ++location_gen;
+      for (auto& u : active[source].base_urls) platform::ZeroizeSecret(u);
+      for (auto& kv : active[source].secrets) platform::ZeroizeSecret(kv.second);
+      active[source].base_urls = std::move(refreshed.location.base_urls);
+      active[source].secrets = std::move(refreshed.location.secrets);
+      ++active[source].gen;
       return Error::kNone;
     };
 
     struct SecretsWiper {
-      std::vector<std::string>& urls;
-      std::map<std::string, std::string>& map;
+      std::vector<ActiveLinks>& links;
       ~SecretsWiper() {
-        for (auto& u : urls) platform::ZeroizeSecret(u);
-        urls.clear();
-        for (auto& kv : map) platform::ZeroizeSecret(kv.second);
-        map.clear();
+        for (auto& l : links) {
+          for (auto& u : l.base_urls) platform::ZeroizeSecret(u);
+          l.base_urls.clear();
+          for (auto& kv : l.secrets) platform::ZeroizeSecret(kv.second);
+          l.secrets.clear();
+        }
       }
-    } secrets_wiper{active_base_urls, active_secrets};
+    } secrets_wiper{active};
 
     TargetFilePool file_pool(write_root, entries);
 
@@ -1870,11 +2011,12 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
             std::vector<std::string> urls_snap;
             std::map<std::string, std::string> secrets_snap;
             std::uint64_t gen_snap = 0;
+            const std::size_t source = entry_source[job.entry_index];
             {
               std::lock_guard<std::mutex> lock(location_mu);
-              urls_snap = active_base_urls;
-              secrets_snap = active_secrets;
-              gen_snap = location_gen;
+              urls_snap = active[source].base_urls;
+              secrets_snap = active[source].secrets;
+              gen_snap = active[source].gen;
             }
             fetched = FetchAndDecodeChunk(worker_transport, urls_snap, spec, secrets_snap, pause_fn, cancel);
             for (auto& u : urls_snap) platform::ZeroizeSecret(u);
@@ -1886,7 +2028,7 @@ EpicInstaller::Outcome EpicInstaller::Run(const Target& target, const std::atomi
               out.stats.stalls += fetched.stalls;
             }
             if (fetched.kind != ChunkFetchResult::Kind::kExpired || refresh_try == kMaxLinkRefreshesPerChunk) break;
-            const Error re = refresh_links(gen_snap);
+            const Error re = refresh_links(entry_source[job.entry_index], gen_snap);
             if (re != Error::kNone) {
               record_error(re);
               return;

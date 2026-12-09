@@ -5214,7 +5214,7 @@ bool Simulation::manage_dlc_short_of_room(GameId id) const {
 }
 
 bool Simulation::manage_dlc_offered(GameId id) const {
-    // Games of a store that downloads (Steam, GOG) whose install record says which DLC they hold.
+    // Games of a store that downloads (Steam, GOG, Epic) whose install record says which DLC they hold.
     const auto* installation = find_installation(state_, id);
     return Traits(id.store).downloads && installation && installation->dlc_known && external_game(id) == nullptr &&
            !manage_dlc(id).empty();
