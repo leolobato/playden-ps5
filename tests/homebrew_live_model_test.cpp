@@ -3914,12 +3914,19 @@ void live_update_check_stores(const std::filesystem::path& base) {
     activate(model, "manage-check");
     check(model.TakeUpdateCheckRequest() && model.TakeUpdateCheckRequest(Store::kGog), "stores: both are asked");
     check(check_state.checking && model.view().subtitle == "Checking Steam and GOG…", "stores: both are checked");
+    const auto more = [](Simulation& model) {
+        const auto* row = find_row(model, "manage-more");
+        return row ? row->title : std::string();
+    };
+    check(more(model) == "More games show up here as Steam and GOG answer.", "stores: the footer names both stores (#1480)");
     model.UpdateCheckProgress(3, 1, 3);
     model.UpdateCheckProgress(Store::kGog, 6, 2, 6);
     check(check_state.asked == 9 && check_state.answered == 3 && check_state.total == 9, "stores: progress sums");
     check(model.view().subtitle == "Checking Steam and GOG · 3 of 9", "stores: the sums are shown");
     model.FinishUpdateCheck(false);
-    check(check_state.checking && model.view().subtitle == "Checking GOG · 2 of 6", "stores: GOG still checks");
+    check(check_state.checking && model.view().subtitle == "Checking Steam and GOG · 2 of 6",
+          "stores: GOG still checks, and the heading still names every signed-in store (#1480)");
+    check(more(model) == "More games show up here as GOG answers.", "stores: the footer names the store still answering");
     model.FinishUpdateCheck(Store::kGog, true);
     check(!check_state.checking && check_state.failed && check_state.stores.at(Store::kSteam).checked_at == kNow &&
               check_state.stores.at(Store::kGog).checked_at == gog_saved.checked_at,
@@ -3939,6 +3946,43 @@ void live_update_check_stores(const std::filesystem::path& base) {
     open_updates(model);
     check(find_row(model, "manage-toggle-" + playden::ToKey(witcher)) && !find_row(model, "manage-toggle-10"),
           "stores: the list keeps GOG's games");
+
+    // Steam and GOG signed in, no GOG game installed: GOG's check ends as soon as it is asked, and the heading still
+    // names GOG (#1480).
+    auto none = make_live(base / "gog-none");
+    setup(none, true);
+    none.UpdateInstalls({}, {{SteamId(10), 30 * gb, "internal"}, {SteamId(20), 40 * gb, "internal"}});
+    none.BeginUpdateCheckLoad(kSteamAccount);
+    none.ApplyUpdateCheck(kSteamAccount, std::nullopt);
+    none.BeginUpdateCheckLoad(Store::kGog, kGogAccount);
+    none.ApplyUpdateCheck(Store::kGog, kGogAccount, std::nullopt);
+    open_updates(none);
+    check(none.TakeUpdateCheckRequest() && none.TakeUpdateCheckRequest(Store::kGog), "gog none: opening asks both stores");
+    none.FinishUpdateCheck(Store::kGog, false);
+    none.UpdateCheckProgress(5, 1, 50);
+    const auto& none_check = none.state().update_check;
+    check(none_check.checking && !none_check.stores.at(Store::kGog).pending && none_check.stores.at(Store::kGog).checked_at == kNow,
+          "gog none: GOG's check is over, Steam's runs");
+    check(none.view().subtitle == "Checking Steam and GOG · 1 of 50", "gog none: the heading names GOG too");
+    check(more(none) == "More games show up here as Steam answers.", "gog none: the footer names Steam, still answering");
+    none.FinishUpdateCheck(false);
+    check(!none_check.checking && !find_row(none, "manage-more"), "gog none: the footer goes with the check");
+    // GOG's saved check not read yet while Steam checks: GOG waits, and is named all the same.
+    auto unread = make_live(base / "gog-unread");
+    setup(unread, true);
+    unread.BeginUpdateCheckLoad(kSteamAccount);
+    unread.ApplyUpdateCheck(kSteamAccount, std::nullopt);
+    unread.BeginUpdateCheckLoad(Store::kGog, kGogAccount);
+    open_updates(unread);
+    check(unread.TakeUpdateCheckRequest() && !unread.TakeUpdateCheckRequest(Store::kGog), "gog unread: Steam is asked, GOG waits");
+    check(unread.view().subtitle == "Checking Steam and GOG…" && more(unread) == "More games show up here as Steam answers.",
+          "gog unread: the heading names GOG, the footer Steam");
+    // GOG's file arrives: its check joins, and it fails at once (offline); the heading still names it.
+    unread.ApplyUpdateCheck(Store::kGog, kGogAccount, std::nullopt);
+    check(unread.TakeUpdateCheckRequest(Store::kGog), "gog unread: GOG is asked once its file is read");
+    unread.FinishUpdateCheck(Store::kGog, true);
+    check(unread.view().subtitle == "Checking Steam and GOG…" && more(unread) == "More games show up here as Steam answers.",
+          "gog unread: a GOG check that failed at once is still named");
 
     // GOG only, no Steam account: the list asks GOG, and only GOG's finish counts.
     auto only = make_live(base / "gog-only");

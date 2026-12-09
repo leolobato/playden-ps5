@@ -2973,7 +2973,8 @@ void Simulation::build_manage_games_view() {
     } else if (!updates) {
         view_.subtitle = !manage_message_.empty() ? manage_message_ : "Saves and settings are kept · free up space on your drives";
     } else if (check.checking) {
-        const auto names = update_check_names([](const StoreUpdateCheck& store) { return store.pending; });
+        // Every signed-in store, also one whose check ended at once because none of its games is installed (#1480).
+        const auto names = update_check_names([](const StoreUpdateCheck&) { return true; });
         view_.subtitle = check.total > 0 ? "Checking " + names + " · " + std::to_string(std::min(check.answered, check.total)) +
                                                " of " + std::to_string(check.total)
                                          : "Checking " + names + "…";
@@ -3083,7 +3084,12 @@ void Simulation::build_manage_games_view() {
         }
     }
     if (updates && check.checking) {
-        row("manage-more", RowKind::Status, "More games show up here as Steam answers.", "").enabled = false;
+        // Only the stores still checking can add games.
+        std::size_t answering = 0;
+        for (const auto& [store, slot] : check.stores) answering += slot.pending ? 1 : 0;
+        const auto names = update_check_names([](const StoreUpdateCheck& store) { return store.pending; });
+        row("manage-more", RowKind::Status,
+            "More games show up here as " + names + (answering > 1 ? " answer." : " answers."), "").enabled = false;
     } else if (games.empty()) {
         auto& empty = row("manage-empty", RowKind::Status, "", "");
         empty.enabled = false;
