@@ -77,6 +77,18 @@ void EaAccount::SignOut() {
   wake_.notify_all();
 }
 
+void EaAccount::ForgetSignIn() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (stopping_) return;
+  if (restore_cancel_) restore_cancel_->store(true);
+  restore_request_ = 0;
+  Job job;
+  job.operation = Operation::kSignOut;
+  job.publisher = false;
+  pending_.push_back(std::move(job));
+  wake_.notify_all();
+}
+
 void EaAccount::Shutdown() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -115,7 +127,7 @@ void EaAccount::Run() {
     }
     switch (job.operation) {
       case Operation::kRestore: Restore(job); break;
-      case Operation::kSignOut: SignOutNow(); break;
+      case Operation::kSignOut: SignOutNow(job.publisher); break;
     }
   }
 }
@@ -169,7 +181,7 @@ void EaAccount::Restore(const Job& job) {
   std::uint64_t obtained_at = 0;
   bool renewed = false;
   for (;;) {
-    auto sign_in = options_.sign_in ? options_.sign_in(renewed) : EaSignIn{};
+    auto sign_in = options_.sign_in ? options_.sign_in(renewed, *job.cancel) : EaSignIn{};
     if (!current()) {
       platform::ZeroizeSecret(sign_in.token);
       Log("restore request=" + std::to_string(job.request) + " result=canceled");
@@ -242,13 +254,13 @@ void EaAccount::Restore(const Job& job) {
   Emit(std::move(event));
 }
 
-void EaAccount::SignOutNow() {
-  if (options_.sign_out) options_.sign_out();
+void EaAccount::SignOutNow(bool publisher) {
+  if (publisher && options_.sign_out) options_.sign_out();
   if (options_.save_key) options_.save_key({});
   std::lock_guard<std::mutex> lock(mutex_);
   obtained_at_ = 0;
   account_key_ = 0;
-  Log("sign-out");
+  Log(publisher ? "sign-out" : "sign-out publisher=elsewhere");
   AccountEvent event;
   event.store = Store::kEa;
   event.kind = AccountEventKind::kSignedOut;
@@ -261,7 +273,7 @@ EaAccessToken EaAccount::Token(bool renew, const std::atomic<bool>& cancel) {
     answer.status = EaAccessToken::Status::kCanceled;
     return answer;
   }
-  auto sign_in = options_.sign_in ? options_.sign_in(renew) : EaSignIn{};
+  auto sign_in = options_.sign_in ? options_.sign_in(renew, cancel) : EaSignIn{};
   if (cancel.load()) {
     platform::ZeroizeSecret(sign_in.token);
     answer.status = EaAccessToken::Status::kCanceled;

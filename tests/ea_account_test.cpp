@@ -60,7 +60,7 @@ struct Stub {
 
   EaAccount::Options Options() {
     EaAccount::Options options;
-    options.sign_in = [this](bool renew) {
+    options.sign_in = [this](bool renew, const std::atomic<bool>&) {
       std::lock_guard<std::mutex> lock(mutex);
       EaSignIn sign_in;
       if (renew) {
@@ -290,6 +290,20 @@ void SignOut() {
   NoSecretsLogged(stub);
 }
 
+// Signed out under Publishers already: the store forgets the key and answers signed out, and leaves the publisher
+// account alone (a new sign-in may have come since).
+void ForgetSignIn() {
+  Stub stub;
+  EaAccount account(stub.Options());
+  CHECK(Answer(Await(account, account.RestoreSession()))->kind == AccountEventKind::kSignedIn);
+  CHECK(stub.saved);
+  account.ForgetSignIn();
+  const auto events = Await(account, 0);
+  CHECK(Answer(events) && Answer(events)->kind == AccountEventKind::kSignedOut);
+  CHECK(stub.sign_outs == 0 && !stub.saved);
+  CHECK(stub.Logged("sign-out publisher=elsewhere"));
+}
+
 }  // namespace
 
 int main() {
@@ -298,6 +312,7 @@ int main() {
   OfflineWithTheSavedKey();
   RefusedTokenIsRenewedOnceThenExpired();
   SignOut();
+  ForgetSignIn();
   if (g_failures) {
     std::fprintf(stderr, "ea_account: %d failure(s)\n", g_failures);
     return 1;

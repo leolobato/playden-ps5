@@ -420,6 +420,19 @@ void Controller::Tick() {
         if (stay_signed_in_) stay_signed_in_(model_.state().stay_signed_in);
         break;
       case ServiceAction::RefreshLibrary:
+        // The EA store left without its account at its restore (the runtime host busy, EA not reached) has no
+        // Settings row of its own to retry from: the Library's refresh reads the EA sign-in again.
+        if (auto* ea = FindOtherAccount(Store::kEa); ea && !ea->request && !ea->signing_in && !ea->signing_out &&
+                                                     (ea->state == AuthState::Failed || ea->state == AuthState::Offline)) {
+          if (const auto request = ea->account->Reconnect()) {
+            ea->request = request;
+            AccountUpdate update;
+            update.authentication = AuthState::Restoring;
+            update.id = model_.state().account(Store::kEa).id;
+            update.display_name = model_.state().account(Store::kEa).display_name;
+            UpdateOther(*ea, std::move(update));
+          }
+        }
         if (phase_ == Phase::Idle && !model_.state().account().id.empty()) {
           if(library_) {
             if(established_auth_==AuthState::Offline || library_->NeedsRenewal()) Restore();
@@ -3787,10 +3800,19 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
     return;
   }
   if (auth_log_) auth_log_(record);
+  // The Library shows `key`'s games for this store from now. EA's sign-in can be replaced under Publishers with no
+  // sign-out before: another account's games leave first, so a load that fails doesn't leave them under this one.
+  const auto show = [&](std::uint64_t key) {
+    if (store == Store::kEa && other.shown_key && other.shown_key != key) model_.ForgetEaGames();
+    other.shown_key = key;
+  };
   if (event.kind == Kind::kRestoring) {
     // The saved sign-in was read and the store is being asked, which can take most of a minute: its saved library
     // shows meanwhile, so the Queue and Library name its games (#1440). The restore's answer still follows.
-    if (library_ && event.account_key) library_->Preload(store, event.account_key);
+    if (library_ && event.account_key) {
+      library_->Preload(store, event.account_key);
+      if (!other.shown_key) other.shown_key = event.account_key;
+    }
     return;
   }
   if (event.kind == Kind::kChallenge) {
@@ -3834,6 +3856,7 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
       update.from_sign_in = answered_sign_in && !offline;
       UpdateOther(other, std::move(update));
       SetRedactedAccount({std::string(Traits(store).key), event.display_name, event.user_id});
+      show(event.account_key);
       if (library_) library_->Activate(store, event.account_key, offline);
       // Its saved update check, from its own file (updates-gog-<account key>.v2), beside Steam's.
       if (persistence_) persistence_->Activate(store, event.account_key);
@@ -3855,7 +3878,12 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
       // Its updates leave the list; their file stays for the next sign-in of the account.
       if (persistence_) persistence_->Reset(store);
       // Expired at startup, before its library was shown: the saved one is shown while the player signs in again.
-      if (library_ && expired && event.account_key) library_->Activate(store, event.account_key, true);
+      if (library_ && expired && event.account_key) {
+        show(event.account_key);
+        library_->Activate(store, event.account_key, true);
+      }
+      // The player's sign-out took the games with it (the model forgets them).
+      if (was_signing_out && !expired) other.shown_key = 0;
       AccountUpdate update;
       update.authentication = expired ? AuthState::Expired : AuthState::SignedOut;
       if (expired) update.error = event.error;
@@ -3869,7 +3897,10 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
       // shown, with the store left inactive, so installed games stay listed (#1460) and store actions wait for a
       // sign-in.
       if (library_ && event.restoring) library_->Reset(store);
-      if (library_ && event.restoring && event.account_key) library_->Preload(store, event.account_key);
+      if (library_ && event.restoring && event.account_key) {
+        show(event.account_key);
+        library_->Preload(store, event.account_key);
+      }
       const auto& shown = model_.state().account(store);
       AccountUpdate update;
       // A failed sign-out leaves the account signed in, with the reason.
@@ -3886,33 +3917,57 @@ void Controller::Apply(OtherAccount& other, stores::AccountEvent& event) {
     }
   }
 }
+EaPublisherDecision FollowEaPublisherView(const std::optional<EaPublisherSeen>& before, const EaPublisherSeen& now,
+                                          bool held, bool busy, bool signing_out) {
+  // The store's own sign-out runs: whatever changed is looked at once it ends, so nothing is taken as seen.
+  if (signing_out) return {EaPublisherFollow::kNone, before};
+  // The first view is what the startup restore read already; after it, another sign-in, an expiry or a sign-out.
+  if (before && (before->account != now.account || before->obtained_at != now.obtained_at))
+    return {now.account == runtime::PublisherAccountState::kSignedOut ? EaPublisherFollow::kSignOut
+                                                                      : EaPublisherFollow::kRestore,
+            now};
+  // The same sign-in, whose pack just became ready (installed or downloaded while Playden runs): a restore that
+  // found no pack answered signed out, so the store reads it again. While a restore still runs (it may have read
+  // before the pack was there), the pack isn't taken as seen, so this is looked at again once it answers.
+  const bool pack_now_ready = now.pack_ready && (!before || !before->pack_ready);
+  if (pack_now_ready && now.account == runtime::PublisherAccountState::kSignedIn && !held) {
+    if (!busy) return {EaPublisherFollow::kRestore, now};
+    auto unseen = now;
+    unseen.pack_ready = false;
+    return {EaPublisherFollow::kNone, unseen};
+  }
+  return {EaPublisherFollow::kNone, now};
+}
 void Controller::FollowEaPublisher(const RuntimePublisherView& view) {
   auto* other = FindOtherAccount(Store::kEa);
   if (!other) return;
-  const auto seen = std::make_pair(view.account, view.obtained_at);
-  // The first view is what the startup restore read already.
-  if (!ea_publisher_seen_ || *ea_publisher_seen_ == seen) {
-    ea_publisher_seen_ = seen;
-    return;
-  }
-  ea_publisher_seen_ = seen;
-  if (other->signing_out) return;
+  const EaPublisherSeen seen{view.account, view.obtained_at, view.pack_ready};
+  const bool held = other->established == AuthState::SignedIn || other->established == AuthState::Offline;
+  const bool busy = other->request || other->signing_in || other->signing_out;
+  const auto decision = FollowEaPublisherView(ea_publisher_seen_, seen, held, busy, other->signing_out);
+  ea_publisher_seen_ = decision.seen;
+  const auto follow = decision.follow;
+  if (follow == EaPublisherFollow::kNone) return;
   if (other->request) other->account->Cancel(other->request);
   other->request = 0;
   other->signing_in = false;
-  if (view.account == runtime::PublisherAccountState::kSignedOut) {
-    // Signed out under Publishers: the store signs out too, and its saved library goes as after any sign-out.
-    if (other->established == AuthState::SignedOut && other->state == AuthState::SignedOut) return;
+  if (follow == EaPublisherFollow::kSignOut) {
+    // Signed out under Publishers: the store signs out too, and its saved library goes as after any sign-out. The
+    // publisher account is signed out already, and isn't again: a new sign-in may come before the store's worker.
+    // Nothing to forget: no account and none of its games shown (a restore that found no pack can show the saved
+    // library's, and its key stays saved).
+    if (other->established == AuthState::SignedOut && other->state == AuthState::SignedOut && !other->shown_key)
+      return;
     AccountUpdate update;
     update.authentication = AuthState::SigningOut;
     update.id = model_.state().account(Store::kEa).id;
     update.display_name = model_.state().account(Store::kEa).display_name;
     UpdateOther(*other, std::move(update));
     other->signing_out = true;
-    other->account->SignOut();
+    other->account->ForgetSignIn();
     return;
   }
-  // Signed in again (maybe as someone else), or expired: the store reads the account again.
+  // Signed in again (maybe as someone else), expired, or its pack is ready now: the store reads the account again.
   AccountUpdate update;
   update.authentication = AuthState::Restoring;
   UpdateOther(*other, std::move(update));

@@ -44,8 +44,9 @@ struct EaSavedKey {
 class EaAccount final : public StoreAccount {
  public:
   struct Options {
-    // The sign-in, renewed first when renew is set; on the caller's thread, which may wait for the runtime host.
-    std::function<EaSignIn(bool renew)> sign_in;
+    // The sign-in, renewed first when renew is set; on the caller's thread, which may wait for the runtime host until
+    // cancel is set.
+    std::function<EaSignIn(bool renew, const std::atomic<bool>& cancel)> sign_in;
     ea::Transport transport;  // EA's tokeninfo
     // Signs the publisher account out (RuntimeHost::SignOutPublisher).
     std::function<void()> sign_out;
@@ -68,6 +69,9 @@ class EaAccount final : public StoreAccount {
   std::uint64_t Reconnect() override;
   void Cancel(std::uint64_t request) override;
   void SignOut() override;
+  // Signed out under Publishers already: forgets the saved key and answers kSignedOut, without signing the publisher
+  // account out again (a new sign-in may have come since).
+  void ForgetSignIn() override;
   void Shutdown() override;
   std::vector<AccountEvent> PumpEvents(std::size_t max_events) override;
 
@@ -79,13 +83,14 @@ class EaAccount final : public StoreAccount {
   enum class Operation { kRestore, kSignOut };
   struct Job {
     Operation operation = Operation::kRestore;
+    bool publisher = true;  // kSignOut: sign the publisher account out too
     std::uint64_t request = 0;
     std::shared_ptr<std::atomic<bool>> cancel;
   };
 
   void Run();
   void Restore(const Job& job);
-  void SignOutNow();
+  void SignOutNow(bool publisher);
   void Emit(AccountEvent event);
   void Log(const std::string& line) const;
   // The key saved for this sign-in, or 0.

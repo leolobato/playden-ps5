@@ -1186,7 +1186,8 @@ void RuntimeHost::CheckPublisher(rt::Publisher publisher) {
 }
 
 RuntimePublisherToken RuntimeHost::PublisherAccessToken(rt::Publisher publisher, bool renew,
-                                                         std::chrono::milliseconds timeout) {
+                                                         std::chrono::milliseconds timeout,
+                                                         const std::atomic<bool>* cancel) {
   RuntimePublisherToken answer;
   answer.status = RuntimePublisherToken::Status::kBusy;
   auto request = std::make_unique<PublisherRequest>();
@@ -1203,7 +1204,12 @@ RuntimePublisherToken RuntimeHost::PublisherAccessToken(rt::Publisher publisher,
   wake_.notify_all();
   std::unique_lock<std::mutex> lock(mutex_);
   const auto answered = [&] { return publisher_tokens_.count(serial) != 0; };
-  if (!published_.wait_for(lock, timeout, [&] { return stopping_ || answered(); }) || !answered()) {
+  const auto canceled = [&] { return cancel && cancel->load(); };
+  // In short waits, so a caller that stops (Playden closing) isn't held until the timeout: the flag wakes nobody.
+  const auto deadline = std::chrono::steady_clock::now() + timeout;
+  while (!stopping_ && !answered() && !canceled() && std::chrono::steady_clock::now() < deadline)
+    published_.wait_until(lock, std::min(deadline, std::chrono::steady_clock::now() + std::chrono::milliseconds(50)));
+  if (!answered()) {
     const auto queued = std::find_if(publisher_requests_.begin(), publisher_requests_.end(),
                                      [&](const auto& queued) { return queued->serial == serial; });
     if (queued != publisher_requests_.end()) publisher_requests_.erase(queued);

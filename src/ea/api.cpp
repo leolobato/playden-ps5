@@ -60,6 +60,16 @@ std::string LowerAscii(std::string_view text) {
   return out;
 }
 
+// Whether one GraphQL error says the token is missing or no good.
+bool AuthError(const json::Value& error) {
+  const auto message = LowerAscii(Text(&error, "message"));
+  const auto* extensions = error.is_object() ? error.Find("extensions") : nullptr;
+  const auto code = LowerAscii(Text(extensions, "code"));
+  return message.find("unauthor") != std::string::npos || message.find("authenticat") != std::string::npos ||
+         message.find("token") != std::string::npos || code.find("unauthor") != std::string::npos ||
+         code.find("unauthenticated") != std::string::npos;
+}
+
 // The answer's data.<field>, or a status when there is none: GraphQL errors with no data are kGraphql, or
 // kUnauthorized when one says the token is missing or no good.
 ApiStatus DataField(const std::optional<json::Value>& root, std::string_view field, const json::Value** out) {
@@ -75,15 +85,8 @@ ApiStatus DataField(const std::optional<json::Value>& root, std::string_view fie
   }
   const auto* errors = root->Find("errors");
   if (errors && errors->is_array() && !errors->array().empty()) {
-    for (const auto& error : errors->array()) {
-      const auto message = LowerAscii(Text(&error, "message"));
-      const auto* extensions = error.is_object() ? error.Find("extensions") : nullptr;
-      const auto code = LowerAscii(Text(extensions, "code"));
-      if (message.find("unauthor") != std::string::npos || message.find("authenticat") != std::string::npos ||
-          message.find("token") != std::string::npos || code.find("unauthor") != std::string::npos ||
-          code.find("unauthenticated") != std::string::npos)
-        return ApiStatus::kUnauthorized;
-    }
+    for (const auto& error : errors->array())
+      if (AuthError(error)) return ApiStatus::kUnauthorized;
     return ApiStatus::kGraphql;
   }
   return ApiStatus::kMalformed;
@@ -174,6 +177,29 @@ CallResult CallServiceLayer(Transport& transport, std::string_view access_token,
     result.status = ApiStatus::kOk;
   }
   return result;
+}
+
+bool RefusesToken(std::string_view body) {
+  const auto root = json::Parse(body, kAnswerLimits);
+  const auto* errors = root && root->is_object() ? root->Find("errors") : nullptr;
+  if (!errors || !errors->is_array()) return false;
+  // Narrower than AuthError: an answer EA gave with 200 renews the token only when an error says it is refused, not
+  // for any message naming a token (a paging cursor's, say), which renewing again would take as a revoked sign-in.
+  for (const auto& error : errors->array()) {
+    const auto message = LowerAscii(Text(&error, "message"));
+    const auto* extensions = error.is_object() ? error.Find("extensions") : nullptr;
+    const auto code = LowerAscii(Text(extensions, "code"));
+    if (message.find("unauthor") != std::string::npos || message.find("unauthenticated") != std::string::npos ||
+        code.find("unauthor") != std::string::npos || code.find("unauthenticated") != std::string::npos)
+      return true;
+  }
+  return false;
+}
+
+bool HasErrors(std::string_view body) {
+  const auto root = json::Parse(body, kAnswerLimits);
+  const auto* errors = root && root->is_object() ? root->Find("errors") : nullptr;
+  return errors && errors->is_array() && !errors->array().empty();
 }
 
 TokenInfo FetchTokenInfo(Transport& transport, std::string_view access_token, const std::atomic<bool>& cancel) {

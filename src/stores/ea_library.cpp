@@ -362,8 +362,12 @@ EaLibrarySource::Outcome EaLibrarySource::Call(const Job& job, const std::string
     if (!Current(job)) return Outcome::kCanceled;
     switch (result.status) {
       case ea::ApiStatus::kOk:
-        *answer = std::move(result.body);
-        return Outcome::kOk;
+        if (!ea::RefusesToken(result.body)) {
+          *answer = std::move(result.body);
+          return Outcome::kOk;
+        }
+        // EA refused the token in a GraphQL error: as a 401.
+        [[fallthrough]];
       case ea::ApiStatus::kUnauthorized:
         Log("library call status=" + std::to_string(result.http_status) + " refused" + (*renewed ? "" : " retry=renew"));
         // The sign-in is renewed once per refresh: a token refused right after is the account's.
@@ -414,6 +418,7 @@ void EaLibrarySource::ExecuteRefresh(const Job& job) {
   bool renewed = false;
   std::vector<ea::OwnedProduct> owned;
   std::string next;
+  std::set<std::string> cursors;  // every cursor EA gave: one given again would go round for ever
   std::size_t pages = 0;
   do {
     std::string answer;
@@ -425,10 +430,18 @@ void EaLibrarySource::ExecuteRefresh(const Job& job) {
       return fail(page.status == ea::ApiStatus::kUnauthorized ? Outcome::kRevoked : Outcome::kProtocol);
     }
     for (auto& item : page.items) owned.push_back(std::move(item));
-    // A cursor that doesn't move would never end.
-    if (!page.next.empty() && page.next == next) break;
+    // A cursor that doesn't move would never end. The pages read so far aren't the library: saving them would drop
+    // the saved games of the pages after.
+    if (!page.next.empty() && !cursors.insert(page.next).second) {
+      Log("library owned result=cursor_repeated");
+      return fail(Outcome::kProtocol);
+    }
     next = std::move(page.next);
   } while (!next.empty() && ++pages < kMaxOwnedPages);
+  if (!next.empty()) {
+    Log("library owned result=too_many_pages");
+    return fail(Outcome::kProtocol);
+  }
 
   std::vector<std::string> offer_ids;
   {

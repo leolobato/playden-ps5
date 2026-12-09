@@ -68,8 +68,9 @@ EaServices::EaServices(EaWiringConfig config) : config_(std::move(config)) {
   if (config_.sign_in) {
     account_opts.sign_in = config_.sign_in;
   } else {
-    account_opts.sign_in = [runtime = config_.runtime, timeout = config_.token_timeout](bool renew) {
-      return FromRuntime(runtime->PublisherAccessToken(runtime::Publisher::kEA, renew, timeout));
+    account_opts.sign_in = [runtime = config_.runtime, timeout = config_.token_timeout](
+                               bool renew, const std::atomic<bool>& cancel) {
+      return FromRuntime(runtime->PublisherAccessToken(runtime::Publisher::kEA, renew, timeout, &cancel));
     };
   }
   account_opts.transport = transport();
@@ -126,7 +127,17 @@ steam::StoreDetailsService::Resolve EaServices::StoreDetailsResolver() {
       return {std::nullopt, true};
     }
     const auto parsed = ea::ParseGameDetails(call.body, 1);
-    if (parsed.status != ea::ApiStatus::kOk || parsed.games.empty() || !parsed.games[0].found) {
+    if (parsed.status != ea::ApiStatus::kOk) {
+      // A refused token or an answer EA may not give again: asked again when the page next opens.
+      app::AppendLogLine(logs, "ea.log", std::string("ea store details result=") + ea::ApiStatusName(parsed.status));
+      return {std::nullopt, true};
+    }
+    if (parsed.games.empty() || !parsed.games[0].found) {
+      if (ea::HasErrors(call.body)) {
+        // Null beside an error: EA failed to answer, the page may well be there.
+        app::AppendLogLine(logs, "ea.log", "ea store details result=error");
+        return {std::nullopt, true};
+      }
       app::AppendLogLine(logs, "ea.log", "ea store details result=not_found");
       return {std::nullopt, false};
     }

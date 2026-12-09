@@ -44,6 +44,11 @@ struct CallResult {
 // POSTs a GraphQL body with "Authorization: Bearer <token>". 401 is kUnauthorized; other non-200 statuses are kHttp.
 CallResult CallServiceLayer(Transport& transport, std::string_view access_token, std::string_view body,
                             const std::atomic<bool>& cancel);
+// Whether a GraphQL answer's errors say the token is missing or no good: EA may refuse a token that way in an HTTP 200
+// answer instead of with a 401.
+bool RefusesToken(std::string_view body);
+// Whether a GraphQL answer carries any error: a field it answers null may then be EA failing, not a thing EA lacks.
+bool HasErrors(std::string_view body);
 
 // --- The signed-in account ------------------------------------------------------------------------------------
 
