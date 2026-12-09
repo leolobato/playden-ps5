@@ -12778,6 +12778,48 @@ void GivesPublisherAccessTokenToAStore() {
   CHECK(host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30)).status == Status::kBusy);
 }
 
+// A store that stops (Playden closing) while its token request waits behind the worker gets its answer at once, not
+// at the timeout; the request is withdrawn.
+void CanceledPublisherAccessTokenReturnsAtOnce() {
+  PublisherFixture f;
+  auto server = std::make_shared<RenewalServer>();
+  auto clock = std::make_shared<std::atomic<std::int64_t>>(1760000000);
+  PlaceRenewalRecipe(f, server, clock);
+  f.config.publisher_renew_first_check = std::chrono::hours(1);
+  // The renewal holds the worker until released.
+  auto release = std::make_shared<std::atomic<bool>>(false);
+  auto entered = std::make_shared<std::atomic<bool>>(false);
+  auto renew = f.config.publisher_refresh;
+  f.config.publisher_refresh = [renew, release, entered](const PublisherRefreshRequest& request) {
+    entered->store(true);
+    while (!release->load()) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    return renew(request);
+  };
+  RuntimeHost host(f.config);
+  f.host = &host;
+  f.PrepareReady(host);
+  using Status = RuntimePublisherToken::Status;
+  CHECK(host.SubmitPublisherSignInNow(Publisher::kRockstar, kRenewableSignIn, std::chrono::seconds(30)).ok);
+  std::thread renewing([&] { host.PublisherAccessToken(Publisher::kRockstar, true, std::chrono::seconds(30)); });
+  for (int i = 0; i < 5000 && !entered->load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  CHECK(entered->load());
+  std::atomic<bool> cancel{false};
+  std::thread stopper([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    cancel.store(true);
+  });
+  const auto started = std::chrono::steady_clock::now();
+  const auto token = host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30), &cancel);
+  CHECK(token.status == Status::kBusy && token.token.empty());
+  CHECK(std::chrono::steady_clock::now() - started < std::chrono::seconds(5));
+  stopper.join();
+  release->store(true);
+  renewing.join();
+  // Withdrawn: the next request is answered on its own.
+  CHECK(host.PublisherAccessToken(Publisher::kRockstar, false, std::chrono::seconds(30)).status == Status::kOk);
+  host.Shutdown();
+}
+
 void RenewsPublisherSignInOnSchedule() {
   PublisherFixture f;
   auto server = std::make_shared<RenewalServer>();
@@ -15241,6 +15283,7 @@ int main(int argc, char** argv) {
   ExchangesPastedPublisherTokenAtSignIn();
   RenewsPublisherSignInOnSchedule();
   GivesPublisherAccessTokenToAStore();
+  CanceledPublisherAccessTokenReturnsAtOnce();
   RefusedPublisherSignInIsRenewedOnce();
   RefusedFreshSignInKeepsTheAccount();
   CredentialCarriesTheSignInsExtraValue();

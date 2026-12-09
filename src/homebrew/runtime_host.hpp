@@ -916,9 +916,11 @@ class RuntimeHost {
   void RefreshPublishers();
   // The signed-in account's access token, read on the worker, waiting up to `timeout`. With renew, the account is
   // renewed first, as a scheduled renewal would (a token the store just refused): a refused renewal marks it expired.
-  // One the worker hasn't taken by then is withdrawn and answers kBusy. Called from a store's worker, never the UI.
+  // One the worker hasn't taken by then is withdrawn and answers kBusy, as is one whose caller sets `cancel` while it
+  // waits. Called from a store's worker, never the UI.
   RuntimePublisherToken PublisherAccessToken(runtime::Publisher publisher, bool renew,
-                                             std::chrono::milliseconds timeout);
+                                             std::chrono::milliseconds timeout,
+                                             const std::atomic<bool>* cancel = nullptr);
   // Application thread only: starts the title of a prepared launch session.
   // Returns false when no session is waiting.
   bool Handoff();

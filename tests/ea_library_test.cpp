@@ -88,6 +88,11 @@ struct StubServer {
   std::mutex mutex;
   std::vector<std::string> tokens_sent;
   int unauthorized = 0;  // answer this many calls with 401
+  int graphql_refusals = 0;  // answer this many calls 200 with a GraphQL UNAUTHENTICATED error and no data
+  bool cursor_stuck = false;  // the owned games' second page names the first's cursor again
+  bool cursor_loop = false;   // p2 -> p3 -> p2, and the second p2 is the last page
+  int loop_p2 = 0;
+  int endless_last = 0;       // >0: pages p2..pN each name the next; page N is the last (no cursor)
   bool slugs = false;     // products name their slug, and game pages answer
   bool details_down = false;  // the game pages' call fails
   int details_calls = 0;
@@ -107,6 +112,14 @@ struct StubServer {
     if (unauthorized > 0) {
       --unauthorized;
       response.status_code = 401;
+      return response;
+    }
+    if (graphql_refusals > 0) {
+      --graphql_refusals;
+      const std::string refused =
+          R"({"errors":[{"message":"Unauthorized","extensions":{"code":"UNAUTHENTICATED"}}],"data":null})";
+      response.status_code = 200;
+      response.body.assign(refused.begin(), refused.end());
       return response;
     }
     const std::string body(request.body.begin(), request.body.end());
@@ -134,11 +147,26 @@ struct StubServer {
       }
       answer += "}}";
     } else if (body.find("\"getOwnedGames\"") != std::string::npos) {
+      if (endless_last > 0) {
+        const auto at = body.find("\"next\":\"p");
+        const int page = at == std::string::npos ? 1 : std::atoi(body.c_str() + at + 9);
+        const std::string next = page >= endless_last ? std::string("null") : "\"p" + std::to_string(page + 1) + "\"";
+        answer = R"({"data":{"me":{"ownedGameProducts":{"next":)" + next + R"(,"totalCount":3,"items":[
+          {"originOfferId":"OFR.3","status":"ACTIVE","product":{"name":"Titanfall 2","downloadable":true}}]}}}})";
+      }
+      // p2 -> p3 -> p2.
+      else if (cursor_loop && body.find("\"next\":\"p3\"") != std::string::npos)
+        answer = R"({"data":{"me":{"ownedGameProducts":{"next":"p2","totalCount":3,"items":[]}}}})";
       // Two pages: the second asked with the first's cursor.
-      if (body.find("\"next\":\"p2\"") == std::string::npos)
+      else if (body.find("\"next\":\"p2\"") == std::string::npos)
         answer = R"({"data":{"me":{"ownedGameProducts":{"next":"p2","totalCount":3,"items":[
           {"originOfferId":"OFR.1","status":"ACTIVE","product":{"name":"Battlefield V Definitive Edition","downloadable":true}},
           {"originOfferId":"OFR.2","status":"ACTIVE","product":{"name":"Battlefield V","downloadable":true}}]}}}})";
+      else if (cursor_stuck)
+        answer = R"({"data":{"me":{"ownedGameProducts":{"next":"p2","totalCount":3,"items":[]}}}})";
+      else if (cursor_loop)
+        answer = ++loop_p2 == 1 ? R"({"data":{"me":{"ownedGameProducts":{"next":"p3","totalCount":3,"items":[]}}}})"
+                                : R"({"data":{"me":{"ownedGameProducts":{"next":null,"totalCount":3,"items":[]}}}})";
       else
         answer = R"({"data":{"me":{"ownedGameProducts":{"next":null,"totalCount":3,"items":[
           {"originOfferId":"OFR.3","status":"ACTIVE","product":{"name":"Titanfall 2","downloadable":true}}]}}}})";
@@ -317,6 +345,71 @@ void TestRefusedTokenRenewsOnce() {
   }
 }
 
+// EA may refuse a token in a GraphQL error of an HTTP 200 answer: renewed once, as a 401.
+void TestGraphqlRefusalRenewsOnce() {
+  {
+    Fixture f(FreshRoot("graphql-renew"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    f.server.graphql_refusals = 1;
+    const auto events = f.Await(f.source.Refresh(kAccount, 1));
+    const auto* last = Last(events);
+    CHECK(last && last->kind == LibraryEventKind::kComplete && last->games.size() == 2);
+    CHECK(f.tokens.renewals == 1);
+    CHECK(f.Logged("status=200 refused retry=renew"));
+    f.source.Shutdown();
+  }
+  {
+    Fixture f(FreshRoot("graphql-revoked"));
+    CHECK(f.storage.EnsureRootDirectory().ok());
+    f.server.graphql_refusals = 2;
+    const auto events = f.Await(f.source.Refresh(kAccount, 1));
+    const auto* last = Last(events);
+    CHECK(last && last->kind == LibraryEventKind::kFailure && last->error == LibraryError::kCredentialsRevoked);
+    CHECK(f.tokens.renewals == 1);
+    f.source.Shutdown();
+  }
+}
+
+// A cursor EA gives again ends the refresh as a failure: the pages read so far aren't saved over the whole library.
+void TestRepeatedCursorKeepsTheSavedLibrary() {
+  Fixture f(FreshRoot("cursor"));
+  CHECK(f.storage.EnsureRootDirectory().ok());
+  auto events = f.Await(f.source.Refresh(kAccount, 1));
+  CHECK(Last(events) && Last(events)->kind == LibraryEventKind::kComplete && Last(events)->games.size() == 2);
+  f.server.cursor_stuck = true;
+  events = f.Await(f.source.Refresh(kAccount, 2));
+  const auto* last = Last(events);
+  CHECK(last && last->kind == LibraryEventKind::kFailure && last->error == LibraryError::kProtocol &&
+        last->cache_available);
+  CHECK(f.Logged("library owned result=cursor_repeated"));
+  events = f.Await(f.source.LoadCached(kAccount, 3), LibraryEventKind::kCached);
+  CHECK(!events.empty() && events.back().kind == LibraryEventKind::kCached && events.back().games.size() == 2);
+  // A cursor given again after another.
+  f.server.cursor_stuck = false;
+  f.server.cursor_loop = true;
+  events = f.Await(f.source.Refresh(kAccount, 4));
+  CHECK(Last(events) && Last(events)->kind == LibraryEventKind::kFailure && Last(events)->error == LibraryError::kProtocol);
+  f.source.Shutdown();
+}
+
+// A library of as many pages as Playden reads is read whole; one with more fails, keeping the saved library.
+void TestPageLimit() {
+  Fixture f(FreshRoot("pages"));
+  CHECK(f.storage.EnsureRootDirectory().ok());
+  auto events = f.Await(f.source.Refresh(kAccount, 1));
+  CHECK(Last(events) && Last(events)->kind == LibraryEventKind::kComplete && Last(events)->games.size() == 2);
+  f.server.endless_last = static_cast<int>(EaLibrarySource::kMaxOwnedPages);
+  events = f.Await(f.source.Refresh(kAccount, 2));
+  CHECK(Last(events) && Last(events)->kind == LibraryEventKind::kComplete);
+  CHECK(!f.Logged("result=too_many_pages"));
+  f.server.endless_last = static_cast<int>(EaLibrarySource::kMaxOwnedPages) + 1;
+  events = f.Await(f.source.Refresh(kAccount, 3));
+  CHECK(Last(events) && Last(events)->kind == LibraryEventKind::kFailure && Last(events)->error == LibraryError::kProtocol &&
+        Last(events)->cache_available);
+  CHECK(f.Logged("library owned result=too_many_pages"));
+  f.source.Shutdown();
+}
+
 void TestOtherAccountsSignedOutAndOffline() {
   {
     Fixture f(FreshRoot("other"));
@@ -435,6 +528,9 @@ int main(int argc, char** argv) {
   TestGrouping();
   TestRefreshSavesAndShowsTheSavedLibraryFirst();
   TestRefusedTokenRenewsOnce();
+  TestGraphqlRefusalRenewsOnce();
+  TestRepeatedCursorKeepsTheSavedLibrary();
+  TestPageLimit();
   TestOtherAccountsSignedOutAndOffline();
   TestGamePages();
   TestClear();
