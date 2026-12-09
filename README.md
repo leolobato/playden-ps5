@@ -2,13 +2,13 @@
 
 # Playden for PS5
 
-**Play your Steam library's Windows games on a jailbroken PS5.**
+**Play the Windows games from your Steam, GOG and Epic libraries on a jailbroken PS5.**
 
 [![Discord](https://img.shields.io/discord/1562443095629373590?label=Discord&logo=discord&logoColor=white)](https://discord.gg/wd8UjExpPA)
 [![Reddit](https://img.shields.io/badge/Reddit-r%2FPlayden__PS5-FF4500?logo=reddit&logoColor=white)](https://www.reddit.com/r/Playden_PS5/)
 
 Playden is a launcher that runs on the PS5, adapted from [Playden for macOS](https://github.com/leolobato/playden).
-You sign in to Steam with a QR code or your account name and password, browse your library, download games, and play them. The Windows games run through
+You sign in to Steam, GOG or Epic, browse your library, download games, and play them. The Windows games run through
 [prospero-win](https://github.com/mpereiraesaa/prospero-win), a port of Wine to the PS5. Each game gets its own
 private Windows environment and its own tile on the PS5 Home screen.
 
@@ -27,7 +27,15 @@ private Windows environment and its own tile on the PS5 Home screen.
 - **Your whole Steam library.** Search, sort, favorites, collections, ratings and notes, with cover art and store
   details. The library works offline from a cache. Your Steam collections show under Steam in the Library, read-only.
 - **Downloads from Steam.** Queue games and watch progress. The Queue screen also lists the games being prepared, in
-  the order they start; Prepare next moves a waiting game to the front.
+  the order they start; Prepare next moves a waiting game to the front. Choose a game's language, DLC and Steam beta
+  branch before it downloads, pick a download server, and change the DLC of an installed game later.
+- **Game updates.** Settings › Games › Manage installed games › Updates checks your Steam, GOG and Epic games for
+  updates and new DLC, with each update's exact download size, and updates the games you select. A game's page also
+  says when it has one.
+- **Steam Workshop.** A Steam game's Game actions › Workshop items downloads, updates and removes your Workshop
+  subscriptions for it.
+- **Steam family sharing.** Games a Steam family member shares with you show in the Library and can be installed.
+- **Friends.** The Friends tab lists your Steam friends and who is online.
 - **Storage at a glance.** Settings › Downloads shows how much space is used, and Settings › Games › Manage installed
   games lists installed games by size or last played. Select several games and uninstall them together; saves are kept unless you choose otherwise.
 - **Each game is its own PS5 app.** It gets a tile on the Home screen, so you can start it without Playden.
@@ -51,15 +59,26 @@ private Windows environment and its own tile on the PS5 Home screen.
 - **Mouse and keyboard.** Plug a USB mouse and keyboard into the PS5, or use a controller preset: the left stick as a
   mouse, or the D-pad as the arrow keys.
 - **Online play (experimental).** Playden can run Valve's own Steam client beside a game, so the game reaches
-  Steam's servers, lobbies and friends as on a PC. You choose it per game. It is off by default and has risks of its
-  own. See [Online play](#online-play-experimental).
+  Steam's servers, lobbies and friends as on a PC, and achievement unlocks show on screen. You choose it per game. It
+  is off by default and has risks of its own. See [Online play](#online-play-experimental).
 - **GOG games (experimental).** Sign in to GOG from your phone, and your GOG games join the Library next to your
   Steam games. They install, update and play like Steam games. See [GOG store](docs/gog-store.md).
-- **Epic Games Store games (experimental).** Sign in to Epic from your phone, and your Epic Windows games join the
-  Library. They install, update and play like Steam games.
-- **Rockstar games (experimental).** Grand Theft Auto IV and Grand Theft Auto V Legacy run through Rockstar's launcher
-  after you sign in to your Rockstar Games account in Settings › Accounts › Publishers. They need Steam features =
-  Offline emulation. Other Rockstar games don't work yet.
+- **Epic Games Store games (experimental).** Sign in to Epic with a code on your phone, and your Epic Windows games
+  join the Library. They install, update and play like Steam games. Games that check Epic's ownership at start get
+  your Epic sign-in. Epic DLC, cloud saves and a language choice aren't there yet.
+- **Rockstar games (experimental).** Grand Theft Auto IV, Grand Theft Auto V Legacy, Max Payne 3 and Red Dead
+  Redemption 2 run through Rockstar's launcher after you sign in to your Rockstar Games account in Settings › Accounts
+  › Publishers. See the [compatibility list](COMPATIBILITY.md) for each game's settings.
+- **EA games (experimental).** Some Steam games that need the EA app, such as Mass Effect Legendary Edition, Need for
+  Speed Most Wanted and Titanfall 2, pass EA's activation after you sign in to your EA account in Settings › Accounts
+  › Publishers.
+- **Ubisoft Connect games (experimental).** Some Steam games that need Ubisoft Connect, such as Far Cry 3 and Child of
+  Light, start offline, without a Ubisoft sign-in.
+- **Denuvo games.** They run with kstuff-ng with Syscall User Dispatch loaded instead of kstuff (see
+  [Requirements](#requirements)). Playden detects Denuvo in Steam and Epic games.
+- **Web access.** Open Playden's web page from a phone or computer on the same network to read logs, manage a game's
+  files and saves, upload a recipe as a game's settings, and sign in to GOG. See
+  [Saves and game configs](#saves-and-game-configs).
 - **Import Windows games.** Add game folders you already have, from a USB drive, an M.2 SSD or over FTP. No Steam
   account is needed. See [Import Windows games](#import-windows-games).
 - **Install to internal or external disks.** Console storage, or an exFAT USB drive formatted on a Mac or PC. USB
@@ -69,9 +88,13 @@ See the [compatibility list](COMPATIBILITY.md) for the games we have tested.
 
 ### Planned
 
-- Steam game updates
-- Support for more game launchers (EA, Ubisoft) and more Rockstar games
-- Community recipes in the preset chooser
+- Cloud saves for GOG and Epic games ([#1486](https://github.com/leolobato/playden-ps5/issues/1486),
+  [#1482](https://github.com/leolobato/playden-ps5/issues/1482))
+- Epic DLC and language choice ([#1483](https://github.com/leolobato/playden-ps5/issues/1483),
+  [#1484](https://github.com/leolobato/playden-ps5/issues/1484))
+- GOG beta branches and older builds ([#1489](https://github.com/leolobato/playden-ps5/issues/1489))
+- EA app games from EA's own store, and more EA, Ubisoft and Rockstar games
+  ([#1474](https://github.com/leolobato/playden-ps5/issues/1474))
 
 See the [roadmap](https://github.com/users/leolobato/projects/1) for what's coming next.
 
