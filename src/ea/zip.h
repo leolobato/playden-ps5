@@ -63,12 +63,33 @@ bool ParseZipDirectory(std::string_view directory, const ZipDirectoryLocation& l
 bool ZipEntryDataOffset(std::string_view local_header, const ZipEntry& entry, std::uint64_t limit,
                         std::uint64_t* data_offset, std::string* reason);
 
-// A relative path of at most 1024 bytes: '/' separators, no empty part (but a folder's trailing '/'), no "." or "..",
-// no backslash, drive letter, colon or control character.
+// A relative path of at most 1024 bytes, in UTF-8, that Windows and exFAT can hold: '/' separators, no empty part (but
+// a folder's trailing '/'), no "." or "..", no part ending in a dot or a space, no reserved device name (CON, NUL,
+// COM1...), no backslash, colon, control character or any of * ? " < > |.
+// ParseZipDirectory turns a code page 437 name (no UTF-8 flag, not valid UTF-8) into UTF-8 before checking it.
 bool ZipPathAllowed(std::string_view path);
+
+// Where an entry's reading stopped, to carry on from there in a later run instead of from the entry's start: the
+// compressed bytes read (`in`, from the entry's data start), the bytes written (`out`), the CRC-32 of those, and for a
+// deflated entry the decoder's state (miniz's tinfl_decompressor, which holds no pointer) and its 32 KiB window.
+// A deflated game file can be 6 GB compressed (Titanfall 2's pc_all.starpak): without this, a stop costs all of it.
+struct ZipResumePoint {
+  std::uint64_t in = 0;
+  std::uint64_t out = 0;
+  std::uint32_t crc32 = 0;
+  std::string decoder;  // empty for a stored entry
+};
+
+// A resume point as bytes for a file beside the download, and back. The bytes name the entry (its path, sizes and
+// CRC-32) and the decoder's build (miniz's version and the state's size), and end with their own CRC-32: a point
+// written for another entry, by another build of the decoder, or cut short by a power loss doesn't decode, and the
+// entry is read from its start.
+std::string EncodeZipResumePoint(const ZipEntry& entry, const ZipResumePoint& point);
+bool DecodeZipResumePoint(std::string_view bytes, const ZipEntry& entry, ZipResumePoint* point);
 
 // One entry's data as it arrives, in pieces of any size: inflated when deflated, then handed to `out`. Finish checks
 // that the input and output sizes and the CRC-32 match the entry. The inflated output never passes the entry's size.
+// Everything inflated is handed to `out` before Feed returns, so Save can be called between any two Feeds.
 class ZipEntryReader {
  public:
   enum class Status { kOk, kCorrupt, kTooLarge, kTruncated, kTrailing, kCrcMismatch, kRefused };
@@ -82,11 +103,18 @@ class ZipEntryReader {
   Status Feed(const std::uint8_t* data, std::size_t size, const Output& out);
   Status Finish();
 
+  // Where the reader is now. False after an error, once the entry has ended, or before anything was read.
+  bool Save(ZipResumePoint* point) const;
+  // Carries on from `point` (a fresh reader only): the next Feed takes the compressed bytes from point.in. False, with
+  // the reader unchanged, when the point doesn't fit the entry.
+  bool Restore(const ZipResumePoint& point);
+
   std::uint64_t total_in() const { return total_in_; }
   std::uint64_t total_out() const { return total_out_; }
 
  private:
   Status Emit(const std::uint8_t* data, std::size_t size, const Output& out);
+  Status Inflate(const std::uint8_t* data, std::size_t size, bool more, const Output& out);
 
   struct State;
   std::unique_ptr<State> state_;
