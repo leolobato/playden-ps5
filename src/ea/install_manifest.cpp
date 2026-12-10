@@ -481,10 +481,37 @@ bool FileSelector::Installs(std::string_view path) const {
   return !chosen_.Matches(path);
 }
 
+TouchupRegistry TouchupRegistryFor(const InstallManifest& manifest, std::string_view locale,
+                                   std::string_view windows_folder) {
+  constexpr std::string_view kMachine = "HKEY_LOCAL_MACHINE\\";
+  constexpr std::string_view kSoftware = "SOFTWARE\\";
+  TouchupRegistry out;
+  std::string folder(windows_folder);
+  if (folder.empty() || folder.back() != '\\') folder += '\\';
+  for (const auto& launcher : manifest.launchers) {
+    const std::string_view full = launcher.registry_key;
+    if (full.size() <= kMachine.size() + kSoftware.size() || !EqualFold(full.substr(0, kMachine.size()), kMachine) ||
+        !EqualFold(full.substr(kMachine.size(), kSoftware.size()), kSoftware) || launcher.registry_value.empty())
+      continue;
+    const auto key = full.substr(kMachine.size());
+    if (out.key.empty()) out.key = std::string(key);
+    else if (!EqualFold(out.key, key)) continue;
+    const bool known = std::any_of(out.values.begin(), out.values.end(), [&](const auto& value) {
+      return EqualFold(value.first, launcher.registry_value);
+    });
+    if (!known) out.values.emplace_back(launcher.registry_value, folder);
+  }
+  if (!out.key.empty() && !locale.empty()) out.values.emplace_back("Locale", std::string(locale));
+  return out;
+}
+
+bool TellsLocale(const InstallManifest& manifest) { return !TouchupRegistryFor(manifest, {}, "C:").key.empty(); }
+
 InstallSelection::InstallSelection(const InstallManifest& manifest, std::string_view locale)
     : chosen_(manifest, locale) {
   const auto english = EnglishLocale(manifest);
-  if (!locale.empty() && !english.empty() && !EqualFold(english, locale)) english_.emplace(manifest, english);
+  if (!locale.empty() && !english.empty() && !EqualFold(english, locale) && !TellsLocale(manifest))
+    english_.emplace(manifest, english);
 }
 
 bool InstallsFile(const InstallManifest& manifest, std::string_view locale, std::string_view path) {

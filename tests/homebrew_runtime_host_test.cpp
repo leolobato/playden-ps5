@@ -12280,6 +12280,92 @@ void GogScriptSetsRegistryAtEachStart() {
   host.Shutdown();
 }
 
+// An EA game Playden installed gets what EA's installer (Touchup) writes, as it prepares: its installerdata.xml's key in
+// both registry views, with the folder as Wine sees it (a trailing backslash) and the install record's language. A
+// language change (the record's locale) is written at the next start.
+void EaInstallWritesTouchupRegistry() {
+  using playden::GameId;
+  const auto ea_game = GameId::Ea("1039093");
+  Fixture fixture;
+  GamesMove move;
+  const auto kit = SyntheticKit(fixture.root / "kit");
+  unsigned uuids = 0;
+  auto config = MoveConfig(fixture, kit, &uuids, move);
+  const std::string console_root = "/data/playden-games/ea-1039093";
+  const auto root = fixture.root / fs::path(console_root).relative_path();
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(root / "Game.exe", pe, 0644);
+  fs::create_directories(root / "__Installer");
+  Write(root / "__Installer/installerdata.xml", R"(<?xml version="1.0" encoding="utf-8"?>
+<DiPManifest version="4.0">
+  <contentIDs><contentID>1039093</contentID></contentIDs>
+  <runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Synthetic\Game\Install Dir]Game.exe</filePath></launcher></runtime>
+  <locales>en_US,fr_FR</locales>
+</DiPManifest>
+)", 0644);
+  const auto write_record = [&](const std::string& locale, const std::string& language) {
+    playden::installs::EaRecord record;
+    record.offer_id = "Origin.OFR.50.0001452";
+    record.build_id = "build-1";
+    record.version = "1.0";
+    record.locale = locale;
+    record.content_ids = {"1039093"};
+    Write(root / playden::installs::kInstallRecordName,
+          playden::installs::FormatEaInstallRecord(ea_game, 4096, 2, language, record, {{"Game.exe", "", "", "Game"}}),
+          0644);
+  };
+  write_record("fr_FR", "french");
+  CHECK(chmod(root.c_str(), 0777) == 0);
+
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  const auto number = *host.RuntimeNumberFor(ea_game);
+  const auto app = std::to_string(number);
+  RuntimePrepareRequest request{number, console_root, "internal", "Synthetic EA game (EA)"};
+  request.game = ea_game;
+  request.launches = {{"", "Game", "Game.exe", "", ""}};
+  host.Prepare(request);
+  const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (ready.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", ready.refusals.at(number).c_str());
+  CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+  fs::path prefix;
+  for (const auto& entry : fs::directory_iterator(fixture.root / "data/playden/games"))
+    if (fs::is_regular_file(entry.path() / "library/prefixes/game/system.reg")) prefix = entry.path() / "library/prefixes/game";
+  CHECK(!prefix.empty());
+  const auto holds = [](const std::string& text, const std::string& key, const std::string& line) {
+    const auto header = text.find("\n[" + key + "] ");
+    if (header == std::string::npos) return false;
+    const auto end = text.find("\n[", header + 1);
+    const auto at = text.find("\n" + line + "\n", header);
+    return at != std::string::npos && (end == std::string::npos || at < end);
+  };
+  auto system = Read(prefix / "system.reg");
+  for (const auto* key : {"SOFTWARE\\\\Synthetic\\\\Game", "Software\\\\Wow6432Node\\\\Synthetic\\\\Game"}) {
+    CHECK(holds(system, key, R"("Install Dir"="Z:\\data\\playden-games\\ea-1039093\\")"));
+    CHECK(holds(system, key, R"("Locale"="fr_FR")"));
+  }
+  CHECK(move.Logged("ea registry app=" + app + " values=2 locale=fr_FR"));
+
+  // The language changed to English: the next start says so.
+  write_record("en_US", "english");
+  fixture.activity->store(static_cast<int>(NativeActivity::kStopped));
+  const auto handled = host.Snapshot().maintenance_handled;
+  host.Maintain(number, RuntimeMaintenance::kApplySettings);
+  const auto applied = WaitFor(host, [handled](const RuntimeSnapshot& s) { return s.maintenance_handled > handled; }, 60);
+  if (!applied.maintenance.at(number).ok) std::fprintf(stderr, "apply: %s\n", applied.maintenance.at(number).message.c_str());
+  CHECK(applied.maintenance.at(number).ok);
+  system = Read(prefix / "system.reg");
+  for (const auto* key : {"SOFTWARE\\\\Synthetic\\\\Game", "Software\\\\Wow6432Node\\\\Synthetic\\\\Game"})
+    CHECK(holds(system, key, R"("Locale"="en_US")"));
+  CHECK(system.find("fr_FR") == std::string::npos);
+  host.Shutdown();
+}
+
 // A GOG game's redistributables install into its bottle as it prepares, from its redist.list and the packages
 // downloaded into .playden-gog/redist/, with no installscript.vdf, no GOG session and no network: a Windows Installer
 // package and a Burn bundle's package install once; DirectX's setup, which Wine provides, is skipped without a log line
@@ -15178,6 +15264,7 @@ int main(int argc, char** argv) {
   EpicUpdateRewritesLaunchConfig();
   PausedQueueHoldsGogPreparation();
   GogScriptSetsRegistryAtEachStart();
+  EaInstallWritesTouchupRegistry();
   GogRedistInstallsAtPlay();
   OlderTitleKeepsItsMount();
   PreparesGameOnUnownedDrive();
