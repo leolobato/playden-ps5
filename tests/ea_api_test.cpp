@@ -47,6 +47,10 @@ void TestRequestBodies() {
   const auto offers = LegacyOffersBody({"Origin.OFR.50.0001452", "Origin.OFR.50.0000001"});
   VariablesOf(offers);
   CHECK(offers.find("\"offerIds\":[\"Origin.OFR.50.0001452\",\"Origin.OFR.50.0000001\"]") != std::string::npos);
+
+  CHECK(DownloadUrlBody("Origin.OFR.50.0001452", "").find("buildId\":") == std::string::npos);
+  CHECK(DownloadUrlBody("Origin.OFR.50.0001452", "123").find("\"buildId\":\"123\"") != std::string::npos);
+  VariablesOf(AvailableBuildsBody("Origin.OFR.50.0001452"));
 }
 
 void TestOwnedGames() {
@@ -97,6 +101,26 @@ void TestLegacyOffers() {
   CHECK(offer.downloads.size() == 1 && offer.downloads[0].game_version == "v2.0.11.0");
   CHECK(InstallRelativePath(offer.execute_path_override) == "Titanfall2.exe");
   CHECK(offer.execute_parameters.empty());
+}
+
+void TestBuildsAndDownload() {
+  const auto builds = ParseAvailableBuilds(R"({"data":{"availableBuilds":[{"buildId":"b1","downloadType":"LIVE",
+    "gameVersion":"v2.0.11.0","buildLiveDate":"2021-01-01"},{"buildId":""}]}})");
+  CHECK(builds.status == ApiStatus::kOk && builds.builds.size() == 1 && builds.builds[0].build_id == "b1");
+
+  const auto url = ParseDownloadUrl(
+      R"({"data":{"downloadUrl":{"url":"https://cdn.example.ea.com/game.zip?sauth=x","syncUrl":null}}})");
+  CHECK(url.status == ApiStatus::kOk);
+  CHECK(url.url == "https://cdn.example.ea.com/game.zip?sauth=x");
+  CHECK(url.sync_url.empty());
+  CHECK(ParseDownloadUrl(R"({"data":{"downloadUrl":{"url":"http://plain.example/game.zip"}}})").status ==
+        ApiStatus::kMalformed);
+
+  CHECK(IsAllowedDownloadUrl("https://a.b/c"));
+  CHECK(!IsAllowedDownloadUrl("https://user@a.b/c"));
+  CHECK(!IsAllowedDownloadUrl("https:///c"));
+  CHECK(!IsAllowedDownloadUrl("https://a.b/c d"));
+  CHECK(!IsAllowedDownloadUrl("ftp://a.b/c"));
 }
 
 void TestInstallRelativePath() {
@@ -286,6 +310,7 @@ int main() {
   TestRequestBodies();
   TestOwnedGames();
   TestLegacyOffers();
+  TestBuildsAndDownload();
   TestInstallRelativePath();
   TestCallServiceLayer();
   TestRefusesToken();

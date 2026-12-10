@@ -9,11 +9,19 @@
 //   playden-ea-dev --pack <dir> --data <folder> refresh      renews the saved sign-in with the pack's recipe
 //   playden-ea-dev --pack <dir> --data <folder> owned        the account's PC games, with each one's catalog
 //                                                            definition (content ID, folder, program, version)
+//   playden-ea-dev --pack <dir> --data <folder> builds <offer_id>
+//   playden-ea-dev --pack <dir> --data <folder> zip <offer_id> [build_id]
+//                                                            reads the build's ZIP directory (range requests): files,
+//                                                            sizes, methods, and the installer data's content IDs
+//   playden-ea-dev --pack <dir> --data <folder> entry <offer_id> <path> [build_id]
+//                                                            downloads one file of the build and checks its CRC-32
+//   --list (zip) prints every entry; --out <file> (entry) saves the file
 //   playden-ea-dev --pack <dir> --data <folder> sign-out
 //
-// Output never prints tokens or account IDs.
+// Output never prints tokens, account IDs or download addresses.
 
 #include "ea/api.h"
+#include "ea/zip.h"
 #include "homebrew/publisher_refresh_fetch.hpp"
 #include "runtime/publisher_account.h"
 #include "runtime/publisher_manifest.h"
@@ -21,8 +29,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cinttypes>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
 #include <filesystem>
 #include <iostream>
@@ -30,6 +40,8 @@
 #include <map>
 #include <string>
 #include <vector>
+
+#include <unistd.h>
 
 #ifndef PLAYDEN_EA_DEV_CA_BUNDLE
 #define PLAYDEN_EA_DEV_CA_BUNDLE ""
@@ -39,11 +51,13 @@ namespace {
 using namespace playden;
 
 constexpr runtime::Publisher kEA = runtime::Publisher::kEA;
+constexpr std::uint64_t kRangeBytes = 8ull * 1024 * 1024;
 
 int Usage() {
   std::fputs(
       "usage: playden-ea-dev [--ca <file>] --pack <dir> --data <folder> <command> [arguments]\n"
-      "  sign-in | refresh | owned | sign-out\n",
+      "  sign-in | refresh | owned | sign-out\n"
+      "  builds <offer_id> | zip <offer_id> [build_id] | entry <offer_id> <path> [build_id]\n",
       stderr);
   return 2;
 }
@@ -56,6 +70,8 @@ struct Context {
   runtime::PublisherStageManifest manifest;
   ea::Transport transport;
   std::atomic<bool> cancel{false};
+  std::string out;  // entry: where to save the file (--out)
+  bool list = false;  // zip: print every entry (--list)
 };
 
 bool AccessToken(const Context& c, std::string* token) {
@@ -196,6 +212,259 @@ int Owned(Context& c) {
   return 0;
 }
 
+int Builds(Context& c, const std::string& offer_id) {
+  const auto call = Call(c, ea::AvailableBuildsBody(offer_id));
+  const auto parsed = ea::ParseAvailableBuilds(call.body);
+  if (!Report("builds", call, parsed.status)) return 1;
+  for (const auto& build : parsed.builds)
+    std::printf("%s  %s  game %s  live %s\n", build.build_id.c_str(), build.download_type.c_str(),
+                build.game_version.c_str(), build.live_date.c_str());
+  return 0;
+}
+
+bool DownloadUrl(Context& c, const std::string& offer_id, const std::string& build_id, std::string* url) {
+  const auto call = Call(c, ea::DownloadUrlBody(offer_id, build_id));
+  auto parsed = ea::ParseDownloadUrl(call.body);
+  if (!Report("download address", call, parsed.status)) return false;
+  *url = std::move(parsed.url);
+  return true;
+}
+
+// GET bytes [offset, offset + size) of the build; reads the file's size from Content-Range.
+bool Range(Context& c, const std::string& url, std::uint64_t offset, std::uint64_t size, std::string* out,
+           std::uint64_t* file_size) {
+  steam::HttpRequest request;
+  request.url = url;
+  request.headers.emplace_back("Range", "bytes=" + std::to_string(offset) + "-" + std::to_string(offset + size - 1));
+  request.timeout_ms = 120'000;
+  request.connect_timeout_ms = 15'000;
+  request.max_response_bytes = static_cast<std::size_t>(size) + 1024;
+  const auto response = c.transport(request, c.cancel);
+  if (!response.ok() || response.status_code != 206) {
+    std::fprintf(stderr, "range request: %s HTTP %ld\n", steam::HttpFailureName(response).c_str(),
+                 response.status_code);
+    return false;
+  }
+  if (file_size) {
+    *file_size = 0;
+    for (const auto& [name, value] : response.headers) {
+      std::string lower = name;
+      std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return std::tolower(ch); });
+      const auto slash = value.rfind('/');
+      if (lower == "content-range" && slash != std::string::npos)
+        *file_size = std::strtoull(value.c_str() + slash + 1, nullptr, 10);
+    }
+  }
+  if (response.body.size() != size) {
+    std::fprintf(stderr, "range request: %zu bytes for %" PRIu64 "\n", response.body.size(), size);
+    return false;
+  }
+  out->assign(response.body.begin(), response.body.end());
+  return true;
+}
+
+bool ReadDirectory(Context& c, const std::string& url, ea::ZipDirectoryLocation* location,
+                   std::vector<ea::ZipEntry>* entries, std::uint64_t* file_size) {
+  std::string probe;
+  if (!Range(c, url, 0, 1, &probe, file_size) || *file_size == 0) {
+    std::fputs("no file size from the CDN\n", stderr);
+    return false;
+  }
+  const std::uint64_t tail_size = std::min<std::uint64_t>(*file_size, ea::kZipTailBytes);
+  std::string tail, directory, reason;
+  if (!Range(c, url, *file_size - tail_size, tail_size, &tail, nullptr)) return false;
+  if (!ea::LocateZipDirectory(tail, *file_size, location, &reason)) {
+    std::fprintf(stderr, "zip: %s\n", reason.c_str());
+    return false;
+  }
+  if (!Range(c, url, location->offset, location->size, &directory, nullptr)) return false;
+  if (!ea::ParseZipDirectory(directory, *location, entries, &reason)) {
+    std::fprintf(stderr, "zip: %s\n", reason.c_str());
+    return false;
+  }
+  return true;
+}
+
+// Reads one entry through ZipEntryReader; `content` (optional) receives what it inflates.
+bool ReadEntry(Context& c, const std::string& url, const ea::ZipEntry& entry, std::uint64_t limit,
+               std::string* content) {
+  std::string header, reason;
+  if (!Range(c, url, entry.local_header_offset, ea::kZipLocalHeaderBytes, &header, nullptr)) return false;
+  std::uint64_t data = 0;
+  if (!ea::ZipEntryDataOffset(header, entry, limit, &data, &reason)) {
+    std::fprintf(stderr, "zip: %s\n", reason.c_str());
+    return false;
+  }
+  ea::ZipEntryReader reader(entry);
+  const auto sink = [&](const std::uint8_t* bytes, std::size_t size) {
+    if (content) content->append(reinterpret_cast<const char*>(bytes), size);
+    return true;
+  };
+  for (std::uint64_t at = 0; at < entry.compressed_size; at += kRangeBytes) {
+    const std::uint64_t size = std::min(kRangeBytes, entry.compressed_size - at);
+    std::string piece;
+    if (!Range(c, url, data + at, size, &piece, nullptr)) return false;
+    const auto status = reader.Feed(reinterpret_cast<const std::uint8_t*>(piece.data()), piece.size(), sink);
+    if (status != ea::ZipEntryReader::Status::kOk) {
+      std::fprintf(stderr, "entry: %s\n", ea::ZipEntryStatusName(status));
+      return false;
+    }
+  }
+  const auto status = reader.Finish();
+  if (status != ea::ZipEntryReader::Status::kOk) {
+    std::fprintf(stderr, "entry: %s\n", ea::ZipEntryStatusName(status));
+    return false;
+  }
+  return true;
+}
+
+const ea::ZipEntry* FindEntry(const std::vector<ea::ZipEntry>& entries, std::string_view path) {
+  for (const auto& entry : entries) {
+    if (entry.path.size() != path.size()) continue;
+    bool same = true;
+    for (std::size_t i = 0; i < path.size() && same; ++i)
+      same = std::tolower(static_cast<unsigned char>(entry.path[i])) ==
+             std::tolower(static_cast<unsigned char>(path[i]));
+    if (same) return &entry;
+  }
+  return nullptr;
+}
+
+// The address's host and query keys, never their values (expiry fields are shown: they aren't secrets).
+void PrintUrlShape(const std::string& url) {
+  const auto host_start = url.find("://") + 3;
+  const auto path = url.find_first_of("/?", host_start);
+  std::printf("cdn host %s", url.substr(host_start, path - host_start).c_str());
+  const auto query = url.find('?');
+  if (query == std::string::npos) return (void)std::puts(", no query");
+  std::printf(", query keys:");
+  for (std::size_t at = query + 1; at < url.size();) {
+    const auto end = std::min(url.find('&', at), url.size());
+    const auto eq = url.find('=', at);
+    const auto key = url.substr(at, std::min(eq, end) - at);
+    std::string lower = key;
+    std::transform(lower.begin(), lower.end(), lower.begin(), [](unsigned char ch) { return std::tolower(ch); });
+    const bool time = lower.find("expire") != std::string::npos || lower == "exp" || lower.find("date") != std::string::npos ||
+                      lower.find("time") != std::string::npos;
+    std::printf(" %s%s", key.c_str(), time && eq < end ? ("=" + url.substr(eq + 1, end - eq - 1)).c_str() : "");
+    if (eq < end) {
+      // An Akamai token starts with its expiry ("1796...._<signature>"): the leading digits only.
+      std::size_t digits = eq + 1;
+      while (digits < end && std::isdigit(static_cast<unsigned char>(url[digits]))) ++digits;
+      if (digits - eq - 1 >= 9) std::printf(" (starts %s, %zu chars)", url.substr(eq + 1, digits - eq - 1).c_str(), end - eq - 1);
+    }
+    at = end + 1;
+  }
+  std::puts("");
+}
+
+int Zip(Context& c, const std::string& offer_id, const std::string& build_id) {
+  std::string url;
+  if (!DownloadUrl(c, offer_id, build_id, &url)) return 1;
+  PrintUrlShape(url);
+  ea::ZipDirectoryLocation location;
+  std::vector<ea::ZipEntry> entries;
+  std::uint64_t file_size = 0;
+  const bool read = ReadDirectory(c, url, &location, &entries, &file_size);
+  if (!read) return steam::ZeroizeSecret(url), 1;
+  std::uint64_t files = 0, folders = 0, stored = 0, size = 0, compressed = 0;
+  std::map<std::string, std::uint64_t> tops;
+  for (const auto& entry : entries) {
+    if (entry.directory()) {
+      ++folders;
+      continue;
+    }
+    ++files;
+    if (entry.method == ea::ZipMethod::kStored) ++stored;
+    size += entry.size;
+    compressed += entry.compressed_size;
+    tops[entry.path.substr(0, entry.path.find('/'))] += entry.size;
+  }
+  std::printf("zip %" PRIu64 " bytes, %s, directory %" PRIu64 " bytes at %" PRIu64 "\n", file_size,
+              location.zip64 ? "zip64" : "zip32", location.size, location.offset);
+  std::printf("%" PRIu64 " files (%" PRIu64 " stored), %" PRIu64 " folders, %" PRIu64 " bytes installed, %" PRIu64
+              " compressed\n",
+              files, stored, folders, size, compressed);
+  if (c.list)
+    for (const auto& entry : entries)
+      std::printf("  %s %" PRIu64 " %" PRIu64 " %08x %s\n", entry.method == ea::ZipMethod::kDeflate ? "D" : "S",
+                  entry.size, entry.compressed_size, entry.crc32, entry.path.c_str());
+  for (const auto& [top, bytes] : tops) std::printf("  %-40s %" PRIu64 "\n", top.c_str(), bytes);
+  if (const auto* installer = FindEntry(entries, "__Installer/installerdata.xml")) {
+    std::string xml;
+    if (ReadEntry(c, url, *installer, location.offset, &xml)) {
+      std::printf("installerdata.xml: %zu bytes, CRC ok\n", xml.size());
+      for (std::size_t at = xml.find("<contentID>"); at != std::string::npos; at = xml.find("<contentID>", at + 1)) {
+        const auto end = xml.find("</contentID>", at);
+        if (end != std::string::npos) std::printf("  contentID %s\n", xml.substr(at + 11, end - at - 11).c_str());
+      }
+      for (const char* tag : {"<gameVersion version=\"", "<filePath>"}) {
+        for (std::size_t at = xml.find(tag); at != std::string::npos; at = xml.find(tag, at + 1)) {
+          const auto start = at + std::strlen(tag);
+          const auto end = xml.find_first_of("\"<", start);
+          if (end != std::string::npos) std::printf("  %s%s\n", tag + 1, xml.substr(start, end - start).c_str());
+        }
+      }
+    }
+  } else {
+    std::puts("no __Installer/installerdata.xml");
+  }
+  steam::ZeroizeSecret(url);
+  return 0;
+}
+
+// How long a download address keeps working: a 1-byte range request every `step` minutes, up to `minutes`.
+int UrlLife(Context& c, const std::string& offer_id, int minutes, int step) {
+  std::string url;
+  if (!DownloadUrl(c, offer_id, {}, &url)) return 1;
+  const auto start = std::time(nullptr);
+  for (int waited = 0;; waited += step) {
+    std::string byte;
+    std::uint64_t size = 0;
+    const bool ok = Range(c, url, 0, 1, &byte, &size);
+    std::printf("after %d min: %s\n", waited, ok ? "ok" : "refused");
+    std::fflush(stdout);
+    if (!ok || waited + step > minutes) break;
+    while (std::time(nullptr) < start + static_cast<std::time_t>(waited + step) * 60) ::sleep(5);
+  }
+  steam::ZeroizeSecret(url);
+  return 0;
+}
+
+int Entry(Context& c, const std::string& offer_id, const std::string& path, const std::string& build_id) {
+  std::string url;
+  if (!DownloadUrl(c, offer_id, build_id, &url)) return 1;
+  ea::ZipDirectoryLocation location;
+  std::vector<ea::ZipEntry> entries;
+  std::uint64_t file_size = 0;
+  int code = 1;
+  if (ReadDirectory(c, url, &location, &entries, &file_size)) {
+    if (const auto* entry = FindEntry(entries, path)) {
+      std::string content;
+      if (ReadEntry(c, url, *entry, location.offset, c.out.empty() ? nullptr : &content)) {
+        if (!c.out.empty()) {
+          std::FILE* f = std::fopen(c.out.c_str(), "wb");
+          const bool saved = f && std::fwrite(content.data(), 1, content.size(), f) == content.size();
+          if (f) std::fclose(f);
+          if (!saved) {
+            std::fprintf(stderr, "can't write %s\n", c.out.c_str());
+            steam::ZeroizeSecret(url);
+            return 1;
+          }
+        }
+        std::printf("%s: %" PRIu64 " bytes (%" PRIu64 " compressed, %s), CRC-32 %08x ok\n", entry->path.c_str(),
+                    entry->size, entry->compressed_size,
+                    entry->method == ea::ZipMethod::kDeflate ? "deflate" : "stored", entry->crc32);
+        code = 0;
+      }
+    } else {
+      std::fprintf(stderr, "no %s in the build\n", path.c_str());
+    }
+  }
+  steam::ZeroizeSecret(url);
+  return code;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -205,8 +474,10 @@ int main(int argc, char** argv) {
   std::vector<std::string> args;
   for (int i = 1; i < argc; ++i) {
     const std::string arg = argv[i];
-    if ((arg == "--ca" || arg == "--pack" || arg == "--data") && i + 1 < argc) {
-      (arg == "--ca" ? c.ca : arg == "--pack" ? pack : c.data) = argv[++i];
+    if ((arg == "--ca" || arg == "--pack" || arg == "--data" || arg == "--out") && i + 1 < argc) {
+      (arg == "--ca" ? c.ca : arg == "--pack" ? pack : arg == "--out" ? c.out : c.data) = argv[++i];
+    } else if (arg == "--list") {
+      c.list = true;
     } else {
       args.push_back(arg);
     }
@@ -227,5 +498,12 @@ int main(int argc, char** argv) {
     std::puts(ok ? "signed out" : reason.c_str());
     return ok ? 0 : 1;
   }
+  if (command == "url-life" && args.size() == 4)
+    return UrlLife(c, args[1], std::atoi(args[2].c_str()), std::max(1, std::atoi(args[3].c_str())));
+  if (command == "builds" && args.size() == 2) return Builds(c, args[1]);
+  if (command == "zip" && (args.size() == 2 || args.size() == 3))
+    return Zip(c, args[1], args.size() == 3 ? args[2] : std::string());
+  if (command == "entry" && (args.size() == 3 || args.size() == 4))
+    return Entry(c, args[1], args[2], args.size() == 4 ? args[3] : std::string());
   return Usage();
 }

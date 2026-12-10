@@ -111,6 +111,14 @@ const char kGameDetailsFields[] =
     "width height } } packArt { aspect9x16Image { path width height } } systemRequirements { platform minimum "
     "recommended } }";
 
+const char kAvailableBuildsQuery[] =
+    "query availableBuilds($offerId: String!) { availableBuilds(offerId: $offerId) { buildId downloadType "
+    "gameVersion buildLiveDate } }";
+
+const char kDownloadUrlQuery[] =
+    "query downloadUrl($offerId: String!, $buildId: String) { downloadUrl(offerId: $offerId, buildId: $buildId) { "
+    "url syncUrl } }";
+
 }  // namespace
 
 Transport ClientTransport(std::string ca_bundle) {
@@ -490,6 +498,76 @@ LegacyOffersResult ParseLegacyOffers(std::string_view body) {
     result.offers.push_back(std::move(offer));
   }
   return result;
+}
+
+std::string AvailableBuildsBody(std::string_view offer_id) {
+  std::string variables = "{\"offerId\":";
+  AppendJsonString(variables, offer_id);
+  variables += "}";
+  return GraphqlBody("availableBuilds", kAvailableBuildsQuery, variables);
+}
+
+AvailableBuildsResult ParseAvailableBuilds(std::string_view body) {
+  AvailableBuildsResult result;
+  const auto root = json::Parse(body, kAnswerLimits);
+  const json::Value* builds = nullptr;
+  result.status = DataField(root, "availableBuilds", &builds);
+  if (result.status != ApiStatus::kOk) return result;
+  if (!builds->is_array()) {
+    result.status = ApiStatus::kMalformed;
+    return result;
+  }
+  for (const auto& value : builds->array()) {
+    AvailableBuild build;
+    build.build_id = Text(&value, "buildId");
+    build.download_type = Text(&value, "downloadType");
+    build.game_version = Text(&value, "gameVersion");
+    build.live_date = Text(&value, "buildLiveDate");
+    if (!build.build_id.empty()) result.builds.push_back(std::move(build));
+  }
+  return result;
+}
+
+std::string DownloadUrlBody(std::string_view offer_id, std::string_view build_id) {
+  std::string variables = "{\"offerId\":";
+  AppendJsonString(variables, offer_id);
+  if (!build_id.empty()) {
+    variables += ",\"buildId\":";
+    AppendJsonString(variables, build_id);
+  }
+  variables += "}";
+  return GraphqlBody("downloadUrl", kDownloadUrlQuery, variables);
+}
+
+DownloadUrlResult ParseDownloadUrl(std::string_view body) {
+  DownloadUrlResult result;
+  const auto root = json::Parse(body, kAnswerLimits);
+  const json::Value* download = nullptr;
+  result.status = DataField(root, "downloadUrl", &download);
+  if (result.status != ApiStatus::kOk) return result;
+  result.url = Text(download, "url");
+  result.sync_url = Text(download, "syncUrl");
+  if (!IsAllowedDownloadUrl(result.url)) {
+    steam::ZeroizeSecret(result.url);
+    result.url.clear();
+    result.status = ApiStatus::kMalformed;
+  }
+  if (!result.sync_url.empty() && !IsAllowedDownloadUrl(result.sync_url)) result.sync_url.clear();
+  return result;
+}
+
+bool IsAllowedDownloadUrl(std::string_view url) {
+  constexpr std::string_view kScheme = "https://";
+  if (url.size() <= kScheme.size() || url.size() > 8192 || url.substr(0, kScheme.size()) != kScheme) return false;
+  for (const char c : url) {
+    const auto u = static_cast<unsigned char>(c);
+    if (u <= 0x20 || u == 0x7f || c == '\\') return false;
+  }
+  const auto rest = url.substr(kScheme.size());
+  const auto host_end = rest.find_first_of("/?#");
+  const auto authority = rest.substr(0, host_end);
+  return !authority.empty() && authority.find('@') == std::string_view::npos && authority.front() != '.' &&
+         authority.front() != ':';
 }
 
 std::string InstallRelativePath(std::string_view ea_path) {
