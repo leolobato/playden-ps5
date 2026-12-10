@@ -955,7 +955,7 @@ Error MakePlan(const std::vector<ZipEntry>& entries, const ZipDirectoryLocation&
   plan->language = SteamLanguageFor(plan->locale);
   if (manifest && !manifest->version.empty()) plan->version = manifest->version;
   const InstallManifest none;
-  const FileSelector selector(manifest ? *manifest : none, plan->locale);
+  const InstallSelection selector(manifest ? *manifest : none, plan->locale);
   PatternSet deletes;
   if (manifest)
     for (const auto& pattern : manifest->deletes) deletes.Add(pattern);
