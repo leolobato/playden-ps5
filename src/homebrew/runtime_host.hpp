@@ -1220,6 +1220,8 @@ class RuntimeHost {
   // A GOG game's setRegistry values (its products' goggame-<id>.script), after RecipeRegistryStep.
   std::string GogRegistryStep(const GameFiles& files);
   std::string PublisherRegistryStep(Composition& composition, const GameFiles& files);
+  // An EA game Playden installed: the registry values its installer (Touchup) writes, with the installed language.
+  std::string EaRegistryStep(const GameFiles& files);
   // A GOG game's redistributables (its .playden-gog/redist.list), at InstallScriptsStep's end; the outcomes go to log.
   void GogRedistStep(const GameFiles& files, const std::string& install_dir, const runtime::RedistProgress& progress,
                      const std::function<void(const runtime::RedistInstallResult&)>& log);

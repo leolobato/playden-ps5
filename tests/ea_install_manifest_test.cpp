@@ -150,10 +150,17 @@ void TestSelectsDiPFiles() {
   // No locale: every file.
   const FileSelector every(m, "");
   CHECK(every.Installs("r2/sound/general_french.mstr"));
-  // An install in French: its own voices and the English ones, no other language's.
+  // The game names its registry key: Playden writes its language there, and an install in French takes French alone.
+  CHECK(TellsLocale(m));
   const InstallSelection fr(m, "fr_FR");
-  CHECK(fr.Installs("r2/sound/general_french.mstr") && fr.Installs("r2/sound/general_english.mstr"));
+  CHECK(fr.Installs("r2/sound/general_french.mstr") && !fr.Installs("r2/sound/general_english.mstr"));
   CHECK(!fr.Installs("r2/sound/general_spanish.mstr") && fr.Installs("Titanfall2.exe"));
+  // What Touchup writes: the launchers' value once (two launchers name it), with a trailing backslash, and the locale.
+  const auto touchup = TouchupRegistryFor(m, "fr_FR", "D:\\Games\\Titanfall2");
+  CHECK(touchup.key == "SOFTWARE\\Respawn\\Titanfall2" && touchup.values.size() == 2);
+  CHECK(touchup.values[0].first == "Install Dir" && touchup.values[0].second == "D:\\Games\\Titanfall2\\");
+  CHECK(touchup.values[1].first == "Locale" && touchup.values[1].second == "fr_FR");
+  CHECK(TouchupRegistryFor(m, "", "D:\\Games\\Titanfall2\\").values.size() == 1);
   const InstallSelection all(m, "");
   CHECK(all.Installs("r2/sound/general_spanish.mstr"));
 }
@@ -174,7 +181,9 @@ void TestReadsLegacy() {
   CHECK(!en.Installs("packages/core_de/a/b.erf") && en.Installs("packages/core_den.erf"));
   CHECK(de.Installs("GDFBinary_de_DE.dll") && !de.Installs("GDFBinary_en_US.dll"));
   CHECK(de.Installs("packages/core_de/a/b.erf"));
-  // An install in German keeps the English files too; one in English takes English alone.
+  // No registry key: the game can't be told its language, so an install in German keeps the English files too; one in
+  // English takes English alone.
+  CHECK(!TellsLocale(m) && TouchupRegistryFor(m, "de_DE", "C:\\Game").key.empty());
   const InstallSelection install_de(m, "de_DE"), install_en(m, "en_US");
   CHECK(install_de.Installs("GDFBinary_de_DE.dll") && install_de.Installs("GDFBinary_en_US.dll"));
   CHECK(install_en.Installs("GDFBinary_en_US.dll") && !install_en.Installs("GDFBinary_de_DE.dll"));

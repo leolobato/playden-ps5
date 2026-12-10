@@ -102,11 +102,24 @@ class FileSelector {
 // The locale of the build's English version (en_US, else another English locale), or empty when it has none.
 std::string EnglishLocale(const InstallManifest& manifest);
 
-// The files an install in `locale` takes: the locale's own, and the English version's too when `locale` isn't English.
-// Playden doesn't tell the game which language was installed (EA's Touchup writes it to the registry; Playden runs
-// neither Touchup nor writes that value), so a game may start in English and need its English files: Dead Space 2 and
-// Titanfall 2 keep their English videos or voices only in the English locale's files. At most a few GB more
-// (Battlefield 6 +4.8 GB, C&C Generals +3.1 GB, Titanfall 2 +0.8 GB).
+// The registry key EA's installer (Touchup) writes for the game and the values the game reads there, from the
+// launchers' paths: below HKLM ("SOFTWARE\Respawn\Titanfall2"), the launchers' value ("Install Dir": the game folder
+// as Windows sees it, with a trailing backslash, as Touchup writes it) and "Locale" (the installed EA locale). Empty
+// when no launcher names a key under HKEY_LOCAL_MACHINE\SOFTWARE (Dead Space 2, Mass Effect 2, Jade Empire): the key
+// is then only in Touchup's own data, which Playden doesn't read.
+struct TouchupRegistry {
+  std::string key;
+  std::vector<std::pair<std::string, std::string>> values;  // name, data
+};
+TouchupRegistry TouchupRegistryFor(const InstallManifest& manifest, std::string_view locale,
+                                   std::string_view windows_folder);
+// Whether the game learns its language from the registry Playden writes (TouchupRegistryFor has a key).
+bool TellsLocale(const InstallManifest& manifest);
+
+// The files an install in `locale` takes, as the EA app installs them: the locale's own and the common ones. A game
+// Playden can't tell its language (TellsLocale false) may start in English whatever was installed, and some keep their
+// English videos or voices only in the English locale's files (Dead Space 2): it takes the English version's files
+// too when `locale` isn't English (Dead Space 2 +0.8 GB in French).
 class InstallSelection {
  public:
   InstallSelection(const InstallManifest& manifest, std::string_view locale);

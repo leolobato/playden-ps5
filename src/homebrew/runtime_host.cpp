@@ -4,6 +4,7 @@
 #include "homebrew/runtime_host.hpp"
 
 #include "homebrew/gog_icon.hpp"
+#include "ea/install_manifest.h"
 #include "gog/dependencies.h"
 #include "gog/install_script.h"
 #include "gog/installer.h"
@@ -2399,6 +2400,49 @@ std::string RuntimeHost::GogRegistryStep(const GameFiles& files) {
   return {};
 }
 
+// EA step: what EA's installer (Touchup) writes into the registry at install, which Playden doesn't run: the game's key
+// from its installerdata.xml (ea::TouchupRegistryFor) with its folder as Wine sees it, so a move is followed, and the
+// language the install record holds, so the game starts in the language installed. Both registry views. Only a game
+// Playden installed (its record has `ea`); a manifest without a key writes nothing. An unchanged hive is not written,
+// and one the bottle doesn't have yet gets the values on the next start. A hive that can't be written refuses the start.
+std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
+  const auto& record = files.record;
+  if (GameOf(record).store != Store::kEa) return {};
+  const auto windows_app = rt::ProsperoWindowsPath(record.install_path);
+  if (!windows_app) return {};
+  const auto installed = installs::ReadInstallRecord((files.root / installs::kInstallRecordName).string());
+  if (!installed || !installed->ea) return {};
+  std::string xml;
+  {
+    FILE* in = std::fopen((files.root / "__Installer" / "installerdata.xml").c_str(), "rb");
+    if (!in) return {};
+    xml.resize(ea::kMaxInstallManifestBytes + 1);
+    xml.resize(std::fread(xml.data(), 1, xml.size(), in));
+    std::fclose(in);
+  }
+  ea::InstallManifest manifest;
+  if (!ea::ParseInstallManifest(xml, &manifest)) {
+    Log("ea registry app=" + std::to_string(record.runtime_number) + " manifest=refused");
+    return {};
+  }
+  const auto touchup = ea::TouchupRegistryFor(manifest, installed->ea->locale, *windows_app);
+  if (touchup.key.empty()) return {};
+  std::vector<rt::RegistryValue> machine;
+  for (const auto& [name, data] : touchup.values)
+    for (const auto& key : rt::InstallScriptKeys(true, touchup.key))
+      rt::SetRegistryValue(&machine, {key, name, rt::RegistryString(data), false});
+  struct stat info {};
+  std::string failure, reason;
+  if (::lstat((files.prefix + "/system.reg").c_str(), &info) == 0 &&
+      !rt::ApplyBottleRegistryValues(machine, files.prefix, config_.unix_time(), "system.reg", &reason))
+    failure = reason;
+  Log("ea registry app=" + std::to_string(record.runtime_number) + " values=" + std::to_string(touchup.values.size()) +
+      " locale=" + (installed->ea->locale.empty() ? std::string("none") : installed->ea->locale) +
+      (failure.empty() ? std::string() : " failed=" + failure));
+  if (!failure.empty()) return "The EA game's registry values could not be written: " + failure + ".";
+  return {};
+}
+
 // Publisher step: the machine registry values a publisher's pack names (stage manifest "registry"), at every Play, for
 // a game the pack lists: Ubisoft Connect's loader finds its SDK DLL through HKLM Software\Ubisoft\Launcher InstallDir.
 // Both registry views, as for an install script's HKLM keys.
@@ -3412,6 +3456,7 @@ std::string RuntimeHost::ApplyPreparationSteps(Composition& c, const rt::Runtime
   ProcessorStep(files);
   if (auto refused = RecipeRegistryStep(c, files); !refused.empty()) return refused;
   if (auto refused = GogRegistryStep(files); !refused.empty()) return refused;
+  if (auto refused = EaRegistryStep(files); !refused.empty()) return refused;
   if (auto refused = PublisherRegistryStep(c, files); !refused.empty()) return refused;
   if (auto refused = RecipeIniStep(files); !refused.empty()) return refused;
   SavedGpuIdStep(files);
