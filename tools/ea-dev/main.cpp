@@ -17,6 +17,10 @@
 //                                                            downloads one file of the build and checks its CRC-32
 //   playden-ea-dev --pack <dir> --data <folder> languages <offer_id>
 //                                                            the build's languages and what each one installs
+//   playden-ea-dev --pack <dir> --data <folder> install <offer_id> <folder> [language]
+//                                                            installs the live build with EaInstaller; Ctrl-C or
+//                                                            --stop-after <MB> stops it, and running it again resumes
+//   playden-ea-dev check <folder>                            reads every installed file back against the plan's CRC-32
 //   --list (zip) prints every entry; --out <file> (entry) saves the file
 //   playden-ea-dev --pack <dir> --data <folder> sign-out
 //
@@ -24,6 +28,7 @@
 
 #include "ea/api.h"
 #include "ea/install_manifest.h"
+#include "ea/installer.h"
 #include "ea/zip.h"
 #include "homebrew/publisher_refresh_fetch.hpp"
 #include "runtime/publisher_account.h"
@@ -44,7 +49,14 @@
 #include <string>
 #include <vector>
 
+#include <csignal>
+#include <fstream>
+#include <sstream>
+
+#include <sys/statvfs.h>
 #include <unistd.h>
+
+#include "miniz.h"
 
 #ifndef PLAYDEN_EA_DEV_CA_BUNDLE
 #define PLAYDEN_EA_DEV_CA_BUNDLE ""
@@ -60,7 +72,9 @@ int Usage() {
   std::fputs(
       "usage: playden-ea-dev [--ca <file>] --pack <dir> --data <folder> <command> [arguments]\n"
       "  sign-in | refresh | owned | sign-out\n"
-      "  builds <offer_id> | zip <offer_id> [build_id] | entry <offer_id> <path> [build_id]\n",
+      "  builds <offer_id> | zip <offer_id> [build_id] | entry <offer_id> <path> [build_id]\n"
+      "  languages <offer_id> | url-life <offer_id> <minutes> <step>\n"
+      "  install <offer_id> <folder> [language] [--stop-after <MB>] | check <folder>\n",
       stderr);
   return 2;
 }
@@ -75,7 +89,13 @@ struct Context {
   std::atomic<bool> cancel{false};
   std::string out;  // entry: where to save the file (--out)
   bool list = false;  // zip: print every entry (--list)
+  std::uint64_t stop_after_mb = 0;  // install: stop once this many MB more are on the drive (--stop-after)
 };
+
+std::atomic<bool>* g_cancel = nullptr;
+extern "C" void OnInterrupt(int) {
+  if (g_cancel) g_cancel->store(true);
+}
 
 bool AccessToken(const Context& c, std::string* token) {
   std::string value, reason;
@@ -512,6 +532,125 @@ int Entry(Context& c, const std::string& offer_id, const std::string& path, cons
   return code;
 }
 
+// The live build's address: availableBuilds names the builds, downloadUrl signs one.
+ea::EaInstaller::Link InstallLink(Context& c, const std::string& offer_id, const std::string& build_id) {
+  using Status = ea::EaInstaller::Link::Status;
+  const auto status_of = [](ea::ApiStatus api) {
+    switch (api) {
+      case ea::ApiStatus::kNetwork: return Status::kNetwork;
+      case ea::ApiStatus::kUnauthorized: return Status::kSignedOut;
+      default: return Status::kProtocol;
+    }
+  };
+  ea::EaInstaller::Link link;
+  const auto call = Call(c, ea::AvailableBuildsBody(offer_id));
+  const auto builds = ea::ParseAvailableBuilds(call.body);
+  if (call.status != ea::ApiStatus::kOk || builds.status != ea::ApiStatus::kOk) {
+    link.status = status_of(call.status != ea::ApiStatus::kOk ? call.status : builds.status);
+    return link;
+  }
+  const ea::AvailableBuild* chosen = nullptr;
+  for (const auto& build : builds.builds) {
+    if (!build_id.empty() ? build.build_id == build_id : build.download_type == "LIVE") {
+      chosen = &build;
+      break;
+    }
+  }
+  if (!chosen) {
+    link.status = Status::kNoBuild;
+    return link;
+  }
+  const auto url_call = Call(c, ea::DownloadUrlBody(offer_id, chosen->build_id));
+  auto url = ea::ParseDownloadUrl(url_call.body);
+  if (url_call.status != ea::ApiStatus::kOk || url.status != ea::ApiStatus::kOk) {
+    link.status = status_of(url_call.status != ea::ApiStatus::kOk ? url_call.status : url.status);
+    return link;
+  }
+  link.status = Status::kOk;
+  link.url = std::move(url.url);
+  link.build_id = chosen->build_id;
+  link.version = chosen->game_version;
+  return link;
+}
+
+int Install(Context& c, const std::string& offer_id, const std::string& folder, const std::string& language) {
+  ea::EaInstaller::Hooks hooks;
+  hooks.make_transport = [&c] { return ea::ClientTransport(c.ca); };
+  hooks.link = [&](const std::string& build_id, const std::atomic<bool>&) {
+    return InstallLink(c, offer_id, build_id);
+  };
+  hooks.free_bytes = [](const std::string& path) -> std::optional<std::uint64_t> {
+    struct statvfs fs {};
+    if (::statvfs(path.c_str(), &fs) != 0) return std::nullopt;
+    return static_cast<std::uint64_t>(fs.f_bavail) * fs.f_frsize;
+  };
+  hooks.log = [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); };
+  g_cancel = &c.cancel;
+  std::signal(SIGINT, OnInterrupt);
+  ea::EaInstaller installer(std::move(hooks));
+  const auto start = std::time(nullptr);
+  std::time_t last_print = 0;
+  std::uint64_t stop_at = 0;
+  const auto outcome = installer.Run({folder, language}, c.cancel, [&](const ea::EaInstaller::Progress& p) {
+    if (c.stop_after_mb && stop_at == 0) stop_at = p.done + c.stop_after_mb * 1024 * 1024;
+    if (stop_at && p.done >= stop_at) c.cancel.store(true);
+    const auto now = std::time(nullptr);
+    if (now - last_print < 5 && p.done != p.total) return;
+    last_print = now;
+    const auto seconds = std::max<std::time_t>(1, now - start);
+    std::printf("%" PRIu64 " / %" PRIu64 " MB (%" PRIu64 " MB kept)  %.1f MB/s\n", p.done >> 20, p.total >> 20,
+                p.held >> 20, static_cast<double>(p.done - p.held) / 1048576.0 / static_cast<double>(seconds));
+    std::fflush(stdout);
+  });
+  std::printf("result %s  build %s  version %s  locale %s (%s)  %zu files  %" PRIu64 " MB installed, %" PRIu64
+              " MB downloaded from the ZIP\n",
+              ea::EaInstallErrorName(outcome.error), outcome.build_id.c_str(), outcome.version.c_str(),
+              outcome.locale.c_str(), outcome.language.c_str(), outcome.files, outcome.install_bytes >> 20,
+              outcome.download_bytes >> 20);
+  const auto& s = outcome.stats;
+  std::printf("requests %d  retries %d  links %d  resumed %d  redone %d  kept %d  parallel %d  %lld s\n", s.requests,
+              s.retries, s.link_fetches, s.resumed_files, s.redone_files, s.kept_files, s.parallel,
+              static_cast<long long>(std::time(nullptr) - start));
+  return outcome.error == ea::EaInstaller::Outcome::Error::kNone ? 0 : 3;
+}
+
+// Reads every file the plan names back from the drive and checks its CRC-32 and size.
+int Check(const std::string& folder) {
+  std::ifstream plan(folder + "/" + ea::kEaPlanPath);
+  if (!plan) {
+    std::fputs("no plan\n", stderr);
+    return 1;
+  }
+  std::string line;
+  std::size_t files = 0, bad = 0;
+  std::vector<unsigned char> buffer(1 << 20);
+  while (std::getline(plan, line)) {
+    if (line.rfind("e\t", 0) != 0) continue;
+    std::vector<std::string> fields;
+    std::stringstream split(line);
+    for (std::string field; std::getline(split, field, '\t');) fields.push_back(field);
+    if (fields.size() != 8) continue;
+    const auto crc = static_cast<std::uint32_t>(std::strtoul(fields[2].c_str(), nullptr, 16));
+    const auto size = std::strtoull(fields[4].c_str(), nullptr, 10);
+    const auto& path = fields[7];
+    std::FILE* f = std::fopen((folder + "/" + path).c_str(), "rb");
+    std::uint64_t read = 0;
+    mz_ulong sum = MZ_CRC32_INIT;
+    if (f) {
+      for (std::size_t n; (n = std::fread(buffer.data(), 1, buffer.size(), f)) > 0; read += n)
+        sum = mz_crc32(sum, buffer.data(), n);
+      std::fclose(f);
+    }
+    ++files;
+    if (!f || read != size || static_cast<std::uint32_t>(sum) != crc) {
+      ++bad;
+      std::printf("bad: %s\n", path.c_str());
+    }
+  }
+  std::printf("%zu files checked, %zu bad\n", files, bad);
+  return bad == 0 && files > 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -523,12 +662,15 @@ int main(int argc, char** argv) {
     const std::string arg = argv[i];
     if ((arg == "--ca" || arg == "--pack" || arg == "--data" || arg == "--out") && i + 1 < argc) {
       (arg == "--ca" ? c.ca : arg == "--pack" ? pack : arg == "--out" ? c.out : c.data) = argv[++i];
+    } else if (arg == "--stop-after" && i + 1 < argc) {
+      c.stop_after_mb = std::strtoull(argv[++i], nullptr, 10);
     } else if (arg == "--list") {
       c.list = true;
     } else {
       args.push_back(arg);
     }
   }
+  if (args.size() == 2 && args[0] == "check") return Check(args[1]);
   if (args.empty() || pack.empty() || c.data.empty() || c.data[0] != '/') return Usage();
   std::string reason;
   if (!runtime::LoadPublisherStageManifest(pack, &c.manifest, &reason)) {
@@ -553,5 +695,7 @@ int main(int argc, char** argv) {
     return Zip(c, args[1], args.size() == 3 ? args[2] : std::string());
   if (command == "entry" && (args.size() == 3 || args.size() == 4))
     return Entry(c, args[1], args[2], args.size() == 4 ? args[3] : std::string());
+  if (command == "install" && (args.size() == 3 || args.size() == 4))
+    return Install(c, args[1], args[2], args.size() == 4 ? args[3] : std::string());
   return Usage();
 }
