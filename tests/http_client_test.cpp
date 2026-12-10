@@ -339,6 +339,18 @@ int main(int argc, char** argv) {
     Check(response.ok() && response.status_code == 404 && sink_calls == 0, "an error status skips the sink");
     Check(Text(response.body) == "{\"error\":\"not_found\"}", "an error status keeps its body");
 
+    // A range request that expects 206 gets a 200 (a server that ignores Range): the sink never sees the body.
+    HttpRequest ranged = stream;
+    ranged.sink_status = 206;
+    sink_calls = 0;
+    ranged.body_sink = missing.body_sink;
+    response = client.Perform(ranged, cancel);
+    Check(response.ok() && response.status_code == 200 && sink_calls == 0,
+          "a 2xx other than the expected status skips the sink");
+    ranged.sink_status = 200;
+    response = client.Perform(ranged, cancel);
+    Check(response.ok() && response.status_code == 200 && sink_calls > 0, "the expected status reaches the sink");
+
     // An error body longer than max_response_bytes (sized for the 2xx body) still reads as its status: a refused
     // link to a 68-byte chunk must not look like an overlong chunk.
     HttpRequest refused = missing;
