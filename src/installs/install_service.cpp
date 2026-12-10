@@ -243,8 +243,9 @@ InstallOptions Registrable(InstallOptions options, const GameId& game) {
     options.excluded_dlc.clear();
     options.dlc_choice = false;
   }
-  // A language change: Epic games only (#1484), with the language it changes to.
-  if (game.store != Store::kEpic || options.language.empty() || options.workshop) options.language_choice = false;
+  // A language change: Epic (#1484) and EA games only, with the language it changes to.
+  if ((game.store != Store::kEpic && game.store != Store::kEa) || options.language.empty() || options.workshop)
+    options.language_choice = false;
   // Steam's CEG DRM: Steam games only, not with a Workshop items job (which leaves the game's files alone).
   if (options.workshop || !game.steam_app()) options.restore_drm_programs = false;
   if (auto& off = options.workshop_off) {
@@ -281,7 +282,7 @@ struct RegistryEntry {
 // (then "\tpaused" is the update's), or "\tmove=<volume>\tfrom=<volume>" for one with a move job, then a job's install options as "\tlang=<code>",
 // "\tbranch=<name>" and "\tnodlc=<key>,<key>" (none: the defaults; each DLC's ToKey: a Steam app ID, "gog-<id>"), "\tdlcset" for an update that changes the game's DLC
 // (InstallOptions::dlc_choice; an older Playden skips it and updates with the record's DLC), "\tlangset" for an update that
-// installs an Epic game in its "lang=" language (InstallOptions::language_choice; an older Playden skips it and updates in
+// installs an Epic or EA game in its "lang=" language (InstallOptions::language_choice; an older Playden skips it and updates in
 // the record's language), "\tworkshop" for an update of the game's
 // Workshop items only, with "\twsoff=<id>,<id>" (possibly empty) when it carries the player's choice (InstallOptions::workshop,
 // workshop_off; an older Playden skips both and updates the game), or "\twsall" for one with every item on (InstallOptions::

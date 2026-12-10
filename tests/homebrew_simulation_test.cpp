@@ -5774,6 +5774,44 @@ void epic_change_language() {
     check(live.state().navigation.modals.empty() && live.state().navigation.route == Route::Details, "back on the game's page");
 }
 
+// An installed EA game whose build carries languages: Game actions offers Language… as for Epic, and another language
+// queues one language change.
+void ea_change_language() {
+    const auto game = GameId::Ea("1039093");
+    Simulation live({}, {}, ModelMode::Live);
+    live.SetWallClock(1700000000);
+    live.SetEaStoreEnabled(true);
+    live.SetStoreInstalls(Store::kEa, true);
+    live.UpdateVolumes({{"internal", "Console storage", true, 825'000'000'000ull, 512'000'000'000ull}}, "internal");
+    AccountUpdate account;
+    account.store = Store::kEa;
+    account.authentication = AuthState::SignedIn;
+    account.id = "00000000000000aa";
+    account.display_name = "Synthetic Pilot";
+    live.UpdateAccount(account);
+    LibraryUpdate update;
+    update.source = Store::kEa;
+    update.games = {{game, "Titanfall 2"}};
+    update.cache_available = true;
+    check(live.UpdateLibrary(std::move(update)), "EA's games load");
+    LiveInstalledGame installed{game, 70'000'000'000ull, "internal", true, 0};
+    installed.language = "french";
+    live.UpdateInstalls({}, {installed});
+    GameVersion version{"public", "", 0, 0, 56'000'000'000ull, 70'000'000'000ull, {}};
+    version.languages = {{"english", 56'000'000'000ull, 70'000'000'000ull}, {"french", 56'000'000'000ull, 70'100'000'000ull}};
+    live.UpdateAppDetails(game, 56'000'000'000ull, 70'100'000'000ull, true, {"english", "french"}, {}, {version});
+    check(live.action("details:" + playden::ToKey(game)), "the EA game's page opens");
+    choose(live, "details-more");
+    const auto* language = row(live, "change-language");
+    check(language && language->enabled && language->value == "French", "Game actions offers Language… with French");
+    choose(live, "change-language");
+    choose(live, "change-language-english");
+    const auto requests = live.TakeInstallRequests();
+    check(requests.size() == 1 && requests[0].kind == InstallRequestKind::ChangeLanguage && requests[0].game_id == game &&
+              requests[0].language == "english",
+          "another language queues the change");
+}
+
 // Manage DLC of an installed GOG game: its owned DLC from the details, as its install record holds them; a toggle says
 // what changes without naming Steam, and Apply queues one DLC change with every GOG DLC to leave out. Offline, the change
 // still queues; signed out of GOG, the row waits for the sign-in; a GOG game whose record isn't read has no row.
@@ -6216,6 +6254,7 @@ int main(int argc, char** argv) {
     gog_view::update_sheet_zero_bytes();
     gog_view::gog_manage_dlc();
     gog_view::epic_change_language();
+    gog_view::ea_change_language();
     clean();
     gog_view::gog_scenarios(fixtures);
     clean();

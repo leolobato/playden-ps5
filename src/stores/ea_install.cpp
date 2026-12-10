@@ -238,6 +238,80 @@ installs::InstallRunner::Result EaInstallRunner::Install(
   return result;
 }
 
+installs::InstallRunner::Result EaInstallRunner::Update(
+    const GameId& id, const std::string& root, const installs::InstallOptions& options, const std::atomic<bool>& cancel,
+    const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
+    const std::function<void(InstallStep)>& step, const std::function<bool()>& may_apply) {
+  if (!options.language_choice || options.language.empty())
+    return InstallRunner::Update(id, root, options, cancel, progress, step, may_apply);
+  Result result;
+  if (id.store != Store::kEa || !id.valid() || root.empty() || root.front() != '/' || !make_transport_ || !tokens_) {
+    result.failure = kCantDownload;
+    return result;
+  }
+  // The game's files change from the first byte: never while it runs.
+  if (may_apply && !may_apply()) {
+    Log("ea install game=" + ToKey(id) + " step=language result=waiting_for_game");
+    result.retry_later = true;
+    result.waiting = kWaitingForGame;
+    return result;
+  }
+  Log("ea install game=" + ToKey(id) + " step=language result=started");
+  if (step) step(InstallStep::kDownloading);
+  if (!RunOnStack(kPlannerStackBytes, [&] { result = Run(id, root, options, cancel, progress); })) {
+    Log("ea install game=" + ToKey(id) + " step=plan result=no_thread");
+    result = Result{};
+    result.failure = InstallerFailure(Error::kNetwork);
+  }
+  return result;
+}
+
+ea::EaInstaller::Survey EaInstallRunner::Measure(const GameId& id, const std::string& offer_id,
+                                                const std::atomic<bool>& cancel) {
+  ea::EaInstaller::Survey out;
+  if (id.store != Store::kEa || !id.valid() || !make_transport_ || !tokens_) return out;
+  std::vector<std::string> candidates;
+  if (!offer_id.empty() && OfferFieldAllowed(offer_id)) candidates.push_back(offer_id);
+  if (offers_)
+    for (const auto& offer : offers_(id.value))
+      if (!offer.offer_id.empty() && OfferFieldAllowed(offer.offer_id) &&
+          std::find(candidates.begin(), candidates.end(), offer.offer_id) == candidates.end())
+        candidates.push_back(offer.offer_id);
+  if (candidates.empty()) {
+    out.error = Error::kNotOwned;
+    return out;
+  }
+  const auto trace = std::make_shared<NetworkTrace>();
+  std::string chosen;
+  ea::EaInstaller::Hooks hooks;
+  hooks.make_transport = [this, trace]() -> ea::Transport {
+    TraceOptions trace_options;
+    trace_options.with_address = false;
+    return TracedTransport(make_transport_(), trace, trace_options);
+  };
+  hooks.link = [&](const std::string& build_id, const std::atomic<bool>& flag) {
+    if (!chosen.empty()) return FetchLink(chosen, build_id, flag, trace);
+    ea::EaInstaller::Link last;
+    for (const auto& candidate : candidates) {
+      last = FetchLink(candidate, build_id, flag, trace);
+      if (last.status == LinkStatus::kOk) {
+        chosen = candidate;
+        return last;
+      }
+      if (last.status != LinkStatus::kNoBuild && last.status != LinkStatus::kNotOwned &&
+          last.status != LinkStatus::kProtocol)
+        return last;
+    }
+    return last;
+  };
+  hooks.pause = tuning_.pause;
+  hooks.log = log_;
+  if (tuning_.range_bytes) hooks.range_bytes = tuning_.range_bytes;
+  ea::EaInstaller installer(std::move(hooks));
+  // Every language's sizes are in the answer: the language asked for here doesn't matter.
+  return installer.Measure({}, cancel);
+}
+
 ea::EaInstaller::Link EaInstallRunner::FetchLink(const std::string& offer_id, const std::string& build_id,
                                                  const std::atomic<bool>& cancel,
                                                  std::shared_ptr<NetworkTrace> trace) {

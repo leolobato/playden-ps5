@@ -5227,7 +5227,7 @@ bool Simulation::manage_dlc_offered(GameId id) const {
 bool Simulation::change_language_offered(GameId id) const {
     const auto* installation = find_installation(state_, id);
     const auto* game = find_game(state_, id);
-    return id.store == Store::kEpic && installation && external_game(id) == nullptr && game &&
+    return (id.store == Store::kEpic || id.store == Store::kEa) && installation && external_game(id) == nullptr && game &&
            game->content_languages.size() >= 2;
 }
 

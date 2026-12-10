@@ -222,7 +222,7 @@ void TestInstallsWithRecord(const fs::path& scratch) {
   std::atomic<bool> cancel{false};
   const auto result = rig.Install(root, cancel);
   CHECK(result.ok && !result.retry_later && result.failure.empty());
-  // Settings' language: French files, not English.
+  // Settings' language: French files, and English's beside them (this build names no registry key to tell the game).
   CHECK(fs::exists(root / "sound/french.bin") && fs::exists(root / "sound/english.bin"));
   CHECK(ReadFile(root / "Bin/Game.exe") == GameItems()[1].data);
   const auto record = installs::ReadInstallRecord((root / installs::kInstallRecordName).string());
@@ -272,6 +272,44 @@ void TestOfferKeptForResume(const fs::path& scratch) {
   result = rig.Install(root, cancel, english);
   CHECK(result.ok && fs::exists(root / "sound/english.bin") && !fs::exists(root / "sound/french.bin"));
   CHECK(installs::ReadInstallRecord((root / installs::kInstallRecordName).string())->ea->locale == "en_US");
+}
+
+// A language change (the game's page › Language): an update with language_choice runs the installer again in the new
+// language once the game isn't running, and the record gets the new locale. A plain update is refused. Measure gives
+// each language's sizes from the same offers.
+void TestLanguageChange(const fs::path& scratch) {
+  Rig rig;
+  rig.ea.zip = MakeZip(GameItems());
+  rig.ea.live = {{"OFR.1", true}};
+  rig.offers = {{"OFR.1", "Bin/Game.exe", ""}};
+  rig.settings_language = "english";
+  const auto root = Fresh(scratch, "language");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Install(root, cancel).ok);
+  CHECK(fs::exists(root / "sound/english.bin") && !fs::exists(root / "sound/french.bin"));
+  const auto id = GameId::Ea("1039093");
+  installs::InstallOptions plain;
+  plain.language = "english";
+  CHECK(!rig.Runner()->Update(id, root.string(), plain, cancel, {}, {}, [] { return true; }).failure.empty());
+  installs::InstallOptions french;
+  french.language = "french";
+  french.language_choice = true;
+  // The game runs: nothing changes, it waits.
+  auto result = rig.Runner()->Update(id, root.string(), french, cancel, {}, {}, [] { return false; });
+  CHECK(result.retry_later && result.waiting == installs::InstallRunner::kWaitingForGame);
+  CHECK(!fs::exists(root / "sound/french.bin"));
+  result = rig.Runner()->Update(id, root.string(), french, cancel, {}, {}, [] { return true; });
+  CHECK(result.ok && fs::exists(root / "sound/french.bin"));
+  const auto record = installs::ReadInstallRecord((root / installs::kInstallRecordName).string());
+  CHECK(record && record->language == "french" && record->ea && record->ea->locale == "fr_FR");
+  // The page's sizes: both languages, through the saved offer.
+  const auto survey = rig.Runner()->Measure(id, "OFR.1", cancel);
+  CHECK(survey.error == ea::EaInstaller::Outcome::Error::kNone && survey.languages.size() == 2);
+  CHECK(survey.languages[0].language == "english" && survey.languages[1].language == "french");
+  CHECK(survey.languages[1].install_bytes > survey.languages[0].install_bytes);
+  // Not owned under any offer: said so.
+  rig.offers.clear();
+  CHECK(rig.Runner()->Measure(id, "", cancel).error == ea::EaInstaller::Outcome::Error::kNotOwned);
 }
 
 void TestWaits(const fs::path& scratch) {
@@ -353,6 +391,7 @@ int main(int argc, char** argv) {
   TestInstallsWithRecord(scratch);
   TestOfferKeptForResume(scratch);
   TestWaits(scratch);
+  TestLanguageChange(scratch);
   fs::remove_all(scratch);
   std::puts("ea_install: ok");
   return 0;

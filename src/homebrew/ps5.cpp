@@ -1359,6 +1359,13 @@ int main() {
         ea_config.library_storage = &library_storage;
         ea_config.runtime = runtime_host.get();
         ea_config.content_language = [] { return selected_content_language(); };
+        ea_config.installed_record = [&gog_installs](const playden::GameId& id) -> std::optional<playden::installs::InstalledRecord> {
+            if (!gog_installs) return std::nullopt;
+            const auto snapshot = gog_installs->Snapshot();
+            for (const auto& game : snapshot.installed)
+                if (game.id == id && game.available) return game.record;
+            return std::nullopt;
+        };
         const auto ea = playden::homebrew::MakeEaServices(std::move(ea_config));
         if (features.ea_store && !ea)
             playden::app::AppendLogLine(log_root, "launch.log", "ea-store off: the runtime services are unavailable");

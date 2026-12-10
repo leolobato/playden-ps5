@@ -130,6 +130,26 @@ class EaInstaller {
   Outcome Run(const Target& target, const std::atomic<bool>& cancel,
               const std::function<void(const Progress&)>& progress = {});
 
+  // What installing the live build takes, in each language it can be installed in, read from its ZIP's directory and
+  // installerdata.xml with range requests (Hooks: make_transport and link only; nothing on the drive). `language`
+  // (a Steam code, as Target::language) chooses the sizes in download_bytes and install_bytes. Jade Empire's directory
+  // is 17 MB: the caller keeps the answer.
+  struct Survey {
+    Outcome::Error error = Outcome::Error::kProtocol;
+    std::string build_id;
+    std::string version;
+    std::string locale;  // the locale `language` installs; empty when the build names none
+    std::uint64_t download_bytes = 0;
+    std::uint64_t install_bytes = 0;
+    struct Language {
+      std::string language;  // Steam code
+      std::uint64_t download_bytes = 0;
+      std::uint64_t install_bytes = 0;
+    };
+    std::vector<Language> languages;  // ea::ManifestLanguages order; empty when the build names none
+  };
+  Survey Measure(const std::string& language, const std::atomic<bool>& cancel);
+
   // What a resume would keep, from the saved plan, journal and resume points alone (no network, nothing checked on
   // the drive): what the Queue shows before the run starts. Nothing when there is no plan.
   static std::optional<Progress> SavedProgress(const std::string& root);

@@ -495,6 +495,32 @@ void TestDamagedState(const fs::path& scratch) {
 
 }  // namespace
 
+// Measure reads the build's directory and manifest, writes nothing, and gives each language what an install in it
+// takes, the chosen one's as the total.
+void TestMeasure(const fs::path& scratch) {
+  Rig rig;
+  const auto items = BuildItems(1);
+  rig.cdn.zip = MakeZip(items, Zip64());
+  std::atomic<bool> cancel{false};
+  const auto survey = rig.Installer().Measure("french", cancel);
+  CHECK(survey.error == Error::kNone && survey.build_id == "build-1" && survey.locale == "fr_FR");
+  CHECK(survey.languages.size() == 2 && survey.languages[0].language == "english" &&
+        survey.languages[1].language == "french");
+  CHECK(survey.download_bytes == survey.languages[1].download_bytes &&
+        survey.install_bytes == survey.languages[1].install_bytes);
+  CHECK(rig.cdn.served < 200 * 1024);  // the tail (up to 64 KiB of ZIP comment), the directory and the manifest
+  for (const auto& each : survey.languages) {
+    const auto root = Fresh(scratch, ("measure-" + each.language).c_str());
+    const auto outcome = rig.Installer().Run({root.string(), each.language}, cancel);
+    CHECK(outcome.error == Error::kNone && outcome.install_bytes == each.install_bytes &&
+          outcome.download_bytes == each.download_bytes);
+  }
+  CHECK(survey.languages[0].install_bytes != survey.languages[1].install_bytes);
+  // EA out of reach: said so.
+  rig.cdn.always_down = true;
+  CHECK(rig.Installer().Measure("french", cancel).error == Error::kNetwork);
+}
+
 int main(int argc, char** argv) {
   CHECK(argc == 2);
   const fs::path scratch(argv[1]);
@@ -507,6 +533,7 @@ int main(int argc, char** argv) {
   TestSpace(scratch);
   TestBuildAndLanguageChanges(scratch);
   TestDamagedState(scratch);
+  TestMeasure(scratch);
   fs::remove_all(scratch);
   std::puts("ea_installer: ok");
   return 0;

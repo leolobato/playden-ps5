@@ -43,6 +43,7 @@ endif()
 # The EA store (src/stores/ea*.cpp): the account, read from the EA publisher sign-in, its games as a library source,
 # one game per content ID, and their install runner.
 add_library(playden_ea_store STATIC "${CMAKE_SOURCE_DIR}/src/stores/ea.cpp"
+    "${CMAKE_SOURCE_DIR}/src/stores/ea_details.cpp"
     "${CMAKE_SOURCE_DIR}/src/stores/ea_install.cpp"
     "${CMAKE_SOURCE_DIR}/src/stores/ea_library.cpp")
 target_include_directories(playden_ea_store PUBLIC "${CMAKE_SOURCE_DIR}/src")
@@ -58,6 +59,10 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(ea_install_test "${CMAKE_SOURCE_DIR}/tests/ea_install_test.cpp")
     target_link_libraries(ea_install_test PRIVATE playden_ea_store)
     add_test(NAME ea_install COMMAND ea_install_test "${CMAKE_CURRENT_BINARY_DIR}/ea_install.tmp")
+
+    add_executable(ea_details_test "${CMAKE_SOURCE_DIR}/tests/ea_details_test.cpp")
+    target_link_libraries(ea_details_test PRIVATE playden_ea_store)
+    add_test(NAME ea_details COMMAND ea_details_test)
 
     add_executable(ea_library_test "${CMAKE_SOURCE_DIR}/tests/ea_library_test.cpp")
     target_link_libraries(ea_library_test PRIVATE playden_ea_store)
