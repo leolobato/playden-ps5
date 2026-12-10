@@ -275,6 +275,8 @@ void TestInstallsOneLanguage(const fs::path& scratch) {
                                            [&](const EaInstaller::Progress& p) { seen.push_back(p); });
   CHECK(outcome.error == Error::kNone);
   CHECK(outcome.locale == "en_US" && outcome.language == "english" && outcome.version == "2.0.1");
+  CHECK(EaInstaller::SavedLanguage(root.string()) == std::optional<std::string>("english"));
+  CHECK(!EaInstaller::SavedLanguage((scratch / "nothing").string()));
   CHECK(outcome.build_id == "build-1");
   CheckInstalled(root, items);
   CHECK(!seen.empty() && seen.back().done == seen.back().total && seen.back().total == outcome.install_bytes);

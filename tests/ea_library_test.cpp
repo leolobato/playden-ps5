@@ -83,6 +83,31 @@ void TestGrouping() {
   CHECK(games[2].id == GameId::Ea("71715-pc") && games[2].title == "Bejeweled 3");
 }
 
+// Each game's offers, the one it is named by first, with the program the catalog names.
+void TestGameOffers() {
+  const std::vector<ea::OwnedProduct> owned = {
+      Owned("OFR.1", "Battlefield V Definitive Edition"),
+      Owned("OFR.2", "Battlefield V"),
+      Owned("OFR.3", "Mass Effect 2 (2010)"),
+      Owned("OFR.4", "Mass Effect 2 (2010) Deluxe"),
+  };
+  std::vector<ea::LegacyOffer> offers = {Offer("OFR.1", "196216"), Offer("OFR.2", "196216"),
+                                         Offer("OFR.3", "1005288"), Offer("OFR.4", "1005288")};
+  offers[0].execute_path_override = "[HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\BFV\\Install Dir]bfv.exe";
+  offers[1].execute_path_override = "[HKEY_LOCAL_MACHINE\\SOFTWARE\\EA Games\\BFV\\Install Dir]bfv.exe";
+  offers[2].execute_path_override = "Binaries/MassEffect2.exe";
+  offers[2].execute_parameters = "-nostartupmovies";
+  std::map<std::string, std::vector<stores::EaGameOffer>> game_offers;
+  const auto games = EaGamesOf(owned, offers, nullptr, nullptr, &game_offers);
+  CHECK(games.size() == 2 && game_offers.size() == 2);
+  const auto& bfv = game_offers["196216"];
+  CHECK(bfv.size() == 2 && bfv[0].offer_id == "OFR.2" && bfv[1].offer_id == "OFR.1");
+  CHECK(!bfv.empty() && bfv[0].program == "bfv.exe");
+  const auto& me2 = game_offers["1005288"];
+  CHECK(me2.size() == 2 && me2[0].offer_id == "OFR.3" && me2[0].program == "Binaries/MassEffect2.exe" &&
+        me2[0].arguments == "-nostartupmovies" && me2[1].program.empty());
+}
+
 // The service layer as the worker sees it: answers by operation, counting tokens and calls.
 struct StubServer {
   std::mutex mutex;
@@ -526,6 +551,7 @@ int main(int argc, char** argv) {
   fs::create_directories(parent);
   g_base = fs::canonical(parent);
   TestGrouping();
+  TestGameOffers();
   TestRefreshSavesAndShowsTheSavedLibraryFirst();
   TestRefusedTokenRenewsOnce();
   TestGraphqlRefusalRenewsOnce();

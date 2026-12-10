@@ -1,9 +1,11 @@
 #pragma once
 // ea_wiring.hpp - The EA app's store in the Mac and PS5 apps, behind the ea_store feature (features.txt): the account,
-// read from the EA publisher sign-in the runtime host keeps, the saved library and the library source.
+// read from the EA publisher sign-in the runtime host keeps, the saved library, the library source and the install
+// runner.
 // Copyright (c) 2026 Playden contributors
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ea/api.h"
+#include "installs/install_service.h"
 #include "library/cache.h"
 #include "platform/storage.h"
 #include "steam/store_details_service.h"
@@ -18,6 +20,7 @@
 
 namespace playden::stores {
 class EaAccount;
+class EaInstallRunner;
 class EaLibrarySource;
 class Registry;
 struct EaSavedKey;
@@ -39,6 +42,12 @@ struct EaWiringConfig {
   bool enabled = false;               // the ea_store feature
   std::string ca_bundle;
   std::string log_directory;          // ea.log
+  std::string install_log_directory;  // install.log (empty: log_directory)
+  // The language Settings › Downloads chose (a Steam content language code): an install's language when the player
+  // picked none.
+  std::function<std::string()> content_language;
+  // Tests: the free space under a path (default: the volume's).
+  std::function<std::optional<std::uint64_t>(const std::string& path)> free_bytes;
   Storage* library_storage = nullptr;  // library-ea-<account>.cache and ea-account.v1
   // The EA publisher account, through the runtime host (RuntimeHost::PublisherAccessToken, SignOutPublisher).
   RuntimeHost* runtime = nullptr;
@@ -59,6 +68,8 @@ class EaServices {
   void Register(stores::Registry& registry, Simulation& model);
   stores::EaAccount* account() const { return account_; }
   stores::EaLibrarySource* library() const { return library_; }
+  // The install service's runner for EA games (InstallService::Runners); it outlives the service.
+  installs::InstallRunner* install_runner() const;
   // Answers the store details service (steam::StoreDetailsService::SetResolver) for EA games: the description and
   // genres of EA's page, asked by the slug the library listed. The service must stop before these services go.
   steam::StoreDetailsService::Resolve StoreDetailsResolver();
@@ -71,6 +82,7 @@ class EaServices {
   std::unique_ptr<LibraryCache> cache_;
   std::unique_ptr<stores::EaAccount> owned_account_;
   std::unique_ptr<stores::EaLibrarySource> owned_library_;
+  std::unique_ptr<stores::EaInstallRunner> install_runner_;
   stores::EaAccount* account_ = nullptr;
   stores::EaLibrarySource* library_ = nullptr;
 };

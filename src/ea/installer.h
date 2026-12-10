@@ -133,6 +133,9 @@ class EaInstaller {
   // What a resume would keep, from the saved plan, journal and resume points alone (no network, nothing checked on
   // the drive): what the Queue shows before the run starts. Nothing when there is no plan.
   static std::optional<Progress> SavedProgress(const std::string& root);
+  // The language the saved plan was asked for (Target::language), so a resumed download keeps it; nothing when there
+  // is no plan.
+  static std::optional<std::string> SavedLanguage(const std::string& root);
 
  private:
   Hooks hooks_;

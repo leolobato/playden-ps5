@@ -42,7 +42,8 @@ const std::string& TitleOf(const ea::OwnedProduct& product) {
 
 std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
                                    const std::vector<ea::LegacyOffer>& offers, std::size_t* skipped,
-                                   std::map<std::string, std::string>* slugs) {
+                                   std::map<std::string, std::string>* slugs,
+                                   std::map<std::string, std::vector<EaGameOffer>>* game_offers) {
   std::map<std::string, const ea::LegacyOffer*> by_offer;
   for (const auto& offer : offers) by_offer.emplace(offer.offer_id, &offer);
   std::map<std::string, std::string> titles;  // value -> shortest title among its offers
@@ -62,6 +63,16 @@ std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
     const bool named = inserted || title.size() < slot->second.size() ||
                        (title.size() == slot->second.size() && title < slot->second);
     if (named) slot->second = title;
+    if (game_offers) {
+      auto& list = (*game_offers)[*value];
+      EaGameOffer entry{product.offer_id, ea::InstallRelativePath(offer->execute_path_override),
+                        offer->execute_parameters};
+      if (std::find(list.begin(), list.end(), entry) == list.end()) {
+        // The offer the game is named by leads: its program is the one the EA app shows.
+        if (named) list.insert(list.begin(), std::move(entry));
+        else list.push_back(std::move(entry));
+      }
+    }
     // The slug of the product the game is named by; another of its products' when that one has none.
     if (slugs && !product.slug.empty()) {
       auto [slug, first] = slugs->emplace(*value, product.slug);
@@ -92,6 +103,12 @@ void ApplyEaGameDetails(GameSummary& game, const ea::GameDetails& details) {
   // Within the saved library's limits (LibraryCache).
   if (details.description.size() <= 65536) game.description = details.description;
   if (details.studio.size() <= 4096) game.developer = details.studio;
+}
+
+std::vector<EaGameOffer> EaLibrarySource::OffersOf(const std::string& value) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto found = offers_.find(value);
+  return found == offers_.end() ? std::vector<EaGameOffer>{} : found->second;
 }
 
 std::optional<std::string> EaLibrarySource::SlugOf(const std::string& value) const {
@@ -471,10 +488,12 @@ void EaLibrarySource::ExecuteRefresh(const Job& job) {
   LibrarySnapshot snapshot;
   snapshot.schema_version = kSchema;
   snapshot.retrieved_at_unix_seconds = Now();
-  snapshot.games = EaGamesOf(owned, offers, &skipped, &slugs);
+  std::map<std::string, std::vector<EaGameOffer>> game_offers;
+  snapshot.games = EaGamesOf(owned, offers, &skipped, &slugs, &game_offers);
   {
     std::lock_guard<std::mutex> lock(mutex_);
     slugs_ = slugs;
+    offers_ = std::move(game_offers);
   }
 
   // Each game's pictures, description and studio, from its EA page: a game saved with them keeps them; the others are

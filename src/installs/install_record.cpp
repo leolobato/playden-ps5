@@ -90,6 +90,24 @@ bool ParseEpicIdList(const Value* field, std::size_t max_items, std::string_view
   return true;
 }
 
+std::optional<EaRecord> ParseEa(const Value& value) {
+  if (!value.is_object()) return std::nullopt;
+  EaRecord ea;
+  if (!OptionalCleanString(value, "offer_id", 128, &ea.offer_id) || ea.offer_id.empty() ||
+      !OptionalCleanString(value, "build_id", 512, &ea.build_id) || ea.build_id.empty() ||
+      !OptionalCleanString(value, "version", 128, &ea.version) || !OptionalCleanString(value, "locale", 16, &ea.locale))
+    return std::nullopt;
+  if (const auto* ids = value.Find("content_ids")) {
+    if (!ids->is_array() || ids->array().size() > kMaxEaRecordContentIds) return std::nullopt;
+    for (const auto& entry : ids->array()) {
+      if (!entry.is_string() || entry.text().empty() || entry.text().size() > 128 || HasControl(entry.text()))
+        return std::nullopt;
+      ea.content_ids.push_back(entry.text());
+    }
+  }
+  return ea;
+}
+
 std::optional<EpicRecord> ParseEpic(const Value& value) {
   if (!value.is_object()) return std::nullopt;
   EpicRecord epic;
@@ -256,6 +274,7 @@ std::optional<InstalledRecord> ParseInstallRecord(std::string_view text) {
       if (const auto dlc = AsUint32(&entry); dlc && *dlc != 0) record.excluded_dlc.push_back(*dlc);
   if (const auto* gog = root->Find("gog")) record.gog = ParseGog(*gog);
   if (const auto* epic = root->Find("epic")) record.epic = ParseEpic(*epic);
+  if (const auto* ea = root->Find("ea")) record.ea = ParseEa(*ea);
   if (const auto* launches = root->Find("launches"); launches && launches->is_array())
     for (const auto& entry : launches->array()) {
       if (record.launches.size() >= kMaxRecordedLaunches) break;
@@ -416,6 +435,40 @@ std::string FormatEpicInstallRecord(const GameId& game, std::uint64_t install_by
   if (epic.by_language) text += ",\"by_language\":true";
 
   text += "},\"launches\":[";
+  std::size_t written = 0;
+  for (const auto& launch : launches) {
+    if (written >= kMaxRecordedLaunches) break;
+    if (launch.executable.empty() || launch.executable.size() > kMaxRecordedLaunchBytes ||
+        launch.arguments.size() > kMaxRecordedLaunchBytes || launch.working_directory.size() > kMaxRecordedLaunchBytes ||
+        launch.label.size() > kMaxRecordedLaunchBytes)
+      continue;
+    text += std::string(written ? "," : "") + "{\"executable\":\"" + JsonText(launch.executable) +
+            "\",\"arguments\":\"" + JsonText(launch.arguments) + "\",\"working_directory\":\"" +
+            JsonText(launch.working_directory) + "\",\"label\":\"" + JsonText(launch.label) + "\"}";
+    ++written;
+  }
+  text += "]}\n";
+  return text;
+}
+
+std::string FormatEaInstallRecord(const GameId& game, std::uint64_t install_bytes, std::uint64_t files,
+                                  const std::string& steam_language, const EaRecord& ea,
+                                  const std::vector<RecordedLaunch>& launches) {
+  // install_bytes first after the identity, with no space: InstallService reads it from the first 4096 bytes.
+  std::string text = "{\"version\":2,\"app_id\":0,\"store\":\"" + std::string(Traits(game.store).key) + "\",\"game\":\"" +
+                     JsonText(game.value) + "\",\"install_bytes\":" + std::to_string(install_bytes) +
+                     ",\"files\":" + std::to_string(files) + ",\"branch\":\"public\",\"language\":\"" +
+                     JsonText(steam_language.empty() ? std::string("english") : steam_language) +
+                     "\",\"depots\":[],\"ea\":{\"offer_id\":\"" + JsonText(ea.offer_id) + "\",\"build_id\":\"" +
+                     JsonText(ea.build_id) + "\",\"version\":\"" + JsonText(ea.version) + "\",\"locale\":\"" +
+                     JsonText(ea.locale) + "\",\"content_ids\":[";
+  std::size_t ids = 0;
+  for (const auto& id : ea.content_ids) {
+    if (ids >= kMaxEaRecordContentIds || id.empty() || id.size() > 128) continue;
+    text += std::string(ids ? "," : "") + "\"" + JsonText(id) + "\"";
+    ++ids;
+  }
+  text += "]},\"launches\":[";
   std::size_t written = 0;
   for (const auto& launch : launches) {
     if (written >= kMaxRecordedLaunches) break;

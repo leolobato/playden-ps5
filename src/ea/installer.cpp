@@ -1025,6 +1025,12 @@ EaInstaller::EaInstaller(Hooks hooks) : hooks_(std::move(hooks)) {
   if (hooks_.resume_every_bytes == 0) hooks_.resume_every_bytes = kEaResumeEveryBytes;
 }
 
+std::optional<std::string> EaInstaller::SavedLanguage(const std::string& root) {
+  const auto plan = ReadPlan(root);
+  if (!plan) return std::nullopt;
+  return plan->requested;
+}
+
 std::optional<EaInstaller::Progress> EaInstaller::SavedProgress(const std::string& root) {
   const auto plan = ReadPlan(root);
   if (!plan) return std::nullopt;

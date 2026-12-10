@@ -8,6 +8,7 @@
 #include "homebrew/simulation.hpp"
 #include "platform/secret.h"
 #include "stores/ea.h"
+#include "stores/ea_install.h"
 #include "stores/ea_library.h"
 #include "stores/registry.h"
 
@@ -97,7 +98,18 @@ EaServices::EaServices(EaWiringConfig config) : config_(std::move(config)) {
       [account = account_](bool renew, const std::atomic<bool>& cancel) { return account->Token(renew, cancel); },
       transport(), *cache_, [ea_log](const std::string& line) { ea_log("ea " + line); }, std::move(library_unix_now));
   library_ = owned_library_.get();
+
+  // Installs: the account's token, the offers the library listed, and a client per thread.
+  const std::string install_logs = config_.install_log_directory.empty() ? logs : config_.install_log_directory;
+  install_runner_ = std::make_unique<stores::EaInstallRunner>(
+      [account = account_](bool renew, const std::atomic<bool>& cancel) { return account->Token(renew, cancel); },
+      [library = library_](const std::string& value) { return library->OffersOf(value); }, transport,
+      config_.content_language,
+      [install_logs](const std::string& line) { app::AppendLogLine(install_logs, "install.log", line); },
+      config_.free_bytes);
 }
+
+installs::InstallRunner* EaServices::install_runner() const { return install_runner_.get(); }
 
 EaServices::~EaServices() = default;
 
