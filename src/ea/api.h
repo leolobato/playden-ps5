@@ -2,7 +2,8 @@
 #pragma once
 
 // EA's service aggregation layer (the GraphQL endpoint the EA app reads): the account's games, their catalog
-// definitions (content ID, program, install folder). Every call carries the player's EA access token (the publisher account's sign-in, runtime/publisher_account.h). Built on
+// definitions (content ID, program, install folder), their builds, and a build's download address. Every call carries
+// the player's EA access token (the publisher account's sign-in, runtime/publisher_account.h). Built on
 // steam::HttpClient, so neither the token, the addresses nor the answers enter a log.
 
 #include "steam/backend/http_client.h"
@@ -156,6 +157,36 @@ struct LegacyOffersResult {
 inline constexpr std::size_t kMaxOffersPerCall = 100;
 std::string LegacyOffersBody(const std::vector<std::string>& offer_ids);
 LegacyOffersResult ParseLegacyOffers(std::string_view body);
+
+// --- Builds and their download ---------------------------------------------------------------------------------
+
+struct AvailableBuild {
+  std::string build_id;
+  std::string download_type;
+  std::string game_version;
+  std::string live_date;
+};
+
+struct AvailableBuildsResult {
+  ApiStatus status = ApiStatus::kMalformed;
+  std::vector<AvailableBuild> builds;
+};
+
+std::string AvailableBuildsBody(std::string_view offer_id);
+AvailableBuildsResult ParseAvailableBuilds(std::string_view body);
+
+struct DownloadUrlResult {
+  ApiStatus status = ApiStatus::kMalformed;
+  std::string url;       // the build's ZIP (ea/zip.h); signed, short-lived: never logged
+  std::string sync_url;  // EA's sync package, when there is one
+};
+
+// `build_id` empty: the live build.
+std::string DownloadUrlBody(std::string_view offer_id, std::string_view build_id);
+DownloadUrlResult ParseDownloadUrl(std::string_view body);
+
+// An https:// address with a host and no user info, spaces or control characters.
+bool IsAllowedDownloadUrl(std::string_view url);
 
 // Turns "[HKEY_LOCAL_MACHINE\SOFTWARE\Respawn\Titanfall2\Install Dir]Titanfall2.exe" (or a plain relative path) into
 // the path below the install folder, with '/' separators ("Titanfall2.exe"). Empty when it can't (an absolute path,
