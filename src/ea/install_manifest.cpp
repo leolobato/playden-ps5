@@ -423,14 +423,19 @@ std::string SteamLanguageFor(std::string_view ea_locale) {
   return {};
 }
 
-std::string ChooseLocale(const InstallManifest& manifest, std::string_view steam_language) {
-  if (manifest.locales.empty()) return {};
-  for (const auto& locale : manifest.locales)
-    if (!steam_language.empty() && SteamLanguageFor(locale) == steam_language) return locale;
+std::string EnglishLocale(const InstallManifest& manifest) {
   for (const auto& locale : manifest.locales)
     if (EqualFold(locale, "en_US")) return locale;
   for (const auto& locale : manifest.locales)
     if (SteamLanguageFor(locale) == "english") return locale;
+  return {};
+}
+
+std::string ChooseLocale(const InstallManifest& manifest, std::string_view steam_language) {
+  if (manifest.locales.empty()) return {};
+  for (const auto& locale : manifest.locales)
+    if (!steam_language.empty() && SteamLanguageFor(locale) == steam_language) return locale;
+  if (auto english = EnglishLocale(manifest); !english.empty()) return english;
   return manifest.locales.front();
 }
 
@@ -474,6 +479,12 @@ bool FileSelector::Installs(std::string_view path) const {
   // language's excludes are left out.
   if (dip_) return chosen_.Matches(path) || !others_.Matches(path);
   return !chosen_.Matches(path);
+}
+
+InstallSelection::InstallSelection(const InstallManifest& manifest, std::string_view locale)
+    : chosen_(manifest, locale) {
+  const auto english = EnglishLocale(manifest);
+  if (!locale.empty() && !english.empty() && !EqualFold(english, locale)) english_.emplace(manifest, english);
 }
 
 bool InstallsFile(const InstallManifest& manifest, std::string_view locale, std::string_view path) {

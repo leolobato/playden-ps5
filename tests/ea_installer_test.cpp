@@ -236,11 +236,13 @@ std::string ReadFile(const fs::path& path) {
   return text.str();
 }
 
-// The folder holds exactly the build's English files, as the ZIP has them.
+// The folder holds exactly the build's files for `language`, as the ZIP has them. Another language keeps English
+// beside it.
 void CheckInstalled(const fs::path& root, const std::vector<Item>& items, const std::string& language = "english") {
   for (const auto& item : items) {
     const auto path = root / item.path;
-    const bool other_language = item.path.rfind("sound/", 0) == 0 && item.path.find(language) == std::string::npos;
+    const bool other_language = item.path.rfind("sound/", 0) == 0 && item.path.find(language) == std::string::npos &&
+                                item.path.find("english") == std::string::npos;
     if (item.path.back() == '/') {
       CHECK(fs::is_directory(path));
     } else if (other_language) {
@@ -453,11 +455,16 @@ void TestBuildAndLanguageChanges(const fs::path& scratch) {
   CheckInstalled(root, new_items);
   CHECK(!fs::exists(root / old_items.back().path));
   CHECK(rig.cdn.served < 1024 * 1024);
-  // French instead: the English audio goes, the French comes, nothing else is downloaded again.
+  // French: the French audio comes beside the English, nothing else is downloaded again.
+  rig.cdn.served = 0;
   outcome = rig.Installer().Run({root.string(), "french"}, cancel);
   CHECK(outcome.error == Error::kNone && outcome.locale == "fr_FR");
   CheckInstalled(root, new_items, "french");
-  // A language the build lacks: English.
+  CHECK(fs::exists(root / "sound/english.bin") && rig.cdn.served < 1024 * 1024);
+  // Back to English: the French audio goes. A language the build lacks: English.
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CheckInstalled(root, new_items);
+  CHECK(!fs::exists(root / "sound/french.bin"));
   CHECK(rig.Installer().Run({root.string(), "japanese"}, cancel).locale == "en_US");
 }
 

@@ -18,6 +18,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_set>
@@ -96,6 +97,26 @@ class FileSelector {
   bool dip_ = true;
   PatternSet chosen_;  // DiP: the locale's includes; older: its excludes
   PatternSet others_;  // DiP: every other locale's includes
+};
+
+// The locale of the build's English version (en_US, else another English locale), or empty when it has none.
+std::string EnglishLocale(const InstallManifest& manifest);
+
+// The files an install in `locale` takes: the locale's own, and the English version's too when `locale` isn't English.
+// Playden doesn't tell the game which language was installed (EA's Touchup writes it to the registry; Playden runs
+// neither Touchup nor writes that value), so a game may start in English and need its English files: Dead Space 2 and
+// Titanfall 2 keep their English videos or voices only in the English locale's files. At most a few GB more
+// (Battlefield 6 +4.8 GB, C&C Generals +3.1 GB, Titanfall 2 +0.8 GB).
+class InstallSelection {
+ public:
+  InstallSelection(const InstallManifest& manifest, std::string_view locale);
+  bool Installs(std::string_view path) const {
+    return chosen_.Installs(path) || (english_ && english_->Installs(path));
+  }
+
+ private:
+  FileSelector chosen_;
+  std::optional<FileSelector> english_;
 };
 
 // One lookup with FileSelector (build a FileSelector for many).

@@ -150,6 +150,12 @@ void TestSelectsDiPFiles() {
   // No locale: every file.
   const FileSelector every(m, "");
   CHECK(every.Installs("r2/sound/general_french.mstr"));
+  // An install in French: its own voices and the English ones, no other language's.
+  const InstallSelection fr(m, "fr_FR");
+  CHECK(fr.Installs("r2/sound/general_french.mstr") && fr.Installs("r2/sound/general_english.mstr"));
+  CHECK(!fr.Installs("r2/sound/general_spanish.mstr") && fr.Installs("Titanfall2.exe"));
+  const InstallSelection all(m, "");
+  CHECK(all.Installs("r2/sound/general_spanish.mstr"));
 }
 
 void TestReadsLegacy() {
@@ -168,6 +174,11 @@ void TestReadsLegacy() {
   CHECK(!en.Installs("packages/core_de/a/b.erf") && en.Installs("packages/core_den.erf"));
   CHECK(de.Installs("GDFBinary_de_DE.dll") && !de.Installs("GDFBinary_en_US.dll"));
   CHECK(de.Installs("packages/core_de/a/b.erf"));
+  // An install in German keeps the English files too; one in English takes English alone.
+  const InstallSelection install_de(m, "de_DE"), install_en(m, "en_US");
+  CHECK(install_de.Installs("GDFBinary_de_DE.dll") && install_de.Installs("GDFBinary_en_US.dll"));
+  CHECK(install_en.Installs("GDFBinary_en_US.dll") && !install_en.Installs("GDFBinary_de_DE.dll"));
+  CHECK(EnglishLocale(m) == "en_US");
 }
 
 void TestReadsUtf16() {
