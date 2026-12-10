@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime/ea_installer.h"
 
+#include "ea/manifest_text.h"
+
 #include <algorithm>
 #include <cctype>
 #include <cerrno>
@@ -13,7 +15,8 @@
 namespace playden::runtime {
 namespace {
 
-constexpr std::size_t kMaxInstallerXmlBytes = 2 * 1024 * 1024;
+// Mass Effect 2's is 3.5 MB; as ea::kMaxInstallManifestBytes.
+constexpr std::size_t kMaxInstallerXmlBytes = 8 * 1024 * 1024;
 constexpr int kMaxWalkDepth = 8;
 
 bool Fail(std::string* reason, std::string message) {
@@ -197,10 +200,14 @@ std::optional<std::string> PickLauncherExecutable(const std::vector<LauncherEntr
 
 }  // namespace
 
-bool ParseEAInstallerMetadata(std::string_view xml, EAInstallerMetadata* out, std::string* reason) {
+bool ParseEAInstallerMetadata(std::string_view bytes, EAInstallerMetadata* out, std::string* reason) {
   if (!out) return Fail(reason, "missing output");
-  if (xml.empty() || xml.size() > kMaxInstallerXmlBytes)
+  if (bytes.empty() || bytes.size() > kMaxInstallerXmlBytes)
     return Fail(reason, "installerdata.xml is empty or too large");
+  // UTF-16 (Bejeweled 3, Dead Space 2) or UTF-8, read as UTF-8.
+  std::string utf8;
+  if (!ea::text::ToUtf8(bytes, &utf8)) return Fail(reason, "installerdata.xml is not valid UTF-16");
+  const std::string_view xml = utf8;
 
   bool saw_root = false;
   std::string title, en_title, version, executable;
