@@ -42,6 +42,7 @@ struct TransferBuffer {
 
   // Streaming (HttpRequest::body_sink) only.
   const std::function<bool(const std::uint8_t*, std::size_t)>* sink = nullptr;
+  long sink_status = 0;  // HttpRequest::sink_status
   const std::atomic<bool>* cancel = nullptr;
   CURL* easy = nullptr;
   std::uint64_t streamed = 0;
@@ -58,7 +59,8 @@ bool MultiplyWithin(std::size_t left, std::size_t right, std::size_t limit,
   return true;
 }
 
-// A 2xx body goes to the sink, checked against the limit before each block; any other status is buffered so the
+// A 2xx body (only the request's sink_status, when it names one) goes to the sink, checked against the limit before
+// each block; any other status is buffered so the
 // caller can read the error: its first kMaxHttpStreamErrorBodyBytes, apart from max_response_bytes (which sizes the
 // 2xx body), then the transfer stops with the status kept. Headers have all arrived before the first body block.
 size_t StreamBody(TransferBuffer& transfer, const char* bytes, size_t size, size_t count) {
@@ -69,7 +71,7 @@ size_t StreamBody(TransferBuffer& transfer, const char* bytes, size_t size, size
   long status = 0;
   if (curl_easy_getinfo(transfer.easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) return 0;
   const auto* begin = reinterpret_cast<const std::uint8_t*>(bytes);
-  if (status < 200 || status > 299) {
+  if (status < 200 || status > 299 || (transfer.sink_status != 0 && status != transfer.sink_status)) {
     std::size_t length = 0;
     const std::size_t room = kMaxHttpStreamErrorBodyBytes - transfer.response.body.size();
     if (!MultiplyWithin(size, count, std::numeric_limits<std::size_t>::max(), length)) length = room + 1;
@@ -318,6 +320,7 @@ class HttpClient::Impl {
     transfer.body_limit = request.max_response_bytes;
     if (streaming) {
       transfer.sink = &request.body_sink;
+      transfer.sink_status = request.sink_status;
       transfer.cancel = &cancel;
       transfer.easy = easy;
     }

@@ -74,6 +74,10 @@ struct HttpRequest {
   // - connect_timeout_ms 0 means stall_timeout_ms.
   std::function<bool(const std::uint8_t* data, std::size_t size)> body_sink;
   std::uint32_t stall_timeout_ms = 0;
+  // With a body_sink: the one 2xx status whose body may reach the sink (206 for a range request); 0: any 2xx. A server
+  // that ignores Range answers 200 with the whole file: that body is then kept as an error's is, and the sink never
+  // sees a byte of it.
+  long sink_status = 0;
 };
 
 struct HttpTiming {
