@@ -15,12 +15,15 @@
 //                                                            sizes, methods, and the installer data's content IDs
 //   playden-ea-dev --pack <dir> --data <folder> entry <offer_id> <path> [build_id]
 //                                                            downloads one file of the build and checks its CRC-32
+//   playden-ea-dev --pack <dir> --data <folder> languages <offer_id>
+//                                                            the build's languages and what each one installs
 //   --list (zip) prints every entry; --out <file> (entry) saves the file
 //   playden-ea-dev --pack <dir> --data <folder> sign-out
 //
 // Output never prints tokens, account IDs or download addresses.
 
 #include "ea/api.h"
+#include "ea/install_manifest.h"
 #include "ea/zip.h"
 #include "homebrew/publisher_refresh_fetch.hpp"
 #include "runtime/publisher_account.h"
@@ -431,6 +434,50 @@ int UrlLife(Context& c, const std::string& offer_id, int minutes, int step) {
   return 0;
 }
 
+// The build's languages and what each one installs, from its installerdata.xml.
+int Languages(Context& c, const std::string& offer_id) {
+  std::string url;
+  if (!DownloadUrl(c, offer_id, {}, &url)) return 1;
+  ea::ZipDirectoryLocation location;
+  std::vector<ea::ZipEntry> entries;
+  std::uint64_t file_size = 0;
+  int code = 1;
+  std::string xml, reason;
+  ea::InstallManifest manifest;
+  const auto* installer = ReadDirectory(c, url, &location, &entries, &file_size)
+                              ? FindEntry(entries, "__Installer/installerdata.xml")
+                              : nullptr;
+  if (!installer) {
+    std::fputs("no installerdata.xml\n", stderr);
+  } else if (!ReadEntry(c, url, *installer, location.offset, &xml)) {
+  } else if (!ea::ParseInstallManifest(xml, &manifest, &reason)) {
+    std::fprintf(stderr, "manifest: %s\n", reason.c_str());
+  } else {
+    code = 0;
+    std::printf("%s manifest, version %s, %zu locales, %zu launchers, program %s, uninstall %s\n",
+                manifest.format == ea::InstallManifest::Format::kDiP ? "DiP" : "older", manifest.version.c_str(),
+                manifest.locales.size(), manifest.launchers.size(), ea::LaunchPath(manifest).c_str(),
+                manifest.uninstall_guid.empty() ? "none" : "named");
+    for (const auto& launcher : manifest.launchers)
+      std::printf("  launcher %s%s key %s value %s\n", launcher.path.c_str(), launcher.trial ? " (trial)" : "",
+                  launcher.registry_key.c_str(), launcher.registry_value.c_str());
+    std::uint64_t all = 0;
+    for (const auto& entry : entries) all += entry.directory() ? 0 : entry.size;
+    std::printf("  every file: %" PRIu64 "\n", all);
+    for (const auto& language : ea::ManifestLanguages(manifest)) {
+      const auto locale = ea::ChooseLocale(manifest, language);
+      const ea::FileSelector selector(manifest, locale);
+      std::uint64_t bytes = 0, files = 0;
+      for (const auto& entry : entries)
+        if (!entry.directory() && selector.Installs(entry.path)) bytes += entry.size, ++files;
+      std::printf("  %-12s %-6s %" PRIu64 " bytes, %" PRIu64 " files, title %s\n", language.c_str(), locale.c_str(),
+                  bytes, files, ea::TitleFor(manifest, locale).c_str());
+    }
+  }
+  steam::ZeroizeSecret(url);
+  return code;
+}
+
 int Entry(Context& c, const std::string& offer_id, const std::string& path, const std::string& build_id) {
   std::string url;
   if (!DownloadUrl(c, offer_id, build_id, &url)) return 1;
@@ -498,6 +545,7 @@ int main(int argc, char** argv) {
     std::puts(ok ? "signed out" : reason.c_str());
     return ok ? 0 : 1;
   }
+  if (command == "languages" && args.size() == 2) return Languages(c, args[1]);
   if (command == "url-life" && args.size() == 4)
     return UrlLife(c, args[1], std::atoi(args[2].c_str()), std::max(1, std::atoi(args[3].c_str())));
   if (command == "builds" && args.size() == 2) return Builds(c, args[1]);
