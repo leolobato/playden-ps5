@@ -492,7 +492,7 @@ int Languages(Context& c, const std::string& offer_id) {
     std::printf("  every file: %" PRIu64 "\n", all);
     for (const auto& language : ea::ManifestLanguages(manifest)) {
       const auto locale = ea::ChooseLocale(manifest, language);
-      const ea::FileSelector selector(manifest, locale);
+      const ea::InstallSelection selector(manifest, locale);
       std::uint64_t bytes = 0, files = 0;
       for (const auto& entry : entries)
         if (!entry.directory() && selector.Installs(entry.path)) bytes += entry.size, ++files;

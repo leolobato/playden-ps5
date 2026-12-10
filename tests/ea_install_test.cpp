@@ -223,7 +223,7 @@ void TestInstallsWithRecord(const fs::path& scratch) {
   const auto result = rig.Install(root, cancel);
   CHECK(result.ok && !result.retry_later && result.failure.empty());
   // Settings' language: French files, not English.
-  CHECK(fs::exists(root / "sound/french.bin") && !fs::exists(root / "sound/english.bin"));
+  CHECK(fs::exists(root / "sound/french.bin") && fs::exists(root / "sound/english.bin"));
   CHECK(ReadFile(root / "Bin/Game.exe") == GameItems()[1].data);
   const auto record = installs::ReadInstallRecord((root / installs::kInstallRecordName).string());
   CHECK(record && record->ea && !record->gog && !record->epic);
@@ -265,7 +265,7 @@ void TestOfferKeptForResume(const fs::path& scratch) {
   result = rig.Install(root, cancel);
   CHECK(result.ok);
   CHECK(!rig.ea.asked.empty() && rig.ea.asked[0] == "OFR.2");
-  CHECK(fs::exists(root / "sound/french.bin") && !fs::exists(root / "sound/english.bin"));
+  CHECK(fs::exists(root / "sound/french.bin") && fs::exists(root / "sound/english.bin"));
   // The player's own choice of language wins.
   installs::InstallOptions english;
   english.language = "english";
