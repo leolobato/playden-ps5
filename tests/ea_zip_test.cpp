@@ -3,6 +3,7 @@
 
 #include <miniz.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -53,6 +54,7 @@ struct Options {
   bool zip64 = false;
   std::string comment;
   std::string prefix;  // bytes before the first local header (a self-extractor's stub)
+  bool utf8_flag = true;  // general purpose bit 11: names are UTF-8
 };
 
 // A ZIP the way EA's builds lay one out: local headers and data, the central directory, then the end records.
@@ -83,7 +85,7 @@ std::string MakeZip(const std::vector<Item>& items, const Options& options = {})
     Put32(central, 0x02014b50);
     Put16(central, 45);
     Put16(central, 45);
-    Put16(central, 0x0800);
+    Put16(central, options.utf8_flag ? 0x0800 : 0);
     Put16(central, method);
     Put32(central, 0);
     Put32(central, crc);
@@ -247,7 +249,30 @@ void TestRefusesBadDirectories() {
   }
   CHECK(ZipPathAllowed("__Installer/installerdata.xml"));
   CHECK(ZipPathAllowed("Core/"));
+  CHECK(ZipPathAllowed("Support/EA Help/Servicio t\xC3\xA9" "cnico.rtf"));
+  CHECK(ZipPathAllowed("cone/x") && !ZipPathAllowed("con.d/x") && ZipPathAllowed("com10.txt") && ZipPathAllowed(".hidden"));
   CHECK(!ZipPathAllowed(""));
+  for (const char* bad : {"a/CON", "a/nul.txt", "Lpt3.log", "com1", "a./b", "a /b", "a/b.", "a?b", "a*b", "a\"b",
+                          "a<b", "a|b", "bad\xC3", "bad\x82name"})
+    CHECK(!ZipPathAllowed(bad));
+  {
+    // Without the UTF-8 flag, a name that isn't UTF-8 is code page 437; a UTF-8 one stays as it is.
+    Options cp437;
+    cp437.utf8_flag = false;
+    const auto zip = MakeZip({{"Help/Asistencia T\x82" "cnica.rtf", "1", false},
+                              {"Help/Servicio t\xC3\xA9" "cnico.rtf", "2", false}}, cp437);
+    CHECK(LocateZipDirectory(Tail(zip), zip.size(), &location, &reason));
+    std::vector<ZipEntry> entries;
+    CHECK(ParseZipDirectory(std::string_view(zip).substr(location.offset, location.size), location, &entries,
+                            &reason));
+    CHECK(entries[0].path == "Help/Asistencia T\xC3\xA9" "cnica.rtf");
+    CHECK(entries[1].path == "Help/Servicio t\xC3\xA9" "cnico.rtf");
+    // With the flag, a name that isn't UTF-8 is refused.
+    const auto flagged = MakeZip({{"Help/T\x82" "cnica.rtf", "1", false}});
+    CHECK(LocateZipDirectory(Tail(flagged), flagged.size(), &location, &reason));
+    CHECK(!ParseZipDirectory(std::string_view(flagged).substr(location.offset, location.size), location, &entries,
+                             &reason));
+  }
 }
 
 void TestReaderCatchesDamage() {
@@ -299,11 +324,126 @@ void TestReaderCatchesDamage() {
 
 }  // namespace
 
+// Reads one entry of `zip` from its start, stopping at `cut` compressed bytes; carries on in a new reader from the
+// resume point (through its encoded bytes), and returns what both wrote.
+std::string ReadAcrossStop(const std::string& zip, const ZipEntry& entry, std::uint64_t data, std::uint64_t cut,
+                           std::size_t piece) {
+  std::string written;
+  const auto sink = [&](const std::uint8_t* bytes, std::size_t size) {
+    written.append(reinterpret_cast<const char*>(bytes), size);
+    return true;
+  };
+  const auto* base = reinterpret_cast<const std::uint8_t*>(zip.data() + data);
+  std::string encoded;
+  {
+    ZipEntryReader first(entry);
+    for (std::uint64_t at = 0; at < cut;) {
+      const auto size = static_cast<std::size_t>(std::min<std::uint64_t>(piece, cut - at));
+      CHECK(first.Feed(base + at, size, sink) == ZipEntryReader::Status::kOk);
+      at += size;
+    }
+    ZipResumePoint point;
+    CHECK(first.Save(&point));
+    CHECK(point.in == cut && point.out == written.size());
+    encoded = EncodeZipResumePoint(entry, point);
+  }
+  ZipResumePoint point;
+  CHECK(DecodeZipResumePoint(encoded, entry, &point));
+  ZipEntryReader second(entry);
+  CHECK(second.Restore(point));
+  CHECK(second.Feed(base + cut, static_cast<std::size_t>(entry.compressed_size - cut), sink) ==
+        ZipEntryReader::Status::kOk);
+  CHECK(second.Finish() == ZipEntryReader::Status::kOk);
+  return written;
+}
+
+void TestResumesInsideAnEntry() {
+  // Several deflate blocks, matches reaching back across the stop, the window wrapping many times.
+  std::string text;
+  std::uint32_t seed = 7;
+  while (text.size() < 700 * 1024) {
+    seed = seed * 1103515245u + 12345u;
+    text += (seed >> 16) % 3 == 0 ? std::string(1 + (seed >> 8) % 200, static_cast<char>('a' + (seed >> 4) % 26))
+                                  : std::to_string(seed);
+  }
+  const std::vector<Item> items = {{"a/deflated.bin", text, true}, {"b/stored.bin", text.substr(0, 90000), false}};
+  const auto zip = MakeZip(items, Options{true});
+  ZipDirectoryLocation location;
+  std::string reason;
+  CHECK(LocateZipDirectory(Tail(zip), zip.size(), &location, &reason));
+  std::vector<ZipEntry> entries;
+  CHECK(ParseZipDirectory(std::string_view(zip).substr(location.offset, location.size), location, &entries, &reason));
+  for (std::size_t index = 0; index < entries.size(); ++index) {
+    const auto& entry = entries[index];
+    std::uint64_t data = 0;
+    CHECK(ZipEntryDataOffset(std::string_view(zip).substr(entry.local_header_offset, kZipLocalHeaderBytes), entry,
+                             location.offset, &data, &reason));
+    // Every byte position in the first 300, then every 997th: the decoder stops mid-header, mid-block, mid-match.
+    for (std::uint64_t cut = 1; cut < entry.compressed_size; cut += cut < 300 ? 1 : 997)
+      CHECK(ReadAcrossStop(zip, entry, data, cut, cut % 2 ? 4096 : 1) == items[index].data);
+  }
+
+  const auto& entry = entries[0];
+  std::uint64_t data = 0;
+  CHECK(ZipEntryDataOffset(std::string_view(zip).substr(0, kZipLocalHeaderBytes), entry, location.offset, &data,
+                           &reason));
+  ZipEntryReader reader(entry);
+  ZipResumePoint point;
+  CHECK(!reader.Save(&point));  // nothing read yet
+  CHECK(reader.Feed(reinterpret_cast<const std::uint8_t*>(zip.data() + data), 5000, {}) ==
+        ZipEntryReader::Status::kOk);
+  CHECK(reader.Save(&point));
+  const auto encoded = EncodeZipResumePoint(entry, point);
+  ZipResumePoint decoded;
+  // Another entry, a changed CRC, a torn file, a flipped byte: the point doesn't decode.
+  CHECK(!DecodeZipResumePoint(encoded, entries[1], &decoded));
+  auto other = entry;
+  other.crc32 ^= 1;
+  CHECK(!DecodeZipResumePoint(encoded, other, &decoded));
+  CHECK(!DecodeZipResumePoint(std::string_view(encoded).substr(0, encoded.size() - 1), entry, &decoded));
+  auto flipped = encoded;
+  flipped[flipped.size() / 2] ^= 0x10;
+  CHECK(!DecodeZipResumePoint(flipped, entry, &decoded));
+  CHECK(DecodeZipResumePoint(encoded, entry, &decoded));
+  // A point that doesn't fit the entry, or a reader that already read, is refused.
+  {
+    ZipEntryReader fresh(entry);
+    auto bad = decoded;
+    bad.in = entry.compressed_size;
+    CHECK(!fresh.Restore(bad));
+    bad = decoded;
+    bad.out += 1;  // the window offset no longer matches what was written
+    CHECK(!fresh.Restore(bad));
+    bad = decoded;
+    bad.decoder.pop_back();
+    CHECK(!fresh.Restore(bad));
+    CHECK(fresh.Restore(decoded));
+    CHECK(!fresh.Restore(decoded));
+  }
+  {
+    ZipEntryReader stored(entries[1]);
+    auto bad = decoded;
+    CHECK(!stored.Restore(bad));  // a deflate point for a stored entry
+  }
+  // A restored reader that gets damaged data still fails its CRC.
+  {
+    std::string rest(zip.data() + data + decoded.in, static_cast<std::size_t>(entry.compressed_size - decoded.in));
+    auto restored = decoded;
+    restored.crc32 ^= 1;
+    ZipEntryReader wrong(entry);
+    CHECK(wrong.Restore(restored));
+    CHECK(wrong.Feed(reinterpret_cast<const std::uint8_t*>(rest.data()), rest.size(), {}) ==
+          ZipEntryReader::Status::kOk);
+    CHECK(wrong.Finish() == ZipEntryReader::Status::kCrcMismatch);
+  }
+}
+
 int main() {
   TestReadsStoredAndDeflated();
   TestLocatesWithCommentAndPrefix();
   TestRefusesBadDirectories();
   TestReaderCatchesDamage();
+  TestResumesInsideAnEntry();
   std::puts("ea_zip: ok");
   return 0;
 }

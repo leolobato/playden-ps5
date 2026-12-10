@@ -20,7 +20,6 @@ constexpr std::size_t kZip64LocatorBytes = 20;
 constexpr std::size_t kZip64EndBytes = 56;
 constexpr std::size_t kCentralBytes = 46;
 constexpr std::size_t kMaxPathBytes = 1024;
-constexpr std::size_t kInflateBufferBytes = 64 * 1024;
 
 std::uint16_t Le16(const char* p) {
   const auto* b = reinterpret_cast<const unsigned char*>(p);
@@ -45,6 +44,68 @@ std::string LowerAscii(std::string_view text) {
   for (auto& c : out)
     if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
   return out;
+}
+
+bool ValidUtf8(std::string_view text) {
+  for (std::size_t i = 0; i < text.size();) {
+    const auto c = static_cast<unsigned char>(text[i]);
+    std::size_t extra = 0;
+    std::uint32_t code = 0;
+    if (c < 0x80) {
+      ++i;
+      continue;
+    } else if (c >= 0xC2 && c <= 0xDF) {
+      extra = 1, code = c & 0x1F;
+    } else if (c >= 0xE0 && c <= 0xEF) {
+      extra = 2, code = c & 0x0F;
+    } else if (c >= 0xF0 && c <= 0xF4) {
+      extra = 3, code = c & 0x07;
+    } else {
+      return false;
+    }
+    if (text.size() - i <= extra) return false;
+    for (std::size_t k = 1; k <= extra; ++k) {
+      const auto next = static_cast<unsigned char>(text[i + k]);
+      if ((next & 0xC0) != 0x80) return false;
+      code = (code << 6) | (next & 0x3F);
+    }
+    if ((extra == 2 && (code < 0x800 || (code >= 0xD800 && code <= 0xDFFF))) || (extra == 3 && (code < 0x10000 || code > 0x10FFFF)))
+      return false;
+    i += extra + 1;
+  }
+  return true;
+}
+
+// IBM code page 437's upper half, the encoding ZIP names have without the UTF-8 flag (bit 11).
+constexpr std::uint16_t kCp437[128] = {0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF, 0x00EE, 0x00EC, 0x00C4, 0x00C5, 0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9, 0x00FF, 0x00D6, 0x00DC, 0x00A2, 0x00A3, 0x00A5, 0x20A7, 0x0192, 0x00E1, 0x00ED, 0x00F3, 0x00FA, 0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x2310, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB, 0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x2561, 0x2562, 0x2556, 0x2555, 0x2563, 0x2551, 0x2557, 0x255D, 0x255C, 0x255B, 0x2510, 0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x255E, 0x255F, 0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x2567, 0x2568, 0x2564, 0x2565, 0x2559, 0x2558, 0x2552, 0x2553, 0x256B, 0x256A, 0x2518, 0x250C, 0x2588, 0x2584, 0x258C, 0x2590, 0x2580, 0x03B1, 0x00DF, 0x0393, 0x03C0, 0x03A3, 0x03C3, 0x00B5, 0x03C4, 0x03A6, 0x0398, 0x03A9, 0x03B4, 0x221E, 0x03C6, 0x03B5, 0x2229, 0x2261, 0x00B1, 0x2265, 0x2264, 0x2320, 0x2321, 0x00F7, 0x2248, 0x00B0, 0x2219, 0x00B7, 0x221A, 0x207F, 0x00B2, 0x25A0, 0x00A0};
+
+std::string Cp437ToUtf8(std::string_view text) {
+  std::string out;
+  out.reserve(text.size() + 8);
+  for (const char ch : text) {
+    const auto c = static_cast<unsigned char>(ch);
+    if (c < 0x80) {
+      out.push_back(ch);
+      continue;
+    }
+    const std::uint32_t code = kCp437[c - 0x80];
+    if (code < 0x800) {
+      out.push_back(static_cast<char>(0xC0 | (code >> 6)));
+    } else {
+      out.push_back(static_cast<char>(0xE0 | (code >> 12)));
+      out.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
+    }
+    out.push_back(static_cast<char>(0x80 | (code & 0x3F)));
+  }
+  return out;
+}
+
+// A name Windows and exFAT refuse: CON, PRN, AUX, NUL, COM1-9 and LPT1-9, with or without an extension.
+bool ReservedName(std::string_view part) {
+  const auto base = LowerAscii(part.substr(0, part.find('.')));
+  if (base == "con" || base == "prn" || base == "aux" || base == "nul") return true;
+  return base.size() == 4 && (base.compare(0, 3, "com") == 0 || base.compare(0, 3, "lpt") == 0) && base[3] >= '1' &&
+         base[3] <= '9';
 }
 
 }  // namespace
@@ -112,13 +173,17 @@ bool ZipPathAllowed(std::string_view path) {
     if (slash == std::string_view::npos) slash = path.size();
     const auto part = path.substr(start, slash - start);
     if (part.empty() || part == "." || part == "..") return false;
+    // Windows drops a trailing dot or space, so "a." and "a" would be one file; exFAT refuses them.
+    if (part.back() == '.' || part.back() == ' ' || ReservedName(part)) return false;
     start = slash + 1;
   }
   for (const char c : path) {
     const auto u = static_cast<unsigned char>(c);
-    if (u < 0x20 || u == 0x7f || c == '\\' || c == ':') return false;
+    if (u < 0x20 || u == 0x7f || c == '\\' || c == ':' || c == '*' || c == '?' || c == '"' || c == '<' || c == '>' ||
+        c == '|')
+      return false;
   }
-  return true;
+  return ValidUtf8(path);
 }
 
 bool ParseZipDirectory(std::string_view directory, const ZipDirectoryLocation& location,
@@ -146,6 +211,9 @@ bool ParseZipDirectory(std::string_view directory, const ZipDirectoryLocation& l
     entry.local_header_offset = Le32(h + 42);
     const std::uint16_t start_disk = Le16(h + 34);
     entry.path.assign(h + kCentralBytes, name_bytes);
+    // Without the UTF-8 flag a name is code page 437 (Bejeweled 3's "Asistencia T\x82cnica.rtf"), but many builds
+    // write UTF-8 without the flag (Titanfall 2): a name that is valid UTF-8 is taken as UTF-8.
+    if (!(flags & 0x0800) && !ValidUtf8(entry.path)) entry.path = Cp437ToUtf8(entry.path);
     // ZIP64 extra field: the 64-bit values, in this order, for the fields that hold all ones.
     const char* x = h + kCentralBytes + name_bytes;
     std::size_t left = extra_bytes;
@@ -213,25 +281,59 @@ bool ZipEntryDataOffset(std::string_view local_header, const ZipEntry& entry, st
   return true;
 }
 
+namespace {
+
+constexpr char kResumeMagic[8] = {'P', 'L', 'D', 'Z', 'R', 'E', 'S', '1'};
+constexpr std::size_t kDictBytes = TINFL_LZ_DICT_SIZE;
+static_assert((kDictBytes & (kDictBytes - 1)) == 0, "tinfl's window must be a power of two");
+
+void PutLe32(std::string& out, std::uint32_t v) {
+  for (int i = 0; i < 4; ++i) out.push_back(static_cast<char>((v >> (8 * i)) & 0xFF));
+}
+void PutLe64(std::string& out, std::uint64_t v) {
+  PutLe32(out, static_cast<std::uint32_t>(v));
+  PutLe32(out, static_cast<std::uint32_t>(v >> 32));
+}
+
+std::uint32_t Crc(std::string_view bytes) {
+  return static_cast<std::uint32_t>(
+      mz_crc32(MZ_CRC32_INIT, reinterpret_cast<const unsigned char*>(bytes.data()), bytes.size()));
+}
+
+// What a resume point is bound to: the entry, and the decoder's build.
+std::string ResumeKey(const ZipEntry& entry) {
+  std::string key(kResumeMagic, sizeof(kResumeMagic));
+  key += MZ_VERSION;
+  key.push_back('\0');
+  PutLe32(key, static_cast<std::uint32_t>(sizeof(tinfl_decompressor)));
+  PutLe32(key, static_cast<std::uint32_t>(kDictBytes));
+  PutLe32(key, static_cast<std::uint32_t>(entry.method));
+  PutLe32(key, entry.crc32);
+  PutLe64(key, entry.size);
+  PutLe64(key, entry.compressed_size);
+  PutLe64(key, entry.local_header_offset);
+  PutLe32(key, Crc(entry.path));
+  return key;
+}
+
+}  // namespace
+
+// A deflated entry's decoder: tinfl with a 32 KiB wrapping window, as mz_inflate drives it, but with the state in
+// view so Save can copy it. tinfl_decompressor holds no pointer: its place in the window is an offset.
 struct ZipEntryReader::State {
-  mz_stream stream;
-  bool open = false;
-  std::unique_ptr<std::uint8_t[]> buffer;
+  tinfl_decompressor decomp;
+  std::unique_ptr<std::uint8_t[]> dict;
+  std::size_t dict_ofs = 0;
 };
 
 ZipEntryReader::ZipEntryReader(const ZipEntry& entry) : state_(new State), entry_(entry) {
   crc_ = static_cast<std::uint32_t>(mz_crc32(MZ_CRC32_INIT, nullptr, 0));
   if (entry_.method != ZipMethod::kDeflate) return;
-  std::memset(&state_->stream, 0, sizeof(state_->stream));
-  state_->buffer.reset(new std::uint8_t[kInflateBufferBytes]);
-  // Negative window bits: a raw deflate stream, as ZIP stores it (no zlib header or Adler-32).
-  state_->open = mz_inflateInit2(&state_->stream, -MZ_DEFAULT_WINDOW_BITS) == MZ_OK;
-  if (!state_->open) error_ = Status::kCorrupt;
+  tinfl_init(&state_->decomp);
+  state_->dict.reset(new std::uint8_t[kDictBytes]);
 }
 
-ZipEntryReader::~ZipEntryReader() {
-  if (state_->open) mz_inflateEnd(&state_->stream);
-}
+ZipEntryReader::~ZipEntryReader() = default;
 
 ZipEntryReader::Status ZipEntryReader::Emit(const std::uint8_t* data, std::size_t size, const Output& out) {
   if (size == 0) return Status::kOk;
@@ -242,63 +344,118 @@ ZipEntryReader::Status ZipEntryReader::Emit(const std::uint8_t* data, std::size_
   return Status::kOk;
 }
 
+// Runs tinfl over `size` bytes (none: drains what it holds). `more`: input may follow. Every byte it produces is
+// emitted before this returns, unless it fails.
+ZipEntryReader::Status ZipEntryReader::Inflate(const std::uint8_t* data, std::size_t size, bool more, const Output& out) {
+  auto& st = *state_;
+  for (;;) {
+    std::size_t in_bytes = size;
+    std::size_t out_bytes = kDictBytes - st.dict_ofs;
+    // Raw deflate (no zlib header); the window wraps, so no TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF.
+    const auto status = tinfl_decompress(&st.decomp, data, &in_bytes, st.dict.get(), st.dict.get() + st.dict_ofs,
+                                         &out_bytes, more ? TINFL_FLAG_HAS_MORE_INPUT : 0);
+    data += in_bytes;
+    size -= in_bytes;
+    if (const auto emitted = Emit(st.dict.get() + st.dict_ofs, out_bytes, out); emitted != Status::kOk) return emitted;
+    st.dict_ofs = (st.dict_ofs + out_bytes) & (kDictBytes - 1);
+    if (status < TINFL_STATUS_DONE) {
+      // Out of input with none to come is a cut stream; anything else is damage.
+      return error_ = status == TINFL_STATUS_FAILED_CANNOT_MAKE_PROGRESS ? Status::kTruncated : Status::kCorrupt;
+    }
+    if (status == TINFL_STATUS_DONE) {
+      ended_ = true;
+      return size > 0 ? error_ = Status::kTrailing : Status::kOk;
+    }
+    if (status == TINFL_STATUS_NEEDS_MORE_INPUT) {
+      if (size == 0) return more ? Status::kOk : error_ = Status::kTruncated;
+      if (in_bytes == 0 && out_bytes == 0) return error_ = Status::kCorrupt;
+    }
+    // TINFL_STATUS_HAS_MORE_OUTPUT: the window's end was reached; carry on from its start.
+  }
+}
+
 ZipEntryReader::Status ZipEntryReader::Feed(const std::uint8_t* data, std::size_t size, const Output& out) {
   if (error_ != Status::kOk) return error_;
   if (size == 0) return Status::kOk;
   if (size > entry_.compressed_size - total_in_ || ended_) return error_ = Status::kTrailing;
   total_in_ += size;
   if (entry_.method == ZipMethod::kStored) return Emit(data, size, out);
-  auto& stream = state_->stream;
-  while (size > 0) {
-    const std::size_t piece = size < static_cast<std::size_t>(UINT_MAX) ? size : static_cast<std::size_t>(UINT_MAX);
-    stream.next_in = data;
-    stream.avail_in = static_cast<unsigned int>(piece);
-    stream.next_out = state_->buffer.get();
-    stream.avail_out = static_cast<unsigned int>(kInflateBufferBytes);
-    const int result = mz_inflate(&stream, MZ_SYNC_FLUSH);
-    const std::size_t used = piece - stream.avail_in;
-    data += used;
-    size -= used;
-    const std::size_t produced = kInflateBufferBytes - stream.avail_out;
-    if (result != MZ_OK && result != MZ_STREAM_END && result != MZ_BUF_ERROR) return error_ = Status::kCorrupt;
-    if (const auto status = Emit(state_->buffer.get(), produced, out); status != Status::kOk) return status;
-    if (result == MZ_STREAM_END) {
-      ended_ = true;
-      if (size > 0) return error_ = Status::kTrailing;
-      return Status::kOk;
-    }
-    // A full buffer may leave output in miniz's window: the next pass (or Finish) drains it.
-    if (produced == kInflateBufferBytes) continue;
-    if (size == 0) return Status::kOk;
-    if (used == 0 && produced == 0) return error_ = Status::kCorrupt;
-  }
-  return Status::kOk;
+  return Inflate(data, size, true, out);
 }
 
 ZipEntryReader::Status ZipEntryReader::Finish() {
   if (error_ != Status::kOk) return error_;
   if (entry_.method == ZipMethod::kDeflate && !ended_) {
-    // A stream whose last output filled the buffer may still end with no more input.
-    auto& stream = state_->stream;
-    for (;;) {
-      stream.next_in = nullptr;
-      stream.avail_in = 0;
-      stream.next_out = state_->buffer.get();
-      stream.avail_out = static_cast<unsigned int>(kInflateBufferBytes);
-      const int result = mz_inflate(&stream, MZ_SYNC_FLUSH);
-      const std::size_t produced = kInflateBufferBytes - stream.avail_out;
-      if (result != MZ_OK && result != MZ_STREAM_END && result != MZ_BUF_ERROR) return error_ = Status::kCorrupt;
-      if (const auto status = Emit(state_->buffer.get(), produced, {}); status != Status::kOk) return status;
-      if (result == MZ_STREAM_END) {
-        ended_ = true;
-        break;
-      }
-      if (produced == 0) return error_ = Status::kTruncated;
-    }
+    if (const auto status = Inflate(nullptr, 0, false, {}); status != Status::kOk) return status;
+    if (!ended_) return error_ = Status::kTruncated;
   }
   if (total_in_ != entry_.compressed_size || total_out_ != entry_.size) return error_ = Status::kTruncated;
   if (crc_ != entry_.crc32) return error_ = Status::kCrcMismatch;
   return Status::kOk;
+}
+
+bool ZipEntryReader::Save(ZipResumePoint* point) const {
+  if (error_ != Status::kOk || ended_ || total_in_ == 0) return false;
+  point->in = total_in_;
+  point->out = total_out_;
+  point->crc32 = crc_;
+  point->decoder.clear();
+  if (entry_.method == ZipMethod::kDeflate) {
+    const auto& st = *state_;
+    point->decoder.reserve(8 + sizeof(st.decomp) + kDictBytes);
+    PutLe64(point->decoder, st.dict_ofs);
+    point->decoder.append(reinterpret_cast<const char*>(&st.decomp), sizeof(st.decomp));
+    point->decoder.append(reinterpret_cast<const char*>(st.dict.get()), kDictBytes);
+  }
+  return true;
+}
+
+bool ZipEntryReader::Restore(const ZipResumePoint& point) {
+  if (total_in_ != 0 || error_ != Status::kOk || ended_) return false;
+  if (point.in == 0 || point.in >= entry_.compressed_size || point.out > entry_.size) return false;
+  if (entry_.method == ZipMethod::kStored) {
+    if (point.out != point.in || !point.decoder.empty()) return false;
+  } else {
+    if (point.decoder.size() != 8 + sizeof(tinfl_decompressor) + kDictBytes) return false;
+    const auto dict_ofs = Le64(point.decoder.data());
+    if (dict_ofs >= kDictBytes || dict_ofs != (point.out & (kDictBytes - 1))) return false;
+    auto& st = *state_;
+    st.dict_ofs = static_cast<std::size_t>(dict_ofs);
+    std::memcpy(&st.decomp, point.decoder.data() + 8, sizeof(st.decomp));
+    std::memcpy(st.dict.get(), point.decoder.data() + 8 + sizeof(st.decomp), kDictBytes);
+  }
+  total_in_ = point.in;
+  total_out_ = point.out;
+  crc_ = point.crc32;
+  return true;
+}
+
+std::string EncodeZipResumePoint(const ZipEntry& entry, const ZipResumePoint& point) {
+  std::string bytes = ResumeKey(entry);
+  PutLe64(bytes, point.in);
+  PutLe64(bytes, point.out);
+  PutLe32(bytes, point.crc32);
+  PutLe32(bytes, static_cast<std::uint32_t>(point.decoder.size()));
+  bytes += point.decoder;
+  PutLe32(bytes, Crc(bytes));
+  return bytes;
+}
+
+bool DecodeZipResumePoint(std::string_view bytes, const ZipEntry& entry, ZipResumePoint* point) {
+  const auto key = ResumeKey(entry);
+  constexpr std::size_t kFixed = 8 + 8 + 4 + 4;
+  if (bytes.size() < key.size() + kFixed + 4) return false;
+  if (bytes.substr(0, key.size()) != key) return false;
+  const auto body = bytes.substr(0, bytes.size() - 4);
+  if (Le32(bytes.data() + bytes.size() - 4) != Crc(body)) return false;
+  const char* p = bytes.data() + key.size();
+  const std::uint32_t decoder_bytes = Le32(p + 20);
+  if (decoder_bytes != body.size() - key.size() - kFixed) return false;
+  point->in = Le64(p);
+  point->out = Le64(p + 8);
+  point->crc32 = Le32(p + 16);
+  point->decoder.assign(p + kFixed, decoder_bytes);
+  return true;
 }
 
 const char* ZipEntryStatusName(ZipEntryReader::Status status) {
