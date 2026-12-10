@@ -20,6 +20,9 @@
 //   playden-ea-dev --pack <dir> --data <folder> install <offer_id> <folder> [language]
 //                                                            installs the live build with EaInstaller; Ctrl-C or
 //                                                            --stop-after <MB> stops it, and running it again resumes
+//   playden-ea-dev --pack <dir> --data <folder> runner-install <offer_id> <folder> [language]
+//                                                            the same through stores::EaInstallRunner, as Playden's
+//                                                            install service runs it: the record is written at the end
 //   playden-ea-dev check <folder>                            reads every installed file back against the plan's CRC-32
 //   --list (zip) prints every entry; --out <file> (entry) saves the file
 //   playden-ea-dev --pack <dir> --data <folder> sign-out
@@ -29,6 +32,8 @@
 #include "ea/api.h"
 #include "ea/install_manifest.h"
 #include "ea/installer.h"
+#include "installs/install_record.h"
+#include "stores/ea_install.h"
 #include "ea/zip.h"
 #include "homebrew/publisher_refresh_fetch.hpp"
 #include "runtime/publisher_account.h"
@@ -74,7 +79,8 @@ int Usage() {
       "  sign-in | refresh | owned | sign-out\n"
       "  builds <offer_id> | zip <offer_id> [build_id] | entry <offer_id> <path> [build_id]\n"
       "  languages <offer_id> | url-life <offer_id> <minutes> <step>\n"
-      "  install <offer_id> <folder> [language] [--stop-after <MB>] | check <folder>\n",
+      "  install <offer_id> <folder> [language] [--stop-after <MB>] | runner-install <offer_id> <folder> [language]\n"
+      "  check <folder>\n",
       stderr);
   return 2;
 }
@@ -614,6 +620,63 @@ int Install(Context& c, const std::string& offer_id, const std::string& folder, 
   return outcome.error == ea::EaInstaller::Outcome::Error::kNone ? 0 : 3;
 }
 
+// As Install, through the install service's runner: the account's token (renewed by the pack's recipe when EA refuses
+// it), the offer's program from EA's catalog, and the install record at the end.
+int RunnerInstall(Context& c, const std::string& offer_id, const std::string& folder, const std::string& language) {
+  const auto catalog = Call(c, ea::LegacyOffersBody({offer_id}));
+  const auto offers = ea::ParseLegacyOffers(catalog.body);
+  if (!Report("catalog", catalog, offers.status) || offers.offers.empty()) return 1;
+  const stores::EaGameOffer offer{offer_id, ea::InstallRelativePath(offers.offers[0].execute_path_override),
+                                  offers.offers[0].execute_parameters};
+  const auto value = EaValueFromContentId(offers.offers[0].content_id);
+  if (!value) {
+    std::fputs("no game key for this offer's content ID\n", stderr);
+    return 1;
+  }
+  stores::EaInstallRunner runner(
+      [&c](bool renew, const std::atomic<bool>&) {
+        stores::EaAccessToken token;
+        if (renew && c.manifest.refresh)
+          runtime::RefreshPublisherAccount(c.data, kEA, c.manifest.account, *c.manifest.refresh,
+                                           homebrew::PublisherRefreshFetch(c.ca), UnixNow());
+        token.status = AccessToken(c, &token.token) ? stores::EaAccessToken::Status::kOk
+                                                     : stores::EaAccessToken::Status::kSignedOut;
+        token.account = 1;
+        return token;
+      },
+      [offer](const std::string&) { return std::vector<stores::EaGameOffer>{offer}; },
+      [&c] { return ea::ClientTransport(c.ca); }, [] { return std::string("english"); },
+      [](const std::string& line) { std::fprintf(stderr, "%s\n", line.c_str()); });
+  g_cancel = &c.cancel;
+  std::signal(SIGINT, OnInterrupt);
+  installs::InstallOptions options;
+  options.language = language;
+  const auto start = std::time(nullptr);
+  std::time_t last_print = 0;
+  const auto result = runner.Install(GameId::Ea(*value), folder, options, c.cancel,
+                                     [&](std::uint64_t done, std::uint64_t total, std::uint64_t) {
+                                       const auto now = std::time(nullptr);
+                                       if (now - last_print < 5 && done != total) return;
+                                       last_print = now;
+                                       std::printf("%" PRIu64 " / %" PRIu64 " MB\n", done >> 20, total >> 20);
+                                       std::fflush(stdout);
+                                     },
+                                     {});
+  std::printf("ok %d canceled %d retry_later %d waiting \"%s\" failure \"%s\" %lld s\n", result.ok, result.canceled,
+              result.retry_later, result.waiting.c_str(), result.failure.c_str(),
+              static_cast<long long>(std::time(nullptr) - start));
+  if (const auto record = installs::ReadInstallRecord(folder + "/" + installs::kInstallRecordName);
+      result.ok && record && record->ea) {
+    std::printf("record: language %s, locale %s, version %s, %zu content IDs, %" PRIu64 " bytes\n",
+                record->language.c_str(), record->ea->locale.c_str(), record->ea->version.c_str(),
+                record->ea->content_ids.size(), record->install_bytes);
+    for (const auto& launch : record->launches)
+      std::printf("  program %s  in %s  arguments \"%s\"\n", launch.executable.c_str(),
+                  launch.working_directory.empty() ? "." : launch.working_directory.c_str(), launch.arguments.c_str());
+  }
+  return result.ok ? 0 : 3;
+}
+
 // Reads every file the plan names back from the drive and checks its CRC-32 and size.
 int Check(const std::string& folder) {
   std::ifstream plan(folder + "/" + ea::kEaPlanPath);
@@ -695,6 +758,8 @@ int main(int argc, char** argv) {
     return Zip(c, args[1], args.size() == 3 ? args[2] : std::string());
   if (command == "entry" && (args.size() == 3 || args.size() == 4))
     return Entry(c, args[1], args[2], args.size() == 4 ? args[3] : std::string());
+  if (command == "runner-install" && (args.size() == 3 || args.size() == 4))
+    return RunnerInstall(c, args[1], args[2], args.size() == 4 ? args[3] : std::string());
   if (command == "install" && (args.size() == 3 || args.size() == 4))
     return Install(c, args[1], args[2], args.size() == 4 ? args[3] : std::string());
   return Usage();

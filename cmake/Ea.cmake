@@ -18,7 +18,7 @@ endif()
 if(NOT PLAYDEN_PLATFORM_PS5)
     add_executable(playden-ea-dev "${CMAKE_SOURCE_DIR}/tools/ea-dev/main.cpp")
     target_compile_definitions(playden-ea-dev PRIVATE PLAYDEN_EA_DEV_CA_BUNDLE="${playden_staged_ca}")
-    target_link_libraries(playden-ea-dev PRIVATE playden_ea playden_runtime_publisher)
+    target_link_libraries(playden-ea-dev PRIVATE playden_ea playden_ea_store playden_runtime_publisher)
     add_dependencies(playden-ea-dev playden_steam_trust)
 endif()
 
