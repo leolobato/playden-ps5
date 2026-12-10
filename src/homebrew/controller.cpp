@@ -2866,8 +2866,8 @@ void Controller::TickInstalls() {
         break;
       }
       case InstallRequestKind::ChangeLanguage: {
-        // An Epic game's language (#1484): the new language's files come and the old one's go, with the build Epic has
-        // now. The update checks the room the new files need before it downloads them.
+        // An Epic (#1484) or EA game's language: the new language's files come and the old one's go, with the build the
+        // store has now. The update checks the room the new files need before it downloads them.
         steam::InstallOptions options;
         options.language = request.language;
         options.language_choice = true;

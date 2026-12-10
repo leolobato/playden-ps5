@@ -615,6 +615,38 @@ Error FetchEntry(EaInstaller::Hooks& hooks, Transport& transport, SharedLink& li
   return Error::kNone;
 }
 
+// The ZIP's directory and, when it has one, its installerdata.xml (kept only when it parses). Without a manifest (or an
+// unreadable one) every file installs.
+Error ReadBuildDirectory(EaInstaller::Hooks& hooks, Transport& transport, SharedLink& link,
+                         const ZipDirectoryLocation& location, const std::atomic<bool>& cancel, Stats& stats,
+                         const Logger& log, std::vector<ZipEntry>* entries, std::optional<InstallManifest>* manifest) {
+  std::string bytes, reason;
+  if (const auto error = FetchRange(hooks, transport, link, location.offset, location.size, cancel, stats, &bytes);
+      error != Error::kNone)
+    return error;
+  if (!ParseZipDirectory(bytes, location, entries, &reason)) {
+    log("ea install step=plan result=protocol reason=%s", reason.c_str());
+    return Error::kProtocol;
+  }
+  const ZipEntry* installer = nullptr;
+  for (const auto& entry : *entries)
+    if (LowerAscii(entry.path) == "__installer/installerdata.xml") installer = &entry;
+  if (!installer || installer->size > kMaxInstallManifestBytes) {
+    log("ea install step=plan manifest=missing");
+    return Error::kNone;
+  }
+  std::uint64_t next = location.offset;
+  for (const auto& entry : *entries)
+    if (entry.local_header_offset > installer->local_header_offset) next = std::min(next, entry.local_header_offset);
+  std::string xml;
+  if (const auto error = FetchEntry(hooks, transport, link, *installer, next, cancel, stats, &xml); error != Error::kNone)
+    return error;
+  InstallManifest parsed;
+  if (ParseInstallManifest(xml, &parsed, &reason)) *manifest = std::move(parsed);
+  else log("ea install step=plan manifest=refused reason=%s", reason.c_str());
+  return Error::kNone;
+}
+
 // --- The download ------------------------------------------------------------------------------------------------
 
 struct Resume {
@@ -1002,6 +1034,72 @@ Error MakePlan(const std::vector<ZipEntry>& entries, const ZipDirectoryLocation&
 
 }  // namespace
 
+EaInstaller::Survey EaInstaller::Measure(const std::string& language, const std::atomic<bool>& cancel) {
+  Survey out;
+  Stats stats;
+  const Logger log(hooks_.log);
+  if (!hooks_.make_transport || !hooks_.link) return out;
+  ++stats.link_fetches;
+  auto first = hooks_.link({}, cancel);
+  if (cancel.load()) {
+    steam::ZeroizeSecret(first.url);
+    out.error = Error::kCanceled;
+    return out;
+  }
+  if (first.status != Link::Status::kOk || first.url.empty() || first.build_id.empty() || !FieldAllowed(first.build_id)) {
+    steam::ZeroizeSecret(first.url);
+    out.error = first.status == Link::Status::kOk ? Error::kProtocol : FromLink(first.status);
+    return out;
+  }
+  SharedLink link(hooks_, first.build_id, std::move(first.url), &stats);
+  out.build_id = first.build_id;
+  Transport transport = hooks_.make_transport();
+  std::string bytes, reason;
+  std::uint64_t zip_size = 0;
+  if (const auto error = FetchRange(hooks_, transport, link, 0, 1, cancel, stats, &bytes, &zip_size);
+      error != Error::kNone) {
+    out.error = error;
+    return out;
+  }
+  const std::uint64_t tail_size = std::min<std::uint64_t>(zip_size, kZipTailBytes);
+  if (const auto error = FetchRange(hooks_, transport, link, zip_size - tail_size, tail_size, cancel, stats, &bytes);
+      error != Error::kNone) {
+    out.error = error;
+    return out;
+  }
+  ZipDirectoryLocation location;
+  if (!LocateZipDirectory(bytes, zip_size, &location, &reason)) {
+    log("ea install step=measure result=protocol reason=%s", reason.c_str());
+    return out;
+  }
+  std::vector<ZipEntry> entries;
+  std::optional<InstallManifest> manifest;
+  if (const auto error = ReadBuildDirectory(hooks_, transport, link, location, cancel, stats, log, &entries, &manifest);
+      error != Error::kNone) {
+    out.error = error;
+    return out;
+  }
+  const auto measure = [&](const std::string& code, Plan* plan) {
+    plan->version = first.version;
+    return MakePlan(entries, location, zip_size, manifest ? &*manifest : nullptr, code, plan);
+  };
+  Plan chosen;
+  if (measure(language, &chosen) != Error::kNone) return out;
+  out.version = chosen.version;
+  out.locale = chosen.locale;
+  out.download_bytes = chosen.DownloadBytes();
+  out.install_bytes = chosen.InstallBytes();
+  if (manifest)
+    for (const auto& code : ManifestLanguages(*manifest)) {
+      Plan each;
+      if (measure(code, &each) != Error::kNone) return out;
+      out.languages.push_back({code, each.DownloadBytes(), each.InstallBytes()});
+    }
+  out.error = Error::kNone;
+  log("ea install step=measure result=ok files=%zu languages=%zu", entries.size(), out.languages.size());
+  return out;
+}
+
 const char* EaInstallErrorName(Error error) {
   switch (error) {
     case Error::kNone: return "ok";
@@ -1119,34 +1217,11 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         journal_lines.push_back("f\t" + std::to_string(index) + "\t" + Hex32(crc));
     }
   } else {
-    if (const auto error = FetchRange(hooks_, planner, link, location.offset, location.size, cancel, stats, &bytes);
+    std::vector<ZipEntry> entries;
+    std::optional<InstallManifest> manifest;
+    if (const auto error = ReadBuildDirectory(hooks_, planner, link, location, cancel, stats, log, &entries, &manifest);
         error != Error::kNone)
       return finish(error);
-    std::vector<ZipEntry> entries;
-    if (!ParseZipDirectory(bytes, location, &entries, &reason)) {
-      log("ea install step=plan result=protocol reason=%s", reason.c_str());
-      return finish(Error::kProtocol);
-    }
-    // installerdata.xml: the languages and the files each installs. Without it (or unreadable) every file installs.
-    std::optional<InstallManifest> manifest;
-    const ZipEntry* installer = nullptr;
-    for (const auto& entry : entries)
-      if (LowerAscii(entry.path) == "__installer/installerdata.xml") installer = &entry;
-    if (installer && installer->size <= kMaxInstallManifestBytes) {
-      std::uint64_t next = location.offset;
-      for (const auto& entry : entries)
-        if (entry.local_header_offset > installer->local_header_offset)
-          next = std::min(next, entry.local_header_offset);
-      std::string xml;
-      if (const auto error = FetchEntry(hooks_, planner, link, *installer, next, cancel, stats, &xml);
-          error != Error::kNone)
-        return finish(error);
-      InstallManifest parsed;
-      if (ParseInstallManifest(xml, &parsed, &reason)) manifest = std::move(parsed);
-      else log("ea install step=plan manifest=refused reason=%s", reason.c_str());
-    } else {
-      log("ea install step=plan manifest=missing");
-    }
     plan.build_id = first.build_id;
     plan.version = first.version;
     if (const auto error =

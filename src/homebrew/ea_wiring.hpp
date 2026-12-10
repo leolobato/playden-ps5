@@ -20,6 +20,7 @@
 
 namespace playden::stores {
 class EaAccount;
+class EaDetailsSource;
 class EaInstallRunner;
 class EaLibrarySource;
 class Registry;
@@ -46,6 +47,8 @@ struct EaWiringConfig {
   // The language Settings › Downloads chose (a Steam content language code): an install's language when the player
   // picked none.
   std::function<std::string()> content_language;
+  // An installed game's record (none: not installed), for its page's sizes: its offer and language.
+  std::function<std::optional<installs::InstalledRecord>(const GameId&)> installed_record;
   // Tests: the free space under a path (default: the volume's).
   std::function<std::optional<std::uint64_t>(const std::string& path)> free_bytes;
   Storage* library_storage = nullptr;  // library-ea-<account>.cache and ea-account.v1
@@ -64,7 +67,7 @@ class EaServices {
   EaServices& operator=(const EaServices&) = delete;
   ~EaServices();
 
-  // Hands the account and library to the registry, and turns the EA store on in the model.
+  // Hands the account, library and game details to the registry, and turns the EA store on in the model.
   void Register(stores::Registry& registry, Simulation& model);
   stores::EaAccount* account() const { return account_; }
   stores::EaLibrarySource* library() const { return library_; }
@@ -83,6 +86,7 @@ class EaServices {
   std::unique_ptr<stores::EaAccount> owned_account_;
   std::unique_ptr<stores::EaLibrarySource> owned_library_;
   std::unique_ptr<stores::EaInstallRunner> install_runner_;
+  std::unique_ptr<stores::EaDetailsSource> owned_details_;
   stores::EaAccount* account_ = nullptr;
   stores::EaLibrarySource* library_ = nullptr;
 };

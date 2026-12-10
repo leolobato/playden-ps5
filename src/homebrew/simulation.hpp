@@ -114,7 +114,7 @@ struct InstallRequest {
     std::string volume_id;  // SetDefaultVolume, Move: the drive; Install: this install's drive (empty: the default)
     bool delete_saves = false;  // Uninstall only: also delete the game's kept saves and settings
     // Install: the content language chosen in the install sheet for this install (empty: the Settings
-    // download language), and the branch (empty: public). ChangeLanguage: the language an Epic game changes to.
+    // download language), and the branch (empty: public). ChangeLanguage: the language an Epic or EA game changes to.
     std::string language;
     std::string branch;
     // Install: the install-size estimate of the chosen version (the game's when Steam gives none for it),
