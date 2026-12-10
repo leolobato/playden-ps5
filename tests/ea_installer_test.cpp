@@ -1,0 +1,505 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// EaInstaller against a CDN served from memory: a fresh install in one language, stops and resumes inside a file,
+// dropped connections, expired addresses, a server that ignores Range, damaged bytes, a full drive, a build or a
+// language that changes between runs, and download state damaged by a power loss.
+#include "ea/installer.h"
+#include "ea_zip_builder.h"
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <filesystem>
+#include <fstream>
+#include <functional>
+#include <mutex>
+#include <sstream>
+#include <string>
+#include <vector>
+
+using namespace playden;
+using namespace playden::ea;
+using namespace playden::ea::test;
+namespace fs = std::filesystem;
+
+#define CHECK(condition)                                                                  \
+  do {                                                                                    \
+    if (!(condition)) {                                                                   \
+      std::fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); \
+      std::exit(1);                                                                       \
+    }                                                                                     \
+  } while (false)
+
+namespace {
+
+using Error = EaInstaller::Outcome::Error;
+
+Options Zip64() {
+  Options options;
+  options.zip64 = true;
+  return options;
+}
+
+std::string Pattern(std::size_t size, std::uint32_t seed) {
+  std::string data;
+  data.reserve(size);
+  std::uint32_t x = seed;
+  while (data.size() < size) {
+    x = x * 1103515245u + 12345u;
+    // Compressible runs and noise, so deflate makes several blocks with matches.
+    if ((x >> 28) < 6) data.append(std::min<std::size_t>(size - data.size(), 1 + (x >> 20) % 300), 'a' + (x >> 8) % 26);
+    else data.push_back(static_cast<char>(x >> 16));
+  }
+  return data;
+}
+
+const char kManifest[] = R"(<DiPManifest version="4.0">
+  <buildMetaData><gameVersion version="2.0.1" /></buildMetaData>
+  <contentIDs><contentID>1039093</contentID></contentIDs>
+  <runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Test\Game\Install Dir]Game.exe</filePath></launcher></runtime>
+  <installMetaData>
+    <locales>en_US,fr_FR</locales>
+    <localeFilters>
+      <includes locale="en_US"><include>/sound/english*.bin</include></includes>
+      <includes locale="fr_FR"><include>/sound/french*.bin</include></includes>
+    </localeFilters>
+  </installMetaData>
+</DiPManifest>)";
+
+// The build's files: 3 MB deflated and a 600 KB stored file, a run of small files, a folder with nothing in it.
+std::vector<Item> BuildItems(std::uint32_t version) {
+  std::vector<Item> items = {
+      {"__Installer/installerdata.xml", kManifest, true},
+      {"Game.exe", Pattern(300 * 1024, 1 + version), true},
+      {"data/", "", false},
+      {"data/big.pak", Pattern(3 * 1024 * 1024, 2), true},
+      {"data/stored.pak", Pattern(600 * 1024, 3), false},
+      {"sound/english.bin", Pattern(500 * 1024, 4), true},
+      {"sound/french.bin", Pattern(400 * 1024, 5), true},
+      {"saves/", "", false},
+      {"empty.txt", "", false},
+  };
+  for (int i = 0; i < 40; ++i)
+    items.push_back({"small/file" + std::to_string(i) + ".txt", Pattern(100 + i * 37, 100 + i), i % 2 == 0});
+  return items;
+}
+
+// A CDN for one ZIP, its address signed with a generation; the faults a test turns on.
+struct Cdn {
+  std::mutex mutex;
+  std::string zip;
+  std::string build = "build-1";
+  int generation = 0;
+  // Faults.
+  std::uint64_t stop_after_bytes = 0;      // set `cancel` once this many body bytes were served
+  std::atomic<bool>* cancel = nullptr;
+  std::uint64_t cut_every_bytes = 0;       // each response stops (as a timeout) after this many bytes
+  int expire_after_requests = -1;          // then every address given so far expires (403)
+  int expired_below = 0;
+  int ignore_range_times = 0;              // answer 200 (whole file) this many times
+  int corrupt_times = 0;                   // flip a byte of the next responses that carry big.pak's data
+  std::uint64_t corrupt_offset = 0;
+  bool always_down = false;
+  // Counts.
+  std::uint64_t served = 0;
+  int requests = 0;
+  int link_calls = 0;
+
+  EaInstaller::Link Link(const std::string& build_id) {
+    std::lock_guard<std::mutex> lock(mutex);
+    ++link_calls;
+    EaInstaller::Link link;
+    if (!build_id.empty() && build_id != build) {
+      link.status = EaInstaller::Link::Status::kNoBuild;
+      return link;
+    }
+    link.status = EaInstaller::Link::Status::kOk;
+    link.build_id = build;
+    link.version = "2.0.1";
+    link.url = "https://cdn.test/game.zip?gen=" + std::to_string(++generation);
+    return link;
+  }
+
+  steam::HttpResponse Serve(const steam::HttpRequest& request, const std::atomic<bool>& stop) {
+    steam::HttpResponse response;
+    std::uint64_t first = 0, last = 0;
+    bool corrupt = false;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++requests;
+      if (always_down) {
+        response.error = steam::HttpError::kTimeout;
+        return response;
+      }
+      const auto gen = std::stoi(request.url.substr(request.url.find("gen=") + 4));
+      if (requests == expire_after_requests) expired_below = generation + 1;
+      if (gen < expired_below) {
+        response.status_code = 403;
+        return response;
+      }
+      std::string range;
+      for (const auto& [name, value] : request.headers)
+        if (name == "Range") range = value;
+      CHECK(range.rfind("bytes=", 0) == 0);
+      first = std::stoull(range.substr(6, range.find('-') - 6));
+      last = std::stoull(range.substr(range.find('-') + 1));
+      CHECK(first <= last && last < zip.size());
+      if (ignore_range_times > 0) {
+        --ignore_range_times;
+        response.status_code = 200;  // the real client keeps such a body from the sink (sink_status)
+        CHECK(request.sink_status == 206);
+        return response;
+      }
+      if (corrupt_times > 0 && first <= corrupt_offset && corrupt_offset <= last) {
+        --corrupt_times;
+        corrupt = true;
+      }
+      response.status_code = 206;
+      response.headers.emplace_back("Content-Range", "bytes " + std::to_string(first) + "-" + std::to_string(last) +
+                                                         "/" + std::to_string(zip.size()));
+    }
+    std::string body = zip.substr(first, last - first + 1);
+    if (corrupt) body[corrupt_offset - first] ^= 0x5A;
+    CHECK(body.size() <= request.max_response_bytes);
+    std::uint64_t sent = 0;
+    constexpr std::size_t kPiece = 7000;
+    while (sent < body.size()) {
+      if (stop.load()) {
+        response.error = steam::HttpError::kCanceled;
+        return response;
+      }
+      std::size_t piece = std::min<std::size_t>(kPiece, body.size() - sent);
+      bool cut = false;
+      {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (cut_every_bytes && sent + piece > cut_every_bytes) {
+          piece = static_cast<std::size_t>(cut_every_bytes - sent);
+          cut = true;
+        }
+        served += piece;
+        if (stop_after_bytes && served >= stop_after_bytes && cancel) cancel->store(true);
+      }
+      if (piece > 0 && !request.body_sink(reinterpret_cast<const std::uint8_t*>(body.data() + sent), piece)) {
+        response.error = steam::HttpError::kSinkFailed;
+        return response;
+      }
+      sent += piece;
+      if (cut) {
+        response.error = steam::HttpError::kTimeout;
+        return response;
+      }
+    }
+    return response;
+  }
+};
+
+struct Rig {
+  Cdn cdn;
+  std::vector<std::string> logs;
+  std::mutex log_mutex;
+  std::uint64_t free_bytes = 1ull << 40;
+  int parallel = 3;
+  std::atomic<int> clients{0};
+
+  EaInstaller Installer() {
+    EaInstaller::Hooks hooks;
+    // Each client checks it is never used by two threads at once, as steam::HttpClient can't be.
+    hooks.make_transport = [this]() -> Transport {
+      auto busy = std::make_shared<std::atomic<bool>>(false);
+      ++clients;
+      return [this, busy](const steam::HttpRequest& request, const std::atomic<bool>& stop) {
+        CHECK(!busy->exchange(true));
+        auto response = cdn.Serve(request, stop);
+        busy->store(false);
+        return response;
+      };
+    };
+    hooks.link = [this](const std::string& build_id, const std::atomic<bool>&) { return cdn.Link(build_id); };
+    hooks.free_bytes = [this](const std::string&) { return std::optional<std::uint64_t>(free_bytes); };
+    hooks.pause = [](std::uint32_t, const std::atomic<bool>&) {};
+    hooks.log = [this](const std::string& line) {
+      std::lock_guard<std::mutex> lock(log_mutex);
+      // No address or token ever reaches a log line.
+      CHECK(line.find("https://") == std::string::npos && line.find("gen=") == std::string::npos);
+      logs.push_back(line);
+    };
+    hooks.parallel = parallel;
+    hooks.range_bytes = 256 * 1024;
+    hooks.resume_every_bytes = 128 * 1024;
+    return EaInstaller(std::move(hooks));
+  }
+};
+
+std::string ReadFile(const fs::path& path) {
+  std::ifstream in(path, std::ios::binary);
+  std::stringstream text;
+  text << in.rdbuf();
+  return text.str();
+}
+
+// The folder holds exactly the build's English files, as the ZIP has them.
+void CheckInstalled(const fs::path& root, const std::vector<Item>& items, const std::string& language = "english") {
+  for (const auto& item : items) {
+    const auto path = root / item.path;
+    const bool other_language = item.path.rfind("sound/", 0) == 0 && item.path.find(language) == std::string::npos;
+    if (item.path.back() == '/') {
+      CHECK(fs::is_directory(path));
+    } else if (other_language) {
+      CHECK(!fs::exists(path));
+    } else {
+      CHECK(fs::is_regular_file(path));
+      CHECK(ReadFile(path) == item.data);
+    }
+  }
+  CHECK(!fs::exists(root / kEaDownloadDirName));
+  CHECK(fs::exists(root / kEaPlanPath));
+  const auto list = ReadFile(root / kEaFileListName);
+  CHECK(list.find("f\tGame.exe\n") != std::string::npos && list.find("d\tsaves\n") != std::string::npos);
+  for (const auto& entry : fs::recursive_directory_iterator(root))
+    CHECK(entry.path().extension() != ".playden-part");
+}
+
+fs::path Fresh(const fs::path& scratch, const char* name) {
+  const auto root = scratch / name;
+  fs::remove_all(root);
+  return root;
+}
+
+void TestInstallsOneLanguage(const fs::path& scratch) {
+  Rig rig;
+  const auto items = BuildItems(1);
+  rig.cdn.zip = MakeZip(items, Zip64());
+  const auto root = Fresh(scratch, "fresh");
+  std::atomic<bool> cancel{false};
+  std::vector<EaInstaller::Progress> seen;
+  const auto outcome = rig.Installer().Run({root.string(), "english"}, cancel,
+                                           [&](const EaInstaller::Progress& p) { seen.push_back(p); });
+  CHECK(outcome.error == Error::kNone);
+  CHECK(outcome.locale == "en_US" && outcome.language == "english" && outcome.version == "2.0.1");
+  CHECK(outcome.build_id == "build-1");
+  CheckInstalled(root, items);
+  CHECK(!seen.empty() && seen.back().done == seen.back().total && seen.back().total == outcome.install_bytes);
+  CHECK(outcome.files == items.size() - 1 /* French */ - 2 /* folders */);
+  // The small files came in a few requests, not one each.
+  CHECK(outcome.stats.requests < 40);
+  CHECK(rig.clients == 1 + outcome.stats.parallel && outcome.stats.parallel == 3);
+  // Run again: the plan and the folder are kept, nothing is downloaded.
+  rig.cdn.served = 0;
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CheckInstalled(root, items);
+  CHECK(rig.cdn.served < 1024 * 1024);  // the tail and the first byte only
+  CHECK(rig.cdn.served < 300 * 1024);
+}
+
+void TestResumesInsideAFile(const fs::path& scratch) {
+  for (const int parallel : {1, 3}) {
+    Rig rig;
+    rig.parallel = parallel;
+    const auto items = BuildItems(1);
+    rig.cdn.zip = MakeZip(items, Zip64());
+    const auto root = Fresh(scratch, "resume");
+    std::uint64_t first_run = 0;
+    // Stop four times along the way, as Playden closing or a Pause would.
+    for (int stop = 1; stop <= 4; ++stop) {
+      std::atomic<bool> cancel{false};
+      rig.cdn.cancel = &cancel;
+      rig.cdn.stop_after_bytes = rig.cdn.served + rig.cdn.zip.size() / 6;
+      const auto outcome = rig.Installer().Run({root.string(), "english"}, cancel);
+      CHECK(outcome.error == Error::kCanceled);
+      if (stop == 1) first_run = rig.cdn.served;
+      const auto saved = EaInstaller::SavedProgress(root.string());
+      CHECK(saved && saved->done > 0 && saved->done < saved->total);
+    }
+    CHECK(fs::exists(root / kEaResumeDirPath) && !fs::is_empty(root / kEaResumeDirPath));
+    std::atomic<bool> cancel{false};
+    rig.cdn.stop_after_bytes = 0;
+    const auto outcome = rig.Installer().Run({root.string(), "english"}, cancel);
+    CHECK(outcome.error == Error::kNone);
+    CHECK(outcome.stats.resumed_files >= 1);
+    CheckInstalled(root, items);
+    // Everything was downloaded about once: resumes didn't start big.pak again.
+    CHECK(rig.cdn.served < rig.cdn.zip.size() + 4 * 300 * 1024);
+    CHECK(first_run > 0);
+  }
+}
+
+void TestNetworkTrouble(const fs::path& scratch) {
+  const auto items = BuildItems(1);
+  {
+    // Every response stops after 50 KB: the download goes on from where each one stopped.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.cut_every_bytes = 50 * 1024;
+    const auto root = Fresh(scratch, "cuts");
+    std::atomic<bool> cancel{false};
+    const auto outcome = rig.Installer().Run({root.string(), "english"}, cancel);
+    CHECK(outcome.error == Error::kNone && outcome.stats.retries > 0);
+    CheckInstalled(root, items);
+  }
+  {
+    // The address expires: a new one is asked for, and the download carries on.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.expire_after_requests = 6;
+    rig.cdn.cut_every_bytes = 100 * 1024;
+    const auto root = Fresh(scratch, "expired");
+    std::atomic<bool> cancel{false};
+    const auto outcome = rig.Installer().Run({root.string(), "english"}, cancel);
+    CHECK(outcome.error == Error::kNone);
+    CHECK(rig.cdn.link_calls >= 2 && outcome.stats.link_fetches >= 2);
+    CheckInstalled(root, items);
+  }
+  {
+    // The CDN ignores Range a few times, then serves it.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.ignore_range_times = 3;
+    const auto root = Fresh(scratch, "range-once");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CheckInstalled(root, items);
+  }
+  {
+    // The CDN never serves ranges: the run stops, nothing of its answers is written.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.ignore_range_times = 1000;
+    const auto root = Fresh(scratch, "range-never");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kProtocol);
+    CHECK(!fs::exists(root / "Game.exe"));
+  }
+  {
+    // Down: the run ends as a network wait, and a later one finishes.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.always_down = true;
+    const auto root = Fresh(scratch, "down");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNetwork);
+    rig.cdn.always_down = false;
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CheckInstalled(root, items);
+  }
+}
+
+void TestDamagedBytes(const fs::path& scratch) {
+  const auto items = BuildItems(1);
+  const auto zip = MakeZip(items, Zip64());
+  const auto big = zip.find(items[3].path);  // big.pak's local header name; its data follows
+  {
+    Rig rig;
+    rig.cdn.zip = zip;
+    rig.cdn.corrupt_times = 1;
+    rig.cdn.corrupt_offset = big + 2000;
+    const auto root = Fresh(scratch, "damaged-once");
+    std::atomic<bool> cancel{false};
+    const auto outcome = rig.Installer().Run({root.string(), "english"}, cancel);
+    CHECK(outcome.error == Error::kNone && outcome.stats.redone_files == 1);
+    CheckInstalled(root, items);
+  }
+  {
+    Rig rig;
+    rig.cdn.zip = zip;
+    rig.cdn.corrupt_times = 1000;
+    rig.cdn.corrupt_offset = big + 2000;
+    const auto root = Fresh(scratch, "damaged-always");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kCorrupt);
+    CHECK(!fs::exists(root / "data/big.pak"));
+  }
+}
+
+void TestSpace(const fs::path& scratch) {
+  Rig rig;
+  const auto items = BuildItems(1);
+  rig.cdn.zip = MakeZip(items, Zip64());
+  const auto root = Fresh(scratch, "space");
+  rig.free_bytes = 1024 * 1024;  // the game needs about 5 MB, plus the margin
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNoSpace);
+  CHECK(!fs::exists(root / "Game.exe"));
+  // What is already there counts: once most of the game is in, less room is needed.
+  rig.free_bytes = 1ull << 40;
+  rig.cdn.cancel = &cancel;
+  rig.cdn.stop_after_bytes = rig.cdn.zip.size() / 2;
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kCanceled);
+  const auto saved = EaInstaller::SavedProgress(root.string());
+  CHECK(saved);
+  rig.free_bytes = saved->total - saved->done + kEaSpaceMargin;
+  cancel.store(false);
+  rig.cdn.stop_after_bytes = 0;
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CheckInstalled(root, items);
+}
+
+void TestBuildAndLanguageChanges(const fs::path& scratch) {
+  Rig rig;
+  const auto old_items = BuildItems(1);
+  rig.cdn.zip = MakeZip(old_items, Zip64());
+  const auto root = Fresh(scratch, "changes");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  // A new build changes Game.exe and drops one small file: the rest is kept.
+  auto new_items = BuildItems(2);
+  new_items.pop_back();
+  rig.cdn.zip = MakeZip(new_items, Zip64());
+  rig.cdn.build = "build-2";
+  rig.cdn.served = 0;
+  auto outcome = rig.Installer().Run({root.string(), "english"}, cancel);
+  CHECK(outcome.error == Error::kNone && outcome.build_id == "build-2");
+  CHECK(outcome.stats.kept_files == static_cast<int>(outcome.files) - 1);
+  CheckInstalled(root, new_items);
+  CHECK(!fs::exists(root / old_items.back().path));
+  CHECK(rig.cdn.served < 1024 * 1024);
+  // French instead: the English audio goes, the French comes, nothing else is downloaded again.
+  outcome = rig.Installer().Run({root.string(), "french"}, cancel);
+  CHECK(outcome.error == Error::kNone && outcome.locale == "fr_FR");
+  CheckInstalled(root, new_items, "french");
+  // A language the build lacks: English.
+  CHECK(rig.Installer().Run({root.string(), "japanese"}, cancel).locale == "en_US");
+}
+
+void TestDamagedState(const fs::path& scratch) {
+  Rig rig;
+  const auto items = BuildItems(1);
+  rig.cdn.zip = MakeZip(items, Zip64());
+  const auto root = Fresh(scratch, "power-loss");
+  std::atomic<bool> cancel{false};
+  rig.cdn.cancel = &cancel;
+  rig.cdn.stop_after_bytes = rig.cdn.zip.size() / 2;
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kCanceled);
+  // A torn journal line, a resume point cut short, a finished file the player deleted.
+  { std::ofstream(root / kEaJournalPath, std::ios::app) << "f\t3\t0000"; }
+  for (const auto& entry : fs::directory_iterator(root / kEaResumeDirPath)) {
+    const auto size = fs::file_size(entry.path());
+    fs::resize_file(entry.path(), size / 2);
+  }
+  fs::remove(root / "Game.exe");
+  cancel.store(false);
+  rig.cdn.stop_after_bytes = 0;
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CheckInstalled(root, items);
+  // A plan that doesn't read back: a new plan, and the files already there with the same CRC are written again.
+  { std::ofstream(root / kEaPlanPath) << "garbage"; }
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CheckInstalled(root, items);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+  CHECK(argc == 2);
+  const fs::path scratch(argv[1]);
+  fs::remove_all(scratch);
+  fs::create_directories(scratch);
+  TestInstallsOneLanguage(scratch);
+  TestResumesInsideAFile(scratch);
+  TestNetworkTrouble(scratch);
+  TestDamagedBytes(scratch);
+  TestSpace(scratch);
+  TestBuildAndLanguageChanges(scratch);
+  TestDamagedState(scratch);
+  fs::remove_all(scratch);
+  std::puts("ea_installer: ok");
+  return 0;
+}
