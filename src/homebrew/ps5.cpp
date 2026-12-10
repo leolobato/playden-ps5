@@ -1358,6 +1358,7 @@ int main() {
         ea_config.log_directory = log_root;
         ea_config.library_storage = &library_storage;
         ea_config.runtime = runtime_host.get();
+        ea_config.content_language = [] { return selected_content_language(); };
         const auto ea = playden::homebrew::MakeEaServices(std::move(ea_config));
         if (features.ea_store && !ea)
             playden::app::AppendLogLine(log_root, "launch.log", "ea-store off: the runtime services are unavailable");
@@ -1376,6 +1377,7 @@ int main() {
         if (copy_runner) install_runners[playden::Store::kLocal] = copy_runner.get();
         if (gog) install_runners[playden::Store::kGog] = gog->install_runner();
         if (epic) install_runners[playden::Store::kEpic] = epic->install_runner();
+        if (ea) install_runners[playden::Store::kEa] = ea->install_runner();
         playden::steam::InstallService installs(std::move(install_runners), std::move(install_volumes));
         gog_installs = &installs;
         installs.SetMoveRunner(&game_mover);

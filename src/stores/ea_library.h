@@ -32,6 +32,17 @@ struct EaAccessToken {
 // renew: EA refused the last token; renew the sign-in once and give the new one (kExpired when EA refuses that too).
 using EaTokenSource = std::function<EaAccessToken(bool renew, const std::atomic<bool>& cancel)>;
 
+// One owned offer of a listed game: what its download is asked for by (ea::AvailableBuildsBody), and the program the
+// EA app starts, below the game's folder with '/' (ea::InstallRelativePath; empty when the catalog names none).
+struct EaGameOffer {
+  std::string offer_id;
+  std::string program;
+  std::string arguments;
+  bool operator==(const EaGameOffer& other) const {
+    return offer_id == other.offer_id && program == other.program && arguments == other.arguments;
+  }
+};
+
 // EA's library on its own worker thread: the account's games (ea::OwnedGamesBody, page by page), then their catalog
 // definitions (ea::LegacyOffersBody, kMaxOffersPerCall at a time), one game per content ID: the editions of a game
 // (Standard and Deluxe, an old and a new offer) are one game, named by its shortest title. Only active, downloadable
@@ -68,6 +79,9 @@ class EaLibrarySource final : public LibrarySource {
 
   // The EA game slug of a listed game (its EA value), from this run's last refresh: what its page asks EA for.
   std::optional<std::string> SlugOf(const std::string& value) const;
+  // The owned offers of a listed game (its EA value), from this run's last refresh: the one it is named by first.
+  // Empty before a refresh has listed it.
+  std::vector<EaGameOffer> OffersOf(const std::string& value) const;
 
  private:
   enum class Command { kRefresh, kLoadCached, kClear };
@@ -121,6 +135,8 @@ class EaLibrarySource final : public LibrarySource {
   bool joined_ = false;
   // value -> slug, from the last refresh (guarded by mutex_).
   std::map<std::string, std::string> slugs_;
+  // value -> its offers, from the last refresh (guarded by mutex_).
+  std::map<std::string, std::vector<EaGameOffer>> offers_;
   std::thread worker_;
 };
 
@@ -128,10 +144,11 @@ class EaLibrarySource final : public LibrarySource {
 // per content ID, active, downloadable Windows games only, named by the shortest title among its offers. *skipped
 // counts the products left out.
 // *slugs (when given) receives each game's EA slug, from the product it is named by (another of its products when that
-// one has none).
+// one has none). *game_offers (when given) receives each game's offers, the one it is named by first, each once.
 std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
                                    const std::vector<ea::LegacyOffer>& offers, std::size_t* skipped = nullptr,
-                                   std::map<std::string, std::string>* slugs = nullptr);
+                                   std::map<std::string, std::string>* slugs = nullptr,
+                                   std::map<std::string, std::vector<EaGameOffer>>* game_offers = nullptr);
 
 // Fills a game from its EA page (ea::ParseGameDetails): its cover and hero addresses when they are EA's image server's
 // (ea/art_url.h), its description and studio. Nothing for a slug EA didn't know.

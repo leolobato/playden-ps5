@@ -92,6 +92,22 @@ struct EpicRecord {
   }
 };
 
+// What an EA install holds: the offer it was downloaded through, the build and its game version, the EA locale its
+// files were chosen in ("en_US"; empty when the build names none) and the build's content IDs.
+struct EaRecord {
+  std::string offer_id;
+  std::string build_id;
+  std::string version;
+  std::string locale;
+  std::vector<std::string> content_ids;
+  bool operator==(const EaRecord& other) const {
+    return offer_id == other.offer_id && build_id == other.build_id && version == other.version &&
+           locale == other.locale && content_ids == other.content_ids;
+  }
+};
+
+inline constexpr std::size_t kMaxEaRecordContentIds = 64;
+
 // A program the install's own files name (GOG's play tasks), kept so Play works signed out and offline. The paths
 // are relative to the game folder with `/`; an empty working directory is the game folder itself.
 struct RecordedLaunch {
@@ -124,12 +140,15 @@ struct InstalledRecord {
   std::optional<GogRecord> gog;
   // An Epic install's build, asset identity, prerequisite and DLC choices; nothing for every other store.
   std::optional<EpicRecord> epic;
-  // The programs the install's files name (GOG, Epic); empty for Steam, whose launch options come from appinfo.
+  // An EA install's offer, build and locale; nothing for every other store.
+  std::optional<EaRecord> ea;
+  // The programs the install's files name (GOG, Epic, EA); empty for Steam, whose launch options come from appinfo.
   std::vector<RecordedLaunch> launches;
   bool operator==(const InstalledRecord& other) const {
     return version == other.version && app_id == other.app_id && install_bytes == other.install_bytes &&
            branch == other.branch && language == other.language && depots == other.depots &&
-           excluded_dlc == other.excluded_dlc && gog == other.gog && epic == other.epic && launches == other.launches;
+           excluded_dlc == other.excluded_dlc && gog == other.gog && epic == other.epic && ea == other.ea &&
+           launches == other.launches;
   }
 };
 
@@ -170,6 +189,11 @@ std::string FormatGogInstallRecord(const GameId& game, std::uint64_t install_byt
 std::string FormatEpicInstallRecord(const GameId& game, std::uint64_t install_bytes, std::uint64_t files,
                                     const std::string& steam_language, const EpicRecord& epic,
                                     const std::vector<RecordedLaunch>& launches);
+// An EA install's record: as GOG's, with {"ea":{"offer_id":"..","build_id":"..","version":"..","locale":"..",
+// "content_ids":[".."]}} in place of "gog". An "ea" object without an offer or a build reads as none.
+std::string FormatEaInstallRecord(const GameId& game, std::uint64_t install_bytes, std::uint64_t files,
+                                  const std::string& steam_language, const EaRecord& ea,
+                                  const std::vector<RecordedLaunch>& launches);
 // The record at `path`; nothing when it is missing, larger than kMaxInstallRecordBytes or unreadable.
 std::optional<InstalledRecord> ReadInstallRecord(const std::string& path);
 
