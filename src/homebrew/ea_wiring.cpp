@@ -8,6 +8,7 @@
 #include "homebrew/simulation.hpp"
 #include "platform/secret.h"
 #include "stores/ea.h"
+#include "stores/ea_details.h"
 #include "stores/ea_install.h"
 #include "stores/ea_library.h"
 #include "stores/registry.h"
@@ -107,6 +108,14 @@ EaServices::EaServices(EaWiringConfig config) : config_(std::move(config)) {
       config_.content_language,
       [install_logs](const std::string& line) { app::AppendLogLine(install_logs, "install.log", line); },
       config_.free_bytes);
+
+  // Game pages: each language's sizes, measured through the runner (its offers and sign-in).
+  owned_details_ = std::make_unique<stores::EaDetailsSource>(
+      [runner = install_runner_.get()](const GameId& id, const std::string& offer, const std::atomic<bool>& cancel) {
+        return runner->Measure(id, offer, cancel);
+      },
+      config_.content_language, config_.installed_record,
+      [ea_log](const std::string& line) { ea_log("ea " + line); });
 }
 
 installs::InstallRunner* EaServices::install_runner() const { return install_runner_.get(); }
@@ -168,6 +177,7 @@ steam::StoreDetailsService::Resolve EaServices::StoreDetailsResolver() {
 void EaServices::Register(stores::Registry& registry, Simulation& model) {
   if (owned_account_) registry.Add(std::move(owned_account_));
   if (owned_library_) registry.Add(std::move(owned_library_));
+  if (owned_details_) registry.Add(std::unique_ptr<stores::DetailsSource>(std::move(owned_details_)));
   model.SetEaStoreEnabled(true);
 }
 

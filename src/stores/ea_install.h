@@ -11,7 +11,12 @@
 // (EaAccount::Token): signed out or expired, the download waits for a sign-in; EA or the CDN out of reach, it waits for
 // the network, and NetworkStops turns the kStopsBeforeFailing-th wait in a row with nothing downloaded into a failure.
 //
-// No updates: Update keeps the base class's answer. Remove deletes the game's folder (steam::RemoveManagedInstall);
+// A language change (InstallOptions::language_choice, the game's page › Language): the installer runs again in the
+// new language on the installed folder, as the EA app does it. It keeps the common files and the ones the new language
+// shares, downloads the new language's, deletes the old one's, and the record gets the new locale (EaRegistryStep then
+// tells the game at its next start). The live build is the one installed, whatever the record had. It waits while the
+// game runs (InstallRunner::kWaitingForGame) and the game can't start until it ends. Other updates: not yet, Update
+// refuses them as the base class does. Remove deletes the game's folder (steam::RemoveManagedInstall);
 // the bottle, with the game's saves and settings, stays as for every store.
 //
 // install.log gets "ea install game=ea-<value> step=<offer|plan|download|record> result=<..>" lines and the
@@ -70,7 +75,15 @@ class EaInstallRunner final : public installs::InstallRunner {
                  const std::atomic<bool>& cancel,
                  const std::function<void(std::uint64_t done, std::uint64_t total, std::uint64_t held)>& progress,
                  const std::function<void(installs::InstallStep)>& step) override;
+  Result Update(const GameId& id, const std::string& root, const installs::InstallOptions& options,
+                const std::atomic<bool>& cancel,
+                const std::function<void(std::uint64_t done, std::uint64_t total, std::uint64_t held)>& progress,
+                const std::function<void(installs::InstallStep)>& step, const std::function<bool()>& may_apply) override;
   std::string Remove(const std::string& root) override;
+  // What installing `id`'s live build takes in each language (ea::EaInstaller::Measure), for the game's page: the
+  // offer `offer_id` first (an installed game's), then the library's, as Install tries them. Waits for nothing: signed
+  // out, EA out of reach or the game not listed yet, the answer's error says so. Any thread.
+  ea::EaInstaller::Survey Measure(const GameId& id, const std::string& offer_id, const std::atomic<bool>& cancel);
   std::string DownloadServerName() const override { return "EA"; }
   void Queued(const GameId& id) override;
 
