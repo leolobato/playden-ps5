@@ -135,6 +135,36 @@ void TestMalformedXmlRejected() {
   EXPECT(!ParseEAInstallerMetadata("<DiPManifest><contentID>1</wrong></DiPManifest>", &meta, &reason));
 }
 
+// Older manifests may be UTF-16 (Bejeweled 3, Dead Space 2) and several MB (Mass Effect 2's is 3.5 MB).
+void TestUtf16AndLargeManifests() {
+  const std::string xml =
+      "<?xml version=\"1.0\" encoding=\"UTF-16\"?><game manifestVersion=\"2.1\"><contentIDs>"
+      "<contentID>71715_pc</contentID></contentIDs><gameTitles><gameTitle locale=\"en_US\">Bejeweled 3</gameTitle>"
+      "</gameTitles></game>";
+  std::string utf16 = "\xFF\xFE";
+  for (const char c : xml) {
+    utf16.push_back(c);
+    utf16.push_back('\0');
+  }
+  const fs::path root = MakeTempDir("utf16");
+  WriteFile(root / "__Installer" / "installerdata.xml", utf16);
+  EAInstallerMetadata meta;
+  std::string reason;
+  EXPECT(LoadEAInstallerMetadata(root.string(), &meta, &reason));
+  EXPECT(meta.content_ids.size() == 1 && meta.content_ids[0] == "71715_pc");
+  EXPECT(meta.title == "Bejeweled 3");
+  // A lone surrogate is refused.
+  EXPECT(!ParseEAInstallerMetadata(std::string("\xFF\xFE<\0\x00\xD8", 6), &meta, &reason));
+  // 4 MB of locale rules.
+  std::string large = "<game manifestVersion=\"3.0\"><contentIDs><contentID>1005288</contentID></contentIDs>";
+  while (large.size() < 4 * 1024 * 1024) large += "<localeInfo locale=\"de_DE\"><exclude>/x.bin</exclude></localeInfo>";
+  large += "</game>";
+  meta = {};
+  EXPECT(ParseEAInstallerMetadata(large, &meta, &reason));
+  EXPECT(meta.content_ids.size() == 1 && meta.content_ids[0] == "1005288");
+  fs::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
@@ -142,5 +172,6 @@ int main() {
   TestFallbackRootGameExecutable();
   TestAmbiguousAndSymlinkRejected();
   TestMalformedXmlRejected();
+  TestUtf16AndLargeManifests();
   return g_failures ? 1 : 0;
 }
