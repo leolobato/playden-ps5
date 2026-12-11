@@ -335,6 +335,10 @@ const std::vector<PublisherPackPin>& EarlierPublisherPacks() {
 
 bool PublisherClaimsOnlyListedGames(Publisher publisher) { return publisher == Publisher::kUbisoft; }
 
+const char* PublisherChoiceSetting(Publisher publisher) {
+  return publisher == Publisher::kUbisoft ? "ubisoft_connect" : publisher == Publisher::kEA ? "ea_app" : "";
+}
+
 bool PublisherNeedsAccount(Publisher publisher) { return publisher != Publisher::kUbisoft; }
 
 const PublisherRelease* PinnedPublisherRelease(Publisher publisher) {

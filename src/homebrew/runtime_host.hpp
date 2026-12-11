@@ -644,6 +644,9 @@ struct RuntimeSnapshot {
   // Steam games with Ubisoft Connect's loader, by runtime number, served or not: Game settings shows their Ubisoft
   // Connect row (Simulation::game_settings_row_shown).
   std::set<std::uint32_t> publisher_choice_games;
+  // EA games (EA's installer data, or a Steam game that starts through the EA app), by runtime number, served or not:
+  // Game settings shows their EA app row.
+  std::set<std::uint32_t> ea_choice_games;
   // The Steam app ID each game from another store was last prepared with, by runtime number. Steam
   // games are not listed: theirs is their own.
   std::map<std::uint32_t, SteamworksAppView> steamworks_apps;
@@ -1404,8 +1407,10 @@ class RuntimeHost {
   const InstallPublisher* PublisherOf(Composition& composition, const runtime::RuntimeInstall& record);
   // The version of publisher's loaded pack; "" when none is loaded (or no publisher).
   std::string PublisherPackVersion(Composition& composition, std::optional<runtime::Publisher> publisher);
-  // The game's Game settings › Ubisoft Connect value ("auto", "on" or "off"); "auto" when its settings can't be read.
-  std::string PublisherChoiceOf(Composition& composition, const runtime::RuntimeInstall& record);
+  // The game's Game settings row for publisher (Ubisoft Connect, EA app: "auto", "on" or "off"); "auto" when its
+  // settings can't be read or the publisher has no row.
+  std::string PublisherChoiceOf(Composition& composition, const runtime::RuntimeInstall& record,
+                                runtime::Publisher publisher);
   // The title a publisher's game is served with: the one PublisherOf chose, or the pack's entry for app_id; nullptr
   // when there is none (the pack is not loaded, or doesn't list a game of a publisher that claims every game).
   const runtime::PublisherTitleSpec* PublisherTitle(Composition& composition, const InstallPublisher& game,

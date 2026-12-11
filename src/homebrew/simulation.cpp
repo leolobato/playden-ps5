@@ -19429,6 +19429,11 @@ bool Simulation::game_settings_row_shown(const rt::SettingDefinition& definition
         const auto record = state_.game_settings.find(game);
         if (record == state_.game_settings.end() || !record->second.overrides.count("ubisoft_connect")) return false;
     }
+    // EA app only for an EA game, or one the player or a recipe already set it for.
+    if (definition.id == "ea_app" && !state_.publishers.ea_choice.count(game)) {
+        const auto record = state_.game_settings.find(game);
+        if (record == state_.game_settings.end() || !record->second.overrides.count("ea_app")) return false;
+    }
     return rt::SettingShown(definition, kit_) && (definition.id != "start_check" || known_problem(game));
 }
 

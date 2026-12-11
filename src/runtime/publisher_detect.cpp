@@ -129,6 +129,18 @@ constexpr const char* kUbisoftLoaders[] = {"upc_r2_loader64.dll", "upc_r2_loader
 
 }  // namespace
 
+bool HasEAActivation(const std::string& install_root, const std::string& title_directory) {
+  const auto folder = title_directory.empty() ? install_root : install_root + "/" + title_directory;
+  struct stat info {};
+  if (::lstat(folder.c_str(), &info) != 0 || !S_ISDIR(info.st_mode)) return false;
+  for (const auto& name : List(folder).folders)
+    if (Lower(name) == "core") {
+      const auto core = List(folder + "/" + name);
+      if (FindFile(core, "Activation64.dll") || FindFile(core, "Activation.dll")) return true;
+    }
+  return false;
+}
+
 PublisherDetection DetectPublisher(const std::string& install_root, const std::vector<std::string>& launch_targets) {
   PublisherDetection detection;
   const auto found = [&](std::string evidence, std::string title) {
