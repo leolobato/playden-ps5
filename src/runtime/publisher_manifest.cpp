@@ -327,10 +327,10 @@ bool ParseFiles(const Value& root, std::vector<PublisherStageFile>* files, std::
   return true;
 }
 
-// Replaces ${title.args}, ${title.<key>}, ${app} and ${runtime} in one line.
+// Replaces ${title.args}, ${title.<key>}, ${app}, ${locale} and ${runtime} in one line.
 bool ExpandLine(const std::string& line, const std::string& args, const std::map<std::string, std::string>& vars,
-                const std::string& runtime, bool has_runtime, const std::string& app, std::string* out,
-                std::string* reason) {
+                const std::string& runtime, bool has_runtime, const std::string& app, const std::string& locale,
+                std::string* out, std::string* reason) {
   out->clear();
   std::size_t at = 0;
   for (;;) {
@@ -347,6 +347,8 @@ bool ExpandLine(const std::string& line, const std::string& args, const std::map
       out->append(var->second);
     } else if (name == "app") {
       out->append(app);
+    } else if (name == "locale") {
+      out->append(locale);
     } else if (name == "runtime") {
       if (!has_runtime) return Fail(reason, "ini uses ${runtime} without a runtime");
       out->append(runtime);
@@ -382,7 +384,7 @@ bool ParseIni(const Value& root, const PublisherStageManifest& manifest, std::op
   for (const auto& line : lines->array()) {
     if (!line.is_string() || HasControl(line.text())) return Fail(reason, "ini.lines must hold single-line strings");
     std::string expanded;
-    if (!ExpandLine(line.text(), "", shared, "", manifest.runtime.has_value(), "", &expanded, reason)) {
+    if (!ExpandLine(line.text(), "", shared, "", manifest.runtime.has_value(), "", "", &expanded, reason)) {
       if (reason && line.text().find("${title.") != std::string::npos) *reason += " (a ${title.<key>} needs the key in every title's vars)";
       return false;
     }
@@ -916,9 +918,14 @@ bool ExpandPublisherRegistry(const PublisherStageManifest& manifest, const std::
 
 bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const PublisherTitleSpec& title,
                              const std::string& runtime_path, std::vector<std::string>* lines, std::string* reason,
-                             const std::string& app_id) {
+                             const std::string& app_id, const std::string& locale) {
   lines->clear();
   if (!manifest.ini) return true;
+  // ${locale} is a language code such as fr_FR: letters, digits, '_' and '-', so an ini line stays one line.
+  if (locale.size() > 16 || !std::all_of(locale.begin(), locale.end(), [](unsigned char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+      }))
+    return Fail(reason, "ini ${locale} is not a language code");
   if (HasControl(title.args) || HasControl(runtime_path) ||
       std::any_of(title.vars.begin(), title.vars.end(), [](const auto& var) { return HasControl(var.second); }))
     return Fail(reason, "an ini value holds a line break");
@@ -932,7 +939,7 @@ bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const Publi
       lines->clear();
       return Fail(reason, "ini uses ${app} without a Steam app id");
     }
-    if (!ExpandLine(line, title.args, title.vars, runtime_path, has_runtime, app_id, &expanded, reason)) {
+    if (!ExpandLine(line, title.args, title.vars, runtime_path, has_runtime, app_id, locale, &expanded, reason)) {
       lines->clear();
       return false;
     }

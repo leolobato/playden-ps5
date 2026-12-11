@@ -2400,6 +2400,18 @@ std::string RuntimeHost::GogRegistryStep(const GameFiles& files) {
   return {};
 }
 
+// The language an EA game Playden installed was downloaded in (its install record's locale, such as fr_FR): what its
+// registry Locale and the EA pack's ${locale} say, so the game starts in it (#1502). "" for any other game, and for
+// a record whose locale isn't a plain language code.
+static std::string EaInstallLocale(const installs::InstalledRecord& installed) {
+  if (!installed.ea) return {};
+  const auto& locale = installed.ea->locale;
+  const bool plain = locale.size() <= 16 && std::all_of(locale.begin(), locale.end(), [](unsigned char ch) {
+    return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+  });
+  return plain ? locale : std::string();
+}
+
 // EA step: what EA's installer (Touchup) writes into the registry at install, which Playden doesn't run: the game's key
 // from its installerdata.xml (ea::TouchupRegistryFor) with its folder as Wine sees it, so a move is followed, and the
 // language the install record holds, so the game starts in the language installed. Both registry views. Only a game
@@ -2412,6 +2424,7 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
   if (!windows_app) return {};
   const auto installed = installs::ReadInstallRecord((files.root / installs::kInstallRecordName).string());
   if (!installed || !installed->ea) return {};
+  const auto locale = EaInstallLocale(*installed);
   std::string xml;
   {
     FILE* in = std::fopen((files.root / "__Installer" / "installerdata.xml").c_str(), "rb");
@@ -2425,7 +2438,7 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
     Log("ea registry app=" + std::to_string(record.runtime_number) + " manifest=refused");
     return {};
   }
-  const auto touchup = ea::TouchupRegistryFor(manifest, installed->ea->locale, *windows_app);
+  const auto touchup = ea::TouchupRegistryFor(manifest, locale, *windows_app);
   if (touchup.key.empty()) return {};
   std::vector<rt::RegistryValue> machine;
   for (const auto& [name, data] : touchup.values)
@@ -2437,7 +2450,7 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
       !rt::ApplyBottleRegistryValues(machine, files.prefix, config_.unix_time(), "system.reg", &reason))
     failure = reason;
   Log("ea registry app=" + std::to_string(record.runtime_number) + " values=" + std::to_string(touchup.values.size()) +
-      " locale=" + (installed->ea->locale.empty() ? std::string("none") : installed->ea->locale) +
+      " locale=" + (locale.empty() ? std::string("none") : locale) +
       (failure.empty() ? std::string() : " failed=" + failure));
   if (!failure.empty()) return "The EA game's registry values could not be written: " + failure + ".";
   return {};
@@ -9106,11 +9119,17 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
     if (!windows) return runtime->label + " can't be reached from the game.";
     runtime_path = *windows;
   }
+  // An EA game Playden installed tells the pack the language it was installed in (#1502).
+  std::string locale;
+  if (game->publisher == rt::Publisher::kEA && GameOf(record).store == Store::kEa)
+    if (const auto installed =
+            installs::ReadInstallRecord((HostPath(record.install_path) / installs::kInstallRecordName).string()))
+      locale = EaInstallLocale(*installed);
   std::vector<std::string> all_changed;
   for (const auto& folder : game->AllTitleFolders()) {
     const auto staged =
         rt::ApplyPublisherStage(loaded.manifest, loaded.directory, folder, game->ListedAs(record.runtime_number), served,
-                                runtime_path, vendor_dir);
+                                runtime_path, vendor_dir, locale);
     all_changed.insert(all_changed.end(), staged.changed.begin(), staged.changed.end());
     if (!staged.ok) {
       Log("publisher stage app=" + app + " publisher=" + slug + (game->unlisted ? " " + game->why + " unlisted" : "") +
@@ -9120,7 +9139,7 @@ std::string RuntimeHost::StagePublisher(Composition& c, const rt::RuntimeInstall
     }
   }
   Log("publisher stage app=" + app + " publisher=" + slug + (game->unlisted ? " " + game->why + " unlisted" : "") +
-      " changed=" + Joined(all_changed));
+      (locale.empty() ? std::string() : " locale=" + locale) + " changed=" + Joined(all_changed));
   return {};
 }
 

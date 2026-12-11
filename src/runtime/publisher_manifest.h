@@ -217,8 +217,9 @@ bool ParsePublisherStageManifest(std::string_view text, PublisherStageManifest* 
 // Reads <directory>/stage.json (a regular file, links not followed) and parses it.
 bool LoadPublisherStageManifest(const std::string& directory, PublisherStageManifest* manifest, std::string* reason);
 
-// The ini lines with ${title.args}, ${title.<key>} (the title's vars), ${app} (the game's Steam app id, app_id) and
-// ${runtime} replaced.
+// The ini lines with ${title.args}, ${title.<key>} (the title's vars), ${app} (the game's Steam app id, app_id),
+// ${locale} (the language the game was installed in, such as fr_FR; "" when Playden doesn't know it) and ${runtime}
+// replaced. A locale that isn't a plain language code is an error.
 // runtime_path is the Windows path of the runtime's version folder ("" when there is none). An
 // unknown variable, ${runtime} without a runtime, or a value with a line break is an error. The
 // parser accepts ${title.<key>} only when every title defines that key.
@@ -229,7 +230,7 @@ bool ExpandPublisherRegistry(const PublisherStageManifest& manifest, const std::
 
 bool ExpandPublisherStageIni(const PublisherStageManifest& manifest, const PublisherTitleSpec& title,
                              const std::string& runtime_path, std::vector<std::string>* lines, std::string* reason,
-                             const std::string& app_id = {});
+                             const std::string& app_id = {}, const std::string& locale = {});
 
 // The player's choice for a publisher that serves only the games its pack lists (Game settings › Ubisoft Connect):
 // automatic (the pack's list), on (a game it doesn't list too, through the default title) or off (never).
