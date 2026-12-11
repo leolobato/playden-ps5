@@ -321,7 +321,7 @@ std::string ResumeKey(const ZipEntry& entry) {
 // A deflated entry's decoder: tinfl with a 32 KiB wrapping window, as mz_inflate drives it, but with the state in
 // view so Save can copy it. tinfl_decompressor holds no pointer: its place in the window is an offset.
 struct ZipEntryReader::State {
-  tinfl_decompressor decomp;
+  tinfl_decompressor decomp{};  // zeros: a resume point saves the whole decoder
   std::unique_ptr<std::uint8_t[]> dict;
   std::size_t dict_ofs = 0;
 };
