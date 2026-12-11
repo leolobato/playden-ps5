@@ -429,7 +429,7 @@ PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest,
 PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
                                          const std::string& title_folder, const std::string& app_id,
                                          const PublisherTitleSpec& title, const std::string& runtime_path,
-                                         const std::string& vendor_dir) {
+                                         const std::string& vendor_dir, const std::string& locale) {
   PublisherStageResult result;
   const Folder root = OpenFolder(title_folder);
   if (!root.ok()) return Failed(std::move(result), "the title folder can't be opened" + Why(root.error));
@@ -495,7 +495,7 @@ PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest,
   if (manifest.ini) {
     std::vector<std::string> lines;
     std::string reason, name;
-    if (!ExpandPublisherStageIni(manifest, title, runtime_path, &lines, &reason, app_id))
+    if (!ExpandPublisherStageIni(manifest, title, runtime_path, &lines, &reason, app_id, locale))
       return Failed(std::move(result), reason);
     const auto bytes = IniBytes(lines);
     const Folder dir = OpenParent(root, manifest.ini->target, true, &name);

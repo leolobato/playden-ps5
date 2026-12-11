@@ -12282,7 +12282,8 @@ void GogScriptSetsRegistryAtEachStart() {
 
 // An EA game Playden installed gets what EA's installer (Touchup) writes, as it prepares: its installerdata.xml's key in
 // both registry views, with the folder as Wine sees it (a trailing backslash) and the install record's language. A
-// language change (the record's locale) is written at the next start.
+// language change (the record's locale) is written at the next start. The EA pack's ini gets the same language
+// (${locale}), so the pack's answers to the game name it too (#1502).
 void EaInstallWritesTouchupRegistry() {
   using playden::GameId;
   const auto ea_game = GameId::Ea("1039093");
@@ -12291,6 +12292,18 @@ void EaInstallWritesTouchupRegistry() {
   const auto kit = SyntheticKit(fixture.root / "kit");
   unsigned uuids = 0;
   auto config = MoveConfig(fixture, kit, &uuids, move);
+  const auto pack = fixture.root / "ea-pack";
+  Write(pack / "stage.json", R"({ "version": 1,
+  "titles": { "1237970": { "arch": "x64", "args": "", "program": "Game.exe",
+                           "vars": { "content_ids": "1039093", "title": "Titanfall 2" } } },
+  "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ],
+  "ini": { "target": "pdea.ini", "lines": ["content_ids=${title.content_ids}", "locale=${locale}"] }
+})", 0644);
+  Write(pack / "wintrust.dll", "stand-in", 0644);
+  config.publisher_release = [pack](Publisher publisher) {
+    if (publisher != Publisher::kEA) return PublisherReleaseResult{false, {}, "no pack"};
+    return PublisherReleaseResult{true, pack.string(), {}};
+  };
   const std::string console_root = "/data/playden-games/ea-1039093";
   const auto root = fixture.root / fs::path(console_root).relative_path();
   std::string pe(0x80 + 26, '\0');
@@ -12350,6 +12363,8 @@ void EaInstallWritesTouchupRegistry() {
     CHECK(holds(system, key, R"("Locale"="fr_FR")"));
   }
   CHECK(move.Logged("ea registry app=" + app + " values=2 locale=fr_FR"));
+  CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=fr_FR\r\n");
+  CHECK(move.Logged("publisher stage app=" + app + " publisher=ea locale=fr_FR changed="));
 
   // The language changed to English: the next start says so.
   write_record("en_US", "english");
@@ -12363,6 +12378,15 @@ void EaInstallWritesTouchupRegistry() {
   for (const auto* key : {"SOFTWARE\\\\Synthetic\\\\Game", "Software\\\\Wow6432Node\\\\Synthetic\\\\Game"})
     CHECK(holds(system, key, R"("Locale"="en_US")"));
   CHECK(system.find("fr_FR") == std::string::npos);
+  CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=en_US\r\n");
+
+  // A record without a language (or one that isn't a language code) leaves ${locale} empty: the pack keeps English.
+  write_record("fr FR\"", "french");
+  const auto again = host.Snapshot().maintenance_handled;
+  host.Maintain(number, RuntimeMaintenance::kApplySettings);
+  const auto blank = WaitFor(host, [again](const RuntimeSnapshot& s) { return s.maintenance_handled > again; }, 60);
+  CHECK(blank.maintenance.at(number).ok);
+  CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=\r\n");
   host.Shutdown();
 }
 

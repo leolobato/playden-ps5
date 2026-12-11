@@ -579,6 +579,22 @@ int main() {
     CHECK(!ExpandPublisherStageIni(served, *origins, "", &lines, &reason) && lines.empty());
     CHECK(reason.find("${app}") != std::string::npos);
     CHECK(!ExpandPublisherStageIni(served, *origins, "", &lines, &reason, "58\n2160") && lines.empty());
+    // ${locale} is the language the game was installed in (#1502): empty when Playden doesn't know it, and only a
+    // language code, never a value that could break the line.
+    PublisherStageManifest localized;
+    CHECK(ParsePublisherStageManifest(Replace(offline, R"("args=${title.args}")", R"("locale=${locale}")"), &localized,
+                                      &reason));
+    CHECK(ExpandPublisherStageIni(localized, localized.titles.at("220240"), "", &lines, &reason, "220240", "fr_FR"));
+    CHECK((lines == std::vector<std::string>{"appid=220240", "locale=fr_FR"}));
+    CHECK(ExpandPublisherStageIni(localized, localized.titles.at("220240"), "", &lines, &reason, "220240"));
+    CHECK((lines == std::vector<std::string>{"appid=220240", "locale="}));
+    CHECK(ExpandPublisherStageIni(localized, localized.titles.at("220240"), "", &lines, &reason, "220240", "zh-Hant"));
+    CHECK((lines == std::vector<std::string>{"appid=220240", "locale=zh-Hant"}));
+    for (const auto& bad : std::vector<std::string>{"fr_FR\r\nreg_key=x", "fr FR", "fr=FR", std::string(17, 'a')}) {
+      CHECK(!ExpandPublisherStageIni(localized, localized.titles.at("220240"), "", &lines, &reason, "220240", bad) &&
+            lines.empty());
+      CHECK(reason.find("${locale}") != std::string::npos);
+    }
     CHECK(PublisherChoiceFromSetting("on") == PublisherChoice::kOn &&
           PublisherChoiceFromSetting("off") == PublisherChoice::kOff &&
           PublisherChoiceFromSetting("auto") == PublisherChoice::kAuto);

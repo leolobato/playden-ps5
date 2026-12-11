@@ -34,11 +34,12 @@ struct PublisherStageResult {
 PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
                                          const std::string& title_folder, const std::string& app_id,
                                          const std::string& runtime_path, const std::string& vendor_dir = {});
-// The same with the title it is served with (PublisherTitleFor), for a game the pack may not list.
+// The same with the title it is served with (PublisherTitleFor), for a game the pack may not list. locale is the
+// language the game was installed in, for the ini's ${locale} ("" when Playden doesn't know it).
 PublisherStageResult ApplyPublisherStage(const PublisherStageManifest& manifest, const std::string& pack_dir,
                                          const std::string& title_folder, const std::string& app_id,
                                          const PublisherTitleSpec& title, const std::string& runtime_path,
-                                         const std::string& vendor_dir);
+                                         const std::string& vendor_dir, const std::string& locale = {});
 
 // Undoes ApplyPublisherStage: for each files entry in reverse, its keep_original goes back over
 // the target, or a target with the pack's bytes (or the bytes the record says Playden placed) is
