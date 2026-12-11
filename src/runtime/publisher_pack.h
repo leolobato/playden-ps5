@@ -40,6 +40,9 @@ const char* PublisherName(Publisher publisher);  // "Rockstar"
 // there and lists it; any other game, or every game while the pack is missing, stays as it was. Rockstar's games
 // all need its pack, and Play points to it.
 bool PublisherClaimsOnlyListedGames(Publisher publisher);
+// The Game settings row with the player's choice for a publisher's stand-in (automatic, on, off): ubisoft_connect,
+// ea_app; "" for a publisher without one.
+const char* PublisherChoiceSetting(Publisher publisher);
 // Its games need an account with the publisher (until its manifest says otherwise).
 bool PublisherNeedsAccount(Publisher publisher);
 

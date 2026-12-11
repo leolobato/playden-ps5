@@ -183,7 +183,7 @@ int main(int argc, char** argv) {
         "touchpad_hold_controller",
         "pointer_stick", "pointer_speed", "rumble",
         "volume", "microphone",
-        "start_check", "ubisoft_connect", "syscall_dispatch",
+        "start_check", "ubisoft_connect", "ea_app", "syscall_dispatch",
         "graphics", "d3d12", "d3d12_feature_level", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
         "reported_vram",
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",
