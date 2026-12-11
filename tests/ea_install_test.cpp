@@ -238,6 +238,11 @@ void TestInstallsWithRecord(const fs::path& scratch) {
   CHECK(record->language == "french" && record->install_bytes == result.install_bytes);
   CHECK(record->ea->offer_id == "OFR.1" && record->ea->build_id == "b-live" && record->ea->version == "2.0.1");
   CHECK(record->ea->locale == "fr_FR");
+  // The Language sheet starts from the language installed, not "Every language".
+  CHECK(installs::ChosenLanguage(*record) == "french");
+  auto every = *record;
+  every.ea->locale.clear();  // a build that names no languages
+  CHECK(installs::ChosenLanguage(every).empty());
   CHECK((record->ea->content_ids == std::vector<std::string>{"1039093", "1039094"}));
   CHECK(record->launches.size() == 1 && record->launches[0].executable == "Bin/Game.exe" &&
         record->launches[0].working_directory == "Bin" && record->launches[0].arguments == "-windowed");

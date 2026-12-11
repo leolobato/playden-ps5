@@ -3123,8 +3123,8 @@ void Controller::TickInstalls() {
   std::vector<LiveInstalledGame> installed;
   for (const auto& game : snapshot.installed) {
     installed.push_back({game.id, game.install_bytes, game.volume_id, game.available, game.finished_at});
-    // An Epic game installed in one language's files: the Language sheet starts from it (#1484).
-    if (game.record && game.record->epic && game.record->epic->by_language) installed.back().language = game.record->language;
+    // An Epic (#1484) or EA game installed in one language's files: the Language sheet starts from it.
+    if (game.record) installed.back().language = installs::ChosenLanguage(*game.record);
     if (game.record) ApplyRecordDlc(game.id, *game.record, &installed.back());
   }
   std::vector<LiveCompletedDownload> completed;

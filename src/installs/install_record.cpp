@@ -485,6 +485,11 @@ std::string FormatEaInstallRecord(const GameId& game, std::uint64_t install_byte
   return text;
 }
 
+std::string ChosenLanguage(const InstalledRecord& record) {
+  if ((record.epic && record.epic->by_language) || (record.ea && !record.ea->locale.empty())) return record.language;
+  return {};
+}
+
 const char* UpdatePhaseName(UpdatePhase phase) {
   switch (phase) {
     case UpdatePhase::kStaging: return "staging";
