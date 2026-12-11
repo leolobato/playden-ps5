@@ -194,6 +194,9 @@ std::string FormatEpicInstallRecord(const GameId& game, std::uint64_t install_by
 std::string FormatEaInstallRecord(const GameId& game, std::uint64_t install_bytes, std::uint64_t files,
                                   const std::string& steam_language, const EaRecord& ea,
                                   const std::vector<RecordedLaunch>& launches);
+// The language an install's files were chosen in (a Steam code), where the Language sheet starts: an Epic install by
+// language, or an EA one whose build names its languages. Empty: every language's files are installed.
+std::string ChosenLanguage(const InstalledRecord& record);
 // The record at `path`; nothing when it is missing, larger than kMaxInstallRecordBytes or unreadable.
 std::optional<InstalledRecord> ReadInstallRecord(const std::string& path);
 
