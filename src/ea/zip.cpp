@@ -330,7 +330,7 @@ ZipEntryReader::ZipEntryReader(const ZipEntry& entry) : state_(new State), entry
   crc_ = static_cast<std::uint32_t>(mz_crc32(MZ_CRC32_INIT, nullptr, 0));
   if (entry_.method != ZipMethod::kDeflate) return;
   tinfl_init(&state_->decomp);
-  state_->dict.reset(new std::uint8_t[kDictBytes]);
+  state_->dict.reset(new std::uint8_t[kDictBytes]());  // zeros: a resume point saves the whole window
 }
 
 ZipEntryReader::~ZipEntryReader() = default;
