@@ -338,6 +338,13 @@ ea::EaInstaller::Link EaInstallRunner::FetchLink(const std::string& offer_id, co
       return link;
     }
     const auto builds = ea::ParseAvailableBuilds(builds_call.body);
+    // EA may refuse the token inside a 200 answer (a GraphQL UNAUTHENTICATED error): renewed as for a 401.
+    if (builds.status == ea::ApiStatus::kUnauthorized) {
+      steam::ZeroizeSecret(token.token);
+      if (attempt == 0) continue;
+      link.status = LinkStatus::kSignedOut;
+      return link;
+    }
     const ea::AvailableBuild* chosen = nullptr;
     if (builds.status == ea::ApiStatus::kOk)
       for (const auto& build : builds.builds)
@@ -359,6 +366,12 @@ ea::EaInstaller::Link EaInstallRunner::FetchLink(const std::string& offer_id, co
       return link;
     }
     auto url = ea::ParseDownloadUrl(url_call.body);
+    if (url.status == ea::ApiStatus::kUnauthorized) {
+      steam::ZeroizeSecret(url.url);
+      if (attempt == 0) continue;
+      link.status = LinkStatus::kSignedOut;
+      return link;
+    }
     if (url.status != ea::ApiStatus::kOk || url.url.empty()) {
       steam::ZeroizeSecret(url.url);
       link.status = LinkStatus::kProtocol;
