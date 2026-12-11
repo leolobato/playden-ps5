@@ -77,6 +77,7 @@ struct Ea {
   int generation = 0;
   bool down = false;           // nothing answers
   int refuse_tokens = 0;       // answer 401 to this many service calls
+  int graphql_refusals = 0;    // answer 200 with a GraphQL UNAUTHENTICATED error to this many service calls
   std::uint64_t stop_after = 0;  // set `cancel` once this many CDN bytes were served
   std::atomic<bool>* cancel = nullptr;
   std::uint64_t served = 0;
@@ -97,6 +98,13 @@ struct Ea {
       if (refuse_tokens > 0) {
         --refuse_tokens;
         response.status_code = 401;
+        return response;
+      }
+      if (graphql_refusals > 0) {
+        --graphql_refusals;
+        response.status_code = 200;
+        const std::string error = R"({"errors":[{"message":"Not signed in","extensions":{"code":"UNAUTHENTICATED"}}]})";
+        response.body.assign(error.begin(), error.end());
         return response;
       }
       const auto offer = Field(body, "offerId");
@@ -345,6 +353,18 @@ void TestWaits(const fs::path& scratch) {
     CHECK(result.ok && rig.renewals == 1 && rig.ea.tokens.back() == "Bearer token-2");
     // No program in the catalog nor the manifest: none recorded (the player picks one in Game settings).
     CHECK(installs::ReadInstallRecord((root / installs::kInstallRecordName).string())->launches.empty());
+  }
+  {
+    // EA refuses the token inside a 200 answer (GraphQL UNAUTHENTICATED): the sign-in is renewed, as for a 401, and
+    // the install goes on with the new token.
+    Rig rig;
+    rig.ea.zip = MakeZip(GameItems());
+    rig.offers = {{"OFR.1", "", ""}};
+    rig.ea.live = {{"OFR.1", true}};
+    rig.ea.graphql_refusals = 1;
+    std::atomic<bool> cancel{false};
+    const auto result = rig.Install(Fresh(scratch, "renew-graphql"), cancel);
+    CHECK(result.ok && rig.renewals == 1 && rig.ea.tokens.back() == "Bearer token-2");
   }
   {
     // EA out of reach: a wait, until the kNetworkStopsBeforeFailing-th in a row fails; a new job counts again.
