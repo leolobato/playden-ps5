@@ -205,8 +205,11 @@ void SignedInThenOffline(const std::filesystem::path& root) {
     stores::Registry registry;
     registry.Add(std::make_unique<stores::SteamAccount>(steam_sign_in, steam_sessions));
     registry.Add(std::make_unique<NoSteamLibrary>());
+    CHECK(!model.StoreInstalls(Store::kEa));
     ea->Register(registry, model);
     CHECK(model.EaStoreEnabled());
+    // The game page offers Install: the install service has EA's runner.
+    CHECK(model.StoreInstalls(Store::kEa) && ea->install_runner() != nullptr);
     CHECK(registry.account(Store::kEa) && registry.library(Store::kEa));
     Controller controller(model, registry);
     SpinUntil(controller, [&] {

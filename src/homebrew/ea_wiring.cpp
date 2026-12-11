@@ -179,6 +179,7 @@ void EaServices::Register(stores::Registry& registry, Simulation& model) {
   if (owned_library_) registry.Add(std::move(owned_library_));
   if (owned_details_) registry.Add(std::unique_ptr<stores::DetailsSource>(std::move(owned_details_)));
   model.SetEaStoreEnabled(true);
+  model.SetStoreInstalls(Store::kEa, true);
 }
 
 std::unique_ptr<EaServices> MakeEaServices(EaWiringConfig config) {
