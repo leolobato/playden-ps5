@@ -459,9 +459,26 @@ void TestBuildAndLanguageChanges(const fs::path& scratch) {
   CHECK(!fs::exists(root / old_items.back().path));
   CHECK(rig.cdn.served < 1024 * 1024);
   // French without room for its audio: the run stops before a byte, and the English audio is still there to play.
+  // So it is when the file list can't be read: nothing of the installed game goes then.
   rig.free_bytes = 0;
+  fs::permissions(root / kEaFileListName, fs::perms::none);
   CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNoSpace);
+  fs::permissions(root / kEaFileListName, fs::perms::owner_read | fs::perms::owner_write);
   CHECK(fs::is_regular_file(root / "sound/english.bin") && !fs::exists(root / "sound/french.bin"));
+  CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNoSpace);
+  CHECK(fs::is_regular_file(root / "sound/english.bin"));
+  // A file the stopped French plan never wrote isn't its to delete when the player goes back to English.
+  {
+    std::FILE* mine = std::fopen((root / "sound/french.bin").c_str(), "wb");
+    CHECK(mine);
+    std::fputs("mine", mine);
+    std::fclose(mine);
+  }
+  rig.free_bytes = 0;
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNoSpace);
+  CHECK(ReadFile(root / "sound/french.bin") == "mine");
+  fs::remove(root / "sound/french.bin");
+  CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNoSpace);
   rig.free_bytes = 1ull << 40;
   // French stopped once planned (the network or a sign-in gone): the English audio is still there too.
   rig.cancel_at_space_check = &cancel;
@@ -480,6 +497,24 @@ void TestBuildAndLanguageChanges(const fs::path& scratch) {
   CheckInstalled(root, new_items);
   CHECK(!fs::exists(root / "sound/french.bin"));
   CHECK(rig.Installer().Run({root.string(), "japanese"}, cancel).locale == "en_US");
+}
+
+// A new build that has a folder where the installed one had a file: the file goes so the folder can be made.
+void TestFileBecomesFolder(const fs::path& scratch) {
+  Rig rig;
+  auto old_items = BuildItems(1);
+  old_items.push_back({"extra", "a file", false});
+  rig.cdn.zip = MakeZip(old_items, Zip64());
+  const auto root = Fresh(scratch, "file-to-folder");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "extra"));
+  auto new_items = BuildItems(2);
+  new_items.push_back({"extra/inside.bin", Pattern(10 * 1024, 9), true});
+  rig.cdn.zip = MakeZip(new_items, Zip64());
+  rig.cdn.build = "build-2";
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(ReadFile(root / "extra/inside.bin") == new_items.back().data);
 }
 
 void TestDamagedState(const fs::path& scratch) {
@@ -547,6 +582,7 @@ int main(int argc, char** argv) {
   TestDamagedBytes(scratch);
   TestSpace(scratch);
   TestBuildAndLanguageChanges(scratch);
+  TestFileBecomesFolder(scratch);
   TestDamagedState(scratch);
   TestMeasure(scratch);
   fs::remove_all(scratch);
