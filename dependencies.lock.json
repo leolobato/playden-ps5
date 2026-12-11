@@ -300,23 +300,23 @@
     "template_preparation": "hl2-fresh-v16-neutral-bceed2d"
   },
   "publisher_pack": {
-    "version": "20261208.1",
+    "version": "20261211.2",
     "source": "external, not distributed with Playden: the Rockstar, Ubisoft and EA archives of one helper-tools release, hosted at https://builds.playden.club/packs/<version>/, where Playden downloads it from (feature publisher-pack-download). Also installed with tools/console_publisher_upload.py or the builds page; src/runtime/publisher_pack.cpp holds the same pins.",
     "archives": {
-      "playden-rgschost-20261208.1.tzst": {
-        "sha256": "2e58e3a2e73701a2627d2ba641bdf6a2a36e7900fb33cdae337c00bc1cb64379",
-        "tree_sha256": "9b9dd5dfa2ae06ff89f8fab11eee5ed35aa3aaba25bd29e2532d6d11078f6d8a",
-        "size": 2385268
+      "playden-rgschost-20261211.2.tzst": {
+        "sha256": "addf29cadd84b8162f74e9184576200d019b5509cdd48622958bb9243225f405",
+        "tree_sha256": "b488a91c5cd3eb91e7b88c640b4fd27f38a26fbb32c2bd73feaa3e9a0e263cc4",
+        "size": 2385562
       },
-      "playden-ubisoft-ps5-20261208.1.tzst": {
-        "sha256": "bf0afb0467ed1ce411b682de3c79b7466b11ad31f762a115d5b07022ca587a14",
-        "tree_sha256": "29e89e845e319e0f7cef708be9d384a48460b079b3ae3cda7fb497ff588eedb8",
-        "size": 1486389
+      "playden-ubisoft-ps5-20261211.2.tzst": {
+        "sha256": "60b833bfce205865b2301dd8d2b80a7dc1d968f2a4a20d909d182118641e47dd",
+        "tree_sha256": "8892756a69006817f21f244ed910985671cf55425ad88358046915e62088632b",
+        "size": 1486442
       },
-      "playden-ea-ps5-20261208.1.tzst": {
-        "sha256": "2322854f0dc9736a2af636965cca9e4c2784270262661c7b654c414d4289adaa",
-        "tree_sha256": "7f3eff2af8c70dc3e8d54273814b520dc86e95befd5e2c8c17abfda0ef34b8ed",
-        "size": 1557121
+      "playden-ea-ps5-20261211.2.tzst": {
+        "sha256": "83b502cb30125da7bec9a6a445778c66647f15f087b129e2100c4d79a4aa454a",
+        "tree_sha256": "e9b5366dc90415f9f45eef134e131c6dec27b6a7c40bd331c4e7d72fe6cf8171",
+        "size": 1559852
       }
     }
   }
