@@ -547,7 +547,12 @@ installs::InstallRunner::Result EaInstallRunner::Finish(const GameId& id, const 
 
   const std::string text = installs::FormatEaInstallRecord(id, outcome.install_bytes, outcome.files,
                                                            outcome.language, record, launches);
-  if (!WriteSynced(root, root + "/" + installs::kInstallRecordName, text)) {
+  // An update or a language change replaces the record a prepared game was set up from (its launch, and the language
+  // the EA pack tells it): the marker sets it up again before it next starts, from Home too, as for Epic and GOG.
+  struct stat before{};
+  const bool replaced = lstat((root + "/" + installs::kInstallRecordName).c_str(), &before) == 0;
+  if (!WriteSynced(root, root + "/" + installs::kInstallRecordName, text) ||
+      (replaced && !WriteSynced(root, root + "/" + installs::kFilesChangedName, "v1\n"))) {
     Log(game + " step=record result=failed");
     result.failure = InstallerFailure(Error::kStorage);
     return result;

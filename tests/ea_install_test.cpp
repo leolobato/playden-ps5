@@ -300,6 +300,8 @@ void TestLanguageChange(const fs::path& scratch) {
   std::atomic<bool> cancel{false};
   CHECK(rig.Install(root, cancel).ok);
   CHECK(fs::exists(root / "sound/english.bin") && !fs::exists(root / "sound/french.bin"));
+  // A first install leaves no files-changed marker: the game is set up from it for the first time anyway.
+  CHECK(!fs::exists(root / installs::kFilesChangedName));
   const auto id = GameId::Ea("1039093");
   installs::InstallOptions plain;
   plain.language = "english";
@@ -315,6 +317,8 @@ void TestLanguageChange(const fs::path& scratch) {
   CHECK(result.ok && fs::exists(root / "sound/french.bin"));
   const auto record = installs::ReadInstallRecord((root / installs::kInstallRecordName).string());
   CHECK(record && record->language == "french" && record->ea && record->ea->locale == "fr_FR");
+  // The prepared game is set up again before it next starts, from Home too: the EA pack is told French (#1502).
+  CHECK(fs::is_regular_file(root / installs::kFilesChangedName));
   // The page's sizes: both languages, through the saved offer.
   const auto survey = rig.Runner()->Measure(id, "OFR.1", cancel);
   CHECK(survey.error == ea::EaInstaller::Outcome::Error::kNone && survey.languages.size() == 2);
