@@ -27,7 +27,7 @@ struct PublisherRelease {
   std::uint64_t size = 0;             // of the archive file, for the download (0: not pinned)
 };
 
-inline constexpr const char* kPublisherPackVersion = "20261211.2";
+inline constexpr const char* kPublisherPackVersion = "20261211.3";
 inline constexpr const char* kPublisherPackRoot = "/data/playden/publisher";
 // Playden's own publisher files: the unpacked archives in <work root>/cache, the publishers' runtimes.
 inline constexpr const char* kPublisherWorkRoot = "/data/playden/publisher-work";
