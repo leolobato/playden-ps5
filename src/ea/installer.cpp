@@ -977,7 +977,8 @@ class JobReader {
   Error failure_ = Error::kNone;
 };
 
-bool RunOnThreads(int count, const std::function<void()>& work) {
+// Runs `work` on up to `count` threads and waits for them; the number that started (the console may refuse some).
+int RunOnThreads(int count, const std::function<void()>& work) {
   std::vector<pthread_t> threads;
   for (int i = 0; i < count; ++i) {
     pthread_attr_t attr;
@@ -996,7 +997,7 @@ bool RunOnThreads(int count, const std::function<void()>& work) {
     threads.push_back(thread);
   }
   for (const auto thread : threads) pthread_join(thread, nullptr);
-  return !threads.empty();
+  return static_cast<int>(threads.size());
 }
 
 void DefaultPause(std::uint32_t ms, const std::atomic<bool>& cancel) {
@@ -1419,10 +1420,11 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         lock.lock();
       }
     });
-    const bool started = RunOnThreads(workers, work);
-    if (!started) {
+    const int started = RunOnThreads(workers, work);
+    // Workers that never started never count themselves out: the coordinator would wait for them forever.
+    if (started < workers) {
       std::lock_guard<std::mutex> lock(wait_mutex);
-      running.store(0);
+      running.fetch_sub(workers - started);
       wake.notify_all();
     }
     coordinator.join();
