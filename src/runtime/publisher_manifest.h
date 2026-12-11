@@ -252,6 +252,19 @@ std::optional<PublisherTitleSpec> PublisherTitleForContentIds(const PublisherSta
                                                               const std::vector<std::string>& content_ids,
                                                               std::string* app_id);
 
+// The title an EA game is served with, whatever store it came from. The pack's own entry: by app_id (a Steam game's
+// app ID; "" for another store's), then by content_ids (from its __Installer/installerdata.xml), with *listed_as set to
+// that entry's key when it isn't app_id. A game the pack doesn't list gets the pack's default title, with program_arch
+// (from the game's program; none: not served) and its vars content_ids and title filled from the game's own
+// installerdata.xml (name: its title there), when the player turned it on (Game settings › EA app), or left it
+// automatic and the game checks its licence through EA's Activation DLL (activation); *unlisted is then set. Nothing
+// when the choice is off, or for an unlisted game with no content ID.
+std::optional<PublisherTitleSpec> EAPublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
+                                                      const std::vector<std::string>& content_ids,
+                                                      const std::string& name, PublisherChoice choice,
+                                                      std::optional<StageArch> program_arch, bool activation,
+                                                      std::string* listed_as, bool* unlisted);
+
 // Combined ';'-separated Wine DLL override list for title (pack entries matching title.arch, then title.dll_overrides).
 std::string PublisherDllOverridesFor(const PublisherStageManifest& manifest, const PublisherTitleSpec& title);
 

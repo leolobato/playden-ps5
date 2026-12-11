@@ -995,6 +995,52 @@ std::optional<PublisherTitleSpec> PublisherTitleForContentIds(const PublisherSta
   return found->second;
 }
 
+namespace {
+
+// text as one title var: control characters as spaces, cut to 256 bytes on a UTF-8 character boundary.
+std::string TitleVarText(std::string text) {
+  for (auto& ch : text)
+    if (static_cast<unsigned char>(ch) < 0x20 || ch == 0x7f) ch = ' ';
+  if (text.size() > kMaxTitleVarBytes) {
+    auto end = kMaxTitleVarBytes;
+    while (end > 0 && (static_cast<unsigned char>(text[end]) & 0xC0) == 0x80) --end;
+    text.resize(end);
+  }
+  return text;
+}
+
+}  // namespace
+
+std::optional<PublisherTitleSpec> EAPublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
+                                                      const std::vector<std::string>& content_ids,
+                                                      const std::string& name, PublisherChoice choice,
+                                                      std::optional<StageArch> program_arch, bool activation,
+                                                      std::string* listed_as, bool* unlisted) {
+  if (listed_as) listed_as->clear();
+  if (unlisted) *unlisted = false;
+  if (choice == PublisherChoice::kOff) return std::nullopt;
+  if (!app_id.empty())
+    if (const auto listed = manifest.titles.find(app_id); listed != manifest.titles.end()) return listed->second;
+  if (auto listed = PublisherTitleForContentIds(manifest, content_ids, listed_as)) return listed;
+  if (listed_as) listed_as->clear();
+  const bool on = choice == PublisherChoice::kOn || (choice == PublisherChoice::kAuto && activation);
+  if (!on || !manifest.default_title || !program_arch) return std::nullopt;
+  // The stand-in answers for the content IDs it is given: as many of the game's as fit in one var.
+  std::string ids;
+  for (const auto& id : content_ids) {
+    if (id.empty() || HasControl(id) || id.find(',') != std::string::npos) continue;
+    if (ids.size() + (ids.empty() ? 0 : 1) + id.size() > kMaxTitleVarBytes) break;
+    ids += (ids.empty() ? "" : ",") + id;
+  }
+  if (ids.empty()) return std::nullopt;
+  auto title = *manifest.default_title;
+  title.arch = *program_arch;
+  title.vars["content_ids"] = ids;
+  title.vars["title"] = TitleVarText(name);
+  if (unlisted) *unlisted = true;
+  return title;
+}
+
 std::string PublisherDllOverridesFor(const PublisherStageManifest& manifest, const PublisherTitleSpec& title) {
   std::string out;
   auto append = [&](const std::string& entry) {

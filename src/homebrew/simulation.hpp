@@ -317,6 +317,7 @@ struct LivePublishers {
     std::set<GameId> listed;              // of those, the ones the publisher pack lists (Play may start them)
     std::set<GameId> untested;            // of those, the ones the publisher pack marks as not tested yet
     std::set<GameId> choice;              // Steam games with Ubisoft Connect's loader: Game settings shows its row
+    std::set<GameId> ea_choice;           // EA games (any store): Game settings shows the EA app row
     LivePublisherSignIn sign_in;
     bool operator==(const LivePublishers&) const = default;
 };

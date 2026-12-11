@@ -643,6 +643,61 @@ int main() {
     CHECK(!PublisherTitleForContentIds(twice, {"1039093"}, &app) && app == "unchanged");
   }
 
+  // An EA game from any store (Game settings › EA app): the pack's entry by Steam app ID, then by content IDs; a game
+  // it doesn't list gets the default title when the player turned it on, or left it automatic and the game has EA's
+  // licence check, with the game's arch and its content IDs and name in the vars the ini lines use.
+  {
+    const std::string ea = R"({ "version": 1,
+      "titles": { "1237970": { "arch": "x64", "args": "", "vars": { "content_ids": "1039093", "title": "Titanfall 2" } },
+                  "1262560": { "arch": "x86", "args": "", "vars": { "content_ids": "71530", "title": "NFS" } } },
+      "default_title": { "status": "untested", "args": "", "vars": { "content_ids": "", "title": "" } },
+      "files": [ { "source": "w.dll", "target": "wintrust.dll" } ],
+      "ini": { "target": "pdea.ini", "lines": [ "content_ids=${title.content_ids}", "title=${title.title}" ] } })";
+    PublisherStageManifest served;
+    CHECK(ParsePublisherStageManifest(ea, &served, &reason));
+    std::string app;
+    bool unlisted = true;
+    const auto x64 = std::optional<StageArch>(StageArch::kX64);
+    // Listed by Steam app ID: its own key.
+    auto title = EAPublisherTitleFor(served, "1237970", {}, "", PublisherChoice::kAuto, x64, false, &app, &unlisted);
+    CHECK(title && title->vars.at("title") == "Titanfall 2" && app.empty() && !unlisted);
+    // Listed by content ID, from another store or a Steam copy listed under another app ID.
+    title = EAPublisherTitleFor(served, "", {"71530"}, "", PublisherChoice::kAuto, std::nullopt, false, &app, &unlisted);
+    CHECK(title && title->arch == StageArch::kX86 && app == "1262560" && !unlisted);
+    title = EAPublisherTitleFor(served, "999", {"71530"}, "", PublisherChoice::kOn, x64, true, &app, &unlisted);
+    CHECK(title && app == "1262560" && !unlisted);
+    // Off serves none, a listed game included.
+    CHECK(!EAPublisherTitleFor(served, "1237970", {"1039093"}, "", PublisherChoice::kOff, x64, true, &app, &unlisted));
+    // Unlisted: automatic only with the licence check; on without it too.
+    CHECK(!EAPublisherTitleFor(served, "", {"1001"}, "Game", PublisherChoice::kAuto, x64, false, &app, &unlisted) &&
+          !unlisted && app.empty());
+    title = EAPublisherTitleFor(served, "", {"1001", "1002_pc"}, "Battlefield\t1", PublisherChoice::kAuto, x64, true,
+                                &app, &unlisted);
+    CHECK(title && unlisted && app.empty() && title->untested && title->arch == StageArch::kX64);
+    CHECK(title->vars.at("content_ids") == "1001,1002_pc" && title->vars.at("title") == "Battlefield 1");
+    std::vector<std::string> lines;
+    CHECK(ExpandPublisherStageIni(served, *title, "", &lines, &reason));
+    CHECK(lines.size() == 2 && lines[0] == "content_ids=1001,1002_pc" && lines[1] == "title=Battlefield 1");
+    title = EAPublisherTitleFor(served, "", {"1001"}, "Game", PublisherChoice::kOn, StageArch::kX86, false, &app, &unlisted);
+    CHECK(title && unlisted && title->arch == StageArch::kX86);
+    // Not served: no arch (not a Windows program), no content ID, or a pack without a default title.
+    CHECK(!EAPublisherTitleFor(served, "", {"1001"}, "Game", PublisherChoice::kOn, std::nullopt, true, &app, &unlisted));
+    CHECK(!EAPublisherTitleFor(served, "", {}, "Game", PublisherChoice::kOn, x64, true, &app, &unlisted));
+    CHECK(!EAPublisherTitleFor(served, "", {"", "a,b"}, "Game", PublisherChoice::kOn, x64, true, &app, &unlisted));
+    PublisherStageManifest listed_only;
+    CHECK(ParsePublisherStageManifest(Replace(ea, R"("default_title": { "status": "untested", "args": "", "vars": { "content_ids": "", "title": "" } },)", ""),
+                                      &listed_only, &reason));
+    CHECK(!EAPublisherTitleFor(listed_only, "", {"1001"}, "Game", PublisherChoice::kOn, x64, true, &app, &unlisted));
+    // Values stay one line of up to 256 bytes: as many content IDs as fit, the name cut on a character boundary.
+    std::vector<std::string> many(40, "1234567");
+    std::string name(255, 'a');
+    name += "\xc3\xa9";  // é across the 256th byte
+    title = EAPublisherTitleFor(served, "", many, name, PublisherChoice::kOn, x64, true, &app, &unlisted);
+    CHECK(title && title->vars.at("content_ids").size() <= 256 && title->vars.at("content_ids").size() > 200);
+    CHECK(title->vars.at("title") == std::string(255, 'a'));
+    CHECK(ExpandPublisherStageIni(served, *title, "", &lines, &reason));
+  }
+
   // From a folder: a regular file, links not followed.
   const auto root = fs::temp_directory_path() / ("playden-manifest-" + std::to_string(::getpid()));
   fs::remove_all(root);

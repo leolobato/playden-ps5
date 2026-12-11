@@ -39,6 +39,11 @@ struct PublisherDetection {
 // Names are compared without case; links are never followed.
 PublisherDetection DetectPublisher(const std::string& install_root, const std::vector<std::string>& launch_targets);
 
+// Whether title_directory (below install_root, "" for the root) holds EA's licence check: a Core folder with
+// Activation64.dll or Activation.dll, each name matched without case and never through a link. A game with it can't
+// start without the EA app, and the EA pack's stand-in reaches it through that DLL.
+bool HasEAActivation(const std::string& install_root, const std::string& title_directory);
+
 // Whether a Steam game's store page names the publisher's launcher in its notices (store appdetails
 // ext_user_account_notice and drm_notice: "Uplay (Supports Linking to Steam Account)", "Ubisoft Connect launcher ...").
 // Ubisoft Connect: "ubisoft" or "uplay", without case. Other publishers: never.

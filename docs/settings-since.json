@@ -30,6 +30,7 @@
     "d3d12": "",
     "d3d12_feature_level": "0.12.0",
     "dll_overrides": "",
+    "ea_app": "0.14.0",
     "environment": "",
     "epic_sign_in": "0.13.0",
     "extra_arguments": "",

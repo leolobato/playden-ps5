@@ -13531,6 +13531,132 @@ void ImportedEaCopyIsServedByItsContentIds() {
   }
 }
 
+// Game settings › EA app for an EA game the pack doesn't list (#1474): Automatic serves it through the pack's default
+// title when it has EA's licence check (Core/Activation64.dll beside its program), with its own content IDs and name;
+// On serves it without one; Off serves none, a listed game included. Each shows the row.
+void UnlistedEaGameFollowsTheEaAppRow() {
+  struct Case {
+    const char* name;
+    const char* choice;  // "" = never set
+    bool listed;
+    bool activation;
+    bool served;
+  };
+  for (const auto& test : {Case{"auto, licence check", "", false, true, true},
+                           Case{"auto, no licence check", "", false, false, false},
+                           Case{"on, no licence check", "on", false, false, true},
+                           Case{"off, licence check", "off", false, true, false},
+                           Case{"off, listed", "off", true, true, false}}) {
+    std::fprintf(stderr, "case: %s\n", test.name);
+    PublisherFixture f;
+    Write(f.pack / "stage.json", R"({ "version": 1,
+  "titles": { "1237970": { "arch": "x64", "args": "", "vars": { "content_ids": "1039093", "title": "Titanfall 2" } } },
+  "default_title": { "status": "untested", "args": "", "vars": { "content_ids": "", "title": "" } },
+  "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ],
+  "ini": { "target": "standin.ini", "lines": ["content_ids=${title.content_ids}", "title=${title.title}"] }
+})", 0644);
+    Write(f.pack / "wintrust.dll", "stand-in", 0644);
+    f.config.publisher_release = [pack = f.pack](Publisher publisher) {
+      if (publisher != Publisher::kEA) return PublisherReleaseResult{false, {}, "no pack"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    if (*test.choice) {
+      GameSettingsRecord saved;
+      saved.revision = 1;
+      saved.overrides["ea_app"] = test.choice;
+      f.config.settings_record = [saved](const playden::GameId&) { return std::optional<GameSettingsRecord>(saved); };
+    }
+    const auto folder = f.fixture.root / fs::path(kImportedRoot).relative_path();
+    WriteImportedGame(folder);
+    if (test.activation) Write(folder / "Bin/Core/Activation64.dll", "MZ", 0644);
+    Write(folder / "__Installer/installerdata.xml", std::string(R"(<?xml version="1.0" encoding="utf-8"?>
+<DiPManifest version="4.0">
+  <contentIDs><contentID>)") + (test.listed ? "1039093" : "1026480") + R"(</contentID><contentID>1026480_pc</contentID></contentIDs>
+  <gameTitles><gameTitle locale="en_US">Mirror's Edge Catalyst</gameTitle></gameTitles>
+</DiPManifest>
+)", 0644);
+    RuntimeHost host(f.config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    const auto number = *host.RuntimeNumberFor(playden::GameId::Local(kImportedId));
+    host.Prepare(ImportedRequest(number, kImportedRoot));
+    const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+      return !s.preparing_app &&
+             (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+    CHECK(ready.ea_choice_games.count(number) && !ready.publisher_choice_games.count(number));
+    const auto app = std::to_string(number);
+    if (test.served) {
+      CHECK(ready.installs[0].publisher == Publisher::kEA);
+      CHECK(Read(folder / "Bin/wintrust.dll") == "stand-in");
+      CHECK(Read(folder / "Bin/standin.ini") ==
+            "content_ids=1026480,1026480_pc\r\ntitle=Mirror's Edge Catalyst\r\n");
+      CHECK(f.Logged("publisher app=" + app + " publisher=ea folder=Bin content_ids=1026480,1026480_pc ea_app=" +
+                     (*test.choice ? test.choice : "auto") + (test.activation ? " activation" : "") +
+                     " unlisted program=Bin/Game.exe arch=pe64"));
+    } else {
+      CHECK(!ready.installs[0].publisher);
+      CHECK(!fs::exists(folder / "Bin/wintrust.dll") && !fs::exists(folder / "Bin/standin.ini"));
+      CHECK(f.Logged(*test.choice ? "publisher app=" + app + " publisher=ea left as it is: ea_app=off"
+                                  : "publisher app=" + app + " publisher=ea left as it is: the pack lists none of "
+                                                             "content_ids=1026480,1026480_pc ea_app=auto"));
+    }
+    host.Shutdown();
+  }
+}
+
+// A Steam game that starts through the EA app and isn't in the EA pack: with EA's licence check, Automatic serves it
+// through the default title; without one, it is left as it is and starts (before the EA app row, Play refused it as
+// "isn't supported yet").
+void UnlistedSteamEaGameFollowsTheEaAppRow() {
+  for (const bool activation : {true, false}) {
+    std::fprintf(stderr, "case: steam, %s\n", activation ? "licence check" : "no licence check");
+    PublisherFixture f("999", false);
+    Write(f.pack / "stage.json", R"({ "version": 1,
+  "titles": { "1237970": { "arch": "x64", "args": "", "vars": { "content_ids": "1039093", "title": "Titanfall 2" } } },
+  "default_title": { "status": "untested", "args": "", "vars": { "content_ids": "", "title": "" } },
+  "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ],
+  "ini": { "target": "standin.ini", "lines": ["content_ids=${title.content_ids}", "title=${title.title}"] }
+})", 0644);
+    Write(f.pack / "wintrust.dll", "stand-in", 0644);
+    f.config.publisher_release = [pack = f.pack](Publisher publisher) {
+      if (publisher != Publisher::kEA) return PublisherReleaseResult{false, {}, "no pack"};
+      return PublisherReleaseResult{true, pack.string(), {}};
+    };
+    const auto game = f.fixture.root / "data/homebrew/FAKE77031/games/220";
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    Write(game / "hl2.exe", pe, 0644);
+    if (activation) Write(game / "Core/Activation64.dll", "MZ", 0644);
+    Write(game / "__Installer/installerdata.xml", R"(<?xml version="1.0" encoding="utf-8"?>
+<DiPManifest version="4.0">
+  <contentIDs><contentID>1026480</contentID></contentIDs>
+  <runtime><launcher><filePath>hl2.exe</filePath></launcher></runtime>
+  <gameTitles><gameTitle locale="en_US">Mirror's Edge Catalyst</gameTitle></gameTitles>
+</DiPManifest>
+)", 0644);
+    RuntimeHost host(f.config);
+    f.PrepareReady(host);
+    const auto ready = host.Snapshot();
+    CHECK(ready.installs.size() == 1 && ready.ea_choice_games.count(220) && !ready.publisher_choice_games.count(220));
+    if (activation) {
+      CHECK(ready.installs[0].publisher == Publisher::kEA);
+      CHECK(Read(game / "wintrust.dll") == "stand-in");
+      CHECK(Read(game / "standin.ini") == "content_ids=1026480\r\ntitle=Mirror's Edge Catalyst\r\n");
+      CHECK(f.Logged("publisher app=220 publisher=ea folder=. content_ids=1026480 ea_app=auto activation unlisted "
+                     "program=hl2.exe arch=pe64"));
+    } else {
+      CHECK(!ready.installs[0].publisher && !fs::exists(game / "wintrust.dll"));
+      CHECK(f.Logged("publisher app=220 publisher=ea left as it is: the pack lists none of content_ids=1026480 ea_app=auto"));
+      const auto played = f.PlayHandled(host);
+      CHECK(!played.play_refusals.count(220));
+    }
+    host.Shutdown();
+  }
+}
+
 // The pack decides an imported EA copy by its content IDs, so a newer pack decides again while Playden runs: a copy
 // an earlier pack didn't list is served at its next Play, with the pack's DLL overrides in its published profile.
 // Removed while no pack can be loaded, what Playden placed still leaves the player's folder, from its record. A pack
@@ -15401,6 +15527,8 @@ int main(int argc, char** argv) {
   ExtractsPublisherRuntimeFromTheGamesInstaller();
   PublisherGamesThePackDoesNotCoverAreUntouched();
   ImportedEaCopyIsServedByItsContentIds();
+  UnlistedEaGameFollowsTheEaAppRow();
+  UnlistedSteamEaGameFollowsTheEaAppRow();
   ImportedEaCopyFollowsItsPack();
   PublisherHelperKeptOnTitleBehind();
   UntestedPublisherTitleAsksOnceBeforePlay();

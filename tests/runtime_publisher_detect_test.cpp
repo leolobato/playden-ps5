@@ -183,6 +183,25 @@ int main() {
     CHECK(d.extra_title_directories.empty());
   }
 
+  // EA's licence check: Core/Activation64.dll or Activation.dll in the title folder, names matched without case, never
+  // through a link.
+  {
+    const auto g = base / "ea-activation";
+    Write(g / "Bin/CORE/activation.DLL", "MZ");
+    Write(g / "Other/Core/readme.txt", "");
+    CHECK(HasEAActivation(g.string(), "Bin"));
+    CHECK(!HasEAActivation(g.string(), ""));
+    CHECK(!HasEAActivation(g.string(), "Other"));
+    CHECK(!HasEAActivation(g.string(), "Missing"));
+    const auto outside = base / "ea-activation-outside";
+    Write(outside / "Core/Activation64.dll", "MZ");
+    fs::create_directory_symlink(outside, g / "Linked");
+    CHECK(!HasEAActivation(g.string(), "Linked"));
+    fs::create_directories(g / "Through");
+    fs::create_directory_symlink(outside / "Core", g / "Through/Core");
+    CHECK(!HasEAActivation(g.string(), "Through"));
+  }
+
   fs::remove_all(base);
   std::printf("runtime_publisher_detect: ok\n");
   return 0;
