@@ -8680,6 +8680,18 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
     listed_by = rt::Publisher::kEA;
     unserved_folder = folder;
     unserved_extra_folders = extra_folders;
+    std::string program, architecture;
+    const auto arch = program_arch(&program, &architecture);
+    // The program's folder: an unlisted game's stand-in goes beside the program Playden starts, which may not be the
+    // one EA's installer data names (or none, when its folder holds several programs).
+    const auto slash = program.rfind('/');
+    const auto program_dir = slash == std::string::npos ? std::string() : program.substr(0, slash);
+    // Whatever was served before, what Playden may have placed beside the program comes out when it no longer is.
+    const auto program_folder = (program_dir.empty() ? root : root / program_dir).string();
+    if (!program.empty() && program_folder != folder &&
+        std::find(unserved_extra_folders.begin(), unserved_extra_folders.end(), program_folder) ==
+            unserved_extra_folders.end())
+      unserved_extra_folders.push_back(program_folder);
     const auto at = detected.title_directory.empty() ? std::string(".") : detected.title_directory;
     if (choice == "off") {
       Log("publisher app=" + number + " publisher=ea left as it is: ea_app=off evidence=" + detected.evidence);
@@ -8701,10 +8713,12 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
     rt::EAInstallerMetadata meta;
     std::string unread;
     if (!rt::LoadEAInstallerMetadata(root.string(), &meta, &unread)) meta = {};
-    std::string program, architecture;
-    const auto arch = program_arch(&program, &architecture);
-    // EA's licence check can't pass without the EA app, and the stand-in reaches the game through it.
-    const bool activation = rt::HasEAActivation(root.string(), detected.title_directory) || !extra_folders.empty();
+    // EA's licence check can't pass without the EA app, and the stand-in reaches the game through it. A folder that
+    // holds only an earlier serving's record doesn't count.
+    bool activation = rt::HasEAActivation(root.string(), detected.title_directory) ||
+                      (!program.empty() && rt::HasEAActivation(root.string(), program_dir));
+    for (const auto& rel : detected.extra_title_directories)
+      activation = activation || rt::HasEAActivation(root.string(), rel);
     std::string app;
     bool unlisted = false;
     auto title = rt::EAPublisherTitleFor(c.publishers.at(rt::Publisher::kEA).manifest, steam ? number : std::string(),
@@ -8712,11 +8726,21 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
                                          activation, &app, &unlisted);
     const std::string why = "ea_app=" + choice + (activation ? " activation" : "");
     if (title) {
+      auto served_folder = folder;
+      if (unlisted && !program.empty() && program_folder != folder) {
+        // Beside the program it starts; the folder EA's data named becomes one of the others.
+        if (std::find(extra_folders.begin(), extra_folders.end(), folder) == extra_folders.end() &&
+            rt::HasEAActivation(root.string(), detected.title_directory))
+          extra_folders.push_back(folder);
+        extra_folders.erase(std::remove(extra_folders.begin(), extra_folders.end(), program_folder), extra_folders.end());
+        served_folder = program_folder;
+      }
       const auto extra = extra_folders.size();
-      result = InstallPublisher{rt::Publisher::kEA, folder, record.install_path, std::move(title), unlisted, why,
+      const auto served_at = served_folder == folder ? at : (program_dir.empty() ? std::string(".") : program_dir);
+      result = InstallPublisher{rt::Publisher::kEA, served_folder, record.install_path, std::move(title), unlisted, why,
                                 std::move(extra_folders), app};
       // An unlisted game: the line a shared log needs to add it to the pack's list.
-      Log("publisher app=" + number + " publisher=ea folder=" + at +
+      Log("publisher app=" + number + " publisher=ea folder=" + served_at +
           (extra == 0 ? std::string() : " extra_folders=" + std::to_string(extra)) +
           (meta.content_ids.empty() ? std::string() : " content_ids=" + Joined(meta.content_ids)) +
           (app.empty() ? std::string() : " listed_as=" + app) +
@@ -9492,7 +9516,27 @@ void RuntimeHost::RemovePublisherCredentialFor(Composition& c, const rt::Runtime
 void RuntimeHost::RemovePublisherCredentialsOf(Composition& c, rt::Publisher publisher) {
   for (const auto& record : c.repository.Snapshot()) {
     const auto* game = PublisherOf(c, record);
-    if (game && game->publisher == publisher) RemovePublisherCredentialFor(c, record);
+    if (game && game->publisher == publisher) {
+      RemovePublisherCredentialFor(c, record);
+      continue;
+    }
+    // A game no longer served (its row turned off, or its pack stopped listing it) whose files haven't come out yet
+    // may still hold the credential an earlier serving placed for a start from Home.
+    const auto cached = c.install_publishers.find(record.install_id);
+    const auto loaded = c.publishers.find(publisher);
+    if (game || cached == c.install_publishers.end() || cached->second.listed_by != publisher ||
+        cached->second.folder.empty() || loaded == c.publishers.end() || !loaded->second.manifest.needs_account())
+      continue;
+    std::vector<std::string> folders{cached->second.folder};
+    folders.insert(folders.end(), cached->second.extra_folders.begin(), cached->second.extra_folders.end());
+    for (const auto& folder : folders) {
+      struct stat info {};
+      if (::lstat((std::filesystem::path(folder) / loaded->second.manifest.credential_file).c_str(), &info) != 0) continue;
+      std::string reason;
+      const bool removed = rt::RemovePublisherCredential(loaded->second.manifest, folder, &reason);
+      Log("publisher credential app=" + std::to_string(record.runtime_number) + " not served" +
+          (removed ? " removed" : " not removed: " + reason));
+    }
   }
 }
 

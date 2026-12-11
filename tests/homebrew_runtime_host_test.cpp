@@ -13541,12 +13541,19 @@ void UnlistedEaGameFollowsTheEaAppRow() {
     bool listed;
     bool activation;
     bool served;
+    // Another program beside the game's, so EA's data names no folder: the stand-in still goes beside the program.
+    bool two_programs = false;
+    // An earlier serving's record in another folder, without a licence check there: not one for Automatic.
+    bool stale_record = false;
   };
   for (const auto& test : {Case{"auto, licence check", "", false, true, true},
                            Case{"auto, no licence check", "", false, false, false},
                            Case{"on, no licence check", "on", false, false, true},
                            Case{"off, licence check", "off", false, true, false},
-                           Case{"off, listed", "off", true, true, false}}) {
+                           Case{"off, listed", "off", true, true, false},
+                           Case{"auto, licence check, two programs", "", false, true, true, true},
+                           Case{"on, two programs", "on", false, false, true, true},
+                           Case{"auto, stale record only", "", false, false, false, false, true}}) {
     std::fprintf(stderr, "case: %s\n", test.name);
     PublisherFixture f;
     Write(f.pack / "stage.json", R"({ "version": 1,
@@ -13569,6 +13576,8 @@ void UnlistedEaGameFollowsTheEaAppRow() {
     const auto folder = f.fixture.root / fs::path(kImportedRoot).relative_path();
     WriteImportedGame(folder);
     if (test.activation) Write(folder / "Bin/Core/Activation64.dll", "MZ", 0644);
+    if (test.two_programs) fs::copy_file(folder / "Bin/Game.exe", folder / "Bin/Config.exe");
+    if (test.stale_record) Write(folder / "Old/.playden-publisher-stage", "pack=ea\n", 0644);
     Write(folder / "__Installer/installerdata.xml", std::string(R"(<?xml version="1.0" encoding="utf-8"?>
 <DiPManifest version="4.0">
   <contentIDs><contentID>)") + (test.listed ? "1039093" : "1026480") + R"(</contentID><contentID>1026480_pc</contentID></contentIDs>
