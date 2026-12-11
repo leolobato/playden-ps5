@@ -17,6 +17,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <pthread.h>
 #include <set>
 #include <sys/stat.h>
@@ -230,11 +231,16 @@ void RemoveGameFile(const std::string& root, const std::string& relative) {
   ::unlink(Join(root, relative).c_str());
 }
 
-// The files a finished install's list (kEaFileListName) names, by their lower-cased path; none without a list.
-std::map<std::string, std::string> ListedFiles(const std::string& root) {
+// The files a finished install's list (kEaFileListName) names, by their lower-cased path; none without a list, and
+// nothing when a list is there but can't be read (then no file of the installed game may be deleted).
+std::optional<std::map<std::string, std::string>> ListedFiles(const std::string& root) {
   std::map<std::string, std::string> out;
   std::string text;
-  if (!ReadSmallFile(Join(root, kEaFileListName), 64 * 1024 * 1024, &text)) return out;
+  if (!ReadSmallFile(Join(root, kEaFileListName), 64 * 1024 * 1024, &text)) {
+    struct stat st {};
+    if (::lstat(Join(root, kEaFileListName).c_str(), &st) != 0 && errno == ENOENT) return out;
+    return std::nullopt;
+  }
   std::size_t start = 0;
   while (start < text.size()) {
     auto end = text.find('\n', start);
@@ -1281,12 +1287,23 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         ++stats.kept_files;
       }
       // A file of the installed game stays until the new plan's files are in (a language change that stops for
-      // space or the network leaves the game as it was); Finish removes it. Other files only the old plan had go now.
+      // space or the network leaves the game as it was); Finish removes it. A file the old plan wrote that the
+      // installed game doesn't list goes now; a file the old plan never wrote isn't its to delete. A file where the
+      // new plan needs a folder goes now too, or the new plan could never be written.
+      std::set<std::string> new_folders;
+      for (const auto& folder : plan.folders) new_folders.insert(LowerAscii(folder));
+      for (const auto& file : plan.files)
+        for (std::size_t slash = file.path.find('/'); slash != std::string::npos; slash = file.path.find('/', slash + 1))
+          new_folders.insert(LowerAscii(file.path.substr(0, slash)));
       const auto listed = ListedFiles(root);
-      for (const auto& file : existing->files) {
+      for (std::size_t index = 0; index < existing->files.size(); ++index) {
+        const auto& file = existing->files[index];
         ::unlink(PartPath(root, file).c_str());
         const auto lower = LowerAscii(file.path);
-        if (!wanted.count(lower) && !listed.count(lower)) RemoveGameFile(root, file.path);
+        if (wanted.count(lower)) continue;
+        const bool written_by_old_plan = old_verified.count(index) != 0;
+        if (new_folders.count(lower) || (listed && !listed->count(lower) && written_by_old_plan))
+          RemoveGameFile(root, file.path);
       }
       log("ea install step=replan kept=%d old_build=%s", stats.kept_files.load(),
           existing->build_id == plan.build_id ? "same" : "other");
@@ -1454,8 +1471,9 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
   {
     std::set<std::string> wanted;
     for (const auto& file : plan.files) wanted.insert(LowerAscii(file.path));
-    for (const auto& [lower, path] : ListedFiles(root))
-      if (!wanted.count(lower)) RemoveGameFile(root, path);
+    if (const auto listed = ListedFiles(root))
+      for (const auto& [lower, path] : *listed)
+        if (!wanted.count(lower)) RemoveGameFile(root, path);
   }
   if (!SaveAtomically(Join(root, kEaFileListName), list, &err) ||
       !SaveAtomically(Join(root, kEaDonePath), plan.build_id + "\n", &err))
