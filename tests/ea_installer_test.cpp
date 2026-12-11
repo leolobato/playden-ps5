@@ -197,6 +197,7 @@ struct Rig {
   std::vector<std::string> logs;
   std::mutex log_mutex;
   std::uint64_t free_bytes = 1ull << 40;
+  std::atomic<bool>* cancel_at_space_check = nullptr;  // set once the plan is made, as the download starts
   int parallel = 3;
   std::atomic<int> clients{0};
 
@@ -214,7 +215,10 @@ struct Rig {
       };
     };
     hooks.link = [this](const std::string& build_id, const std::atomic<bool>&) { return cdn.Link(build_id); };
-    hooks.free_bytes = [this](const std::string&) { return std::optional<std::uint64_t>(free_bytes); };
+    hooks.free_bytes = [this](const std::string&) {
+      if (cancel_at_space_check) cancel_at_space_check->store(true);
+      return std::optional<std::uint64_t>(free_bytes);
+    };
     hooks.pause = [](std::uint32_t, const std::atomic<bool>&) {};
     hooks.log = [this](const std::string& line) {
       std::lock_guard<std::mutex> lock(log_mutex);
@@ -459,6 +463,12 @@ void TestBuildAndLanguageChanges(const fs::path& scratch) {
   CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNoSpace);
   CHECK(fs::is_regular_file(root / "sound/english.bin") && !fs::exists(root / "sound/french.bin"));
   rig.free_bytes = 1ull << 40;
+  // French stopped once planned (the network or a sign-in gone): the English audio is still there too.
+  rig.cancel_at_space_check = &cancel;
+  CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kCanceled);
+  CHECK(fs::is_regular_file(root / "sound/english.bin"));
+  rig.cancel_at_space_check = nullptr;
+  cancel.store(false);
   // French: the French audio comes and the English goes, nothing else is downloaded again.
   rig.cdn.served = 0;
   outcome = rig.Installer().Run({root.string(), "french"}, cancel);
