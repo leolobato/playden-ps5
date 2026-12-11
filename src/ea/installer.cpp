@@ -219,6 +219,37 @@ std::string LowerAscii(std::string_view text) {
   return out;
 }
 
+// Unlinks the game file `relative` (a plan's or the file list's path) unless the path isn't one a ZIP may name or a
+// folder on its way isn't a real folder: a symlink there would lead out of the game folder.
+void RemoveGameFile(const std::string& root, const std::string& relative) {
+  if (!ZipPathAllowed(relative)) return;
+  for (std::size_t slash = relative.find('/'); slash != std::string::npos; slash = relative.find('/', slash + 1)) {
+    struct stat st {};
+    if (::lstat(Join(root, relative.substr(0, slash)).c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return;
+  }
+  ::unlink(Join(root, relative).c_str());
+}
+
+// The files a finished install's list (kEaFileListName) names, by their lower-cased path; none without a list.
+std::map<std::string, std::string> ListedFiles(const std::string& root) {
+  std::map<std::string, std::string> out;
+  std::string text;
+  if (!ReadSmallFile(Join(root, kEaFileListName), 64 * 1024 * 1024, &text)) return out;
+  std::size_t start = 0;
+  while (start < text.size()) {
+    auto end = text.find('\n', start);
+    if (end == std::string::npos) end = text.size();
+    const std::string_view line(text.data() + start, end - start);
+    if (line.size() > 2 && line[0] == 'f' && line[1] == '\t') {
+      std::string path(line.substr(2));
+      out.emplace(LowerAscii(path), std::move(path));
+    }
+    start = end + 1;
+  }
+  return out;
+}
+
+
 class Logger {
  public:
   explicit Logger(const std::function<void(const std::string&)>& log) : log_(log) {}
@@ -1248,9 +1279,13 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         journal_lines.push_back("f\t" + std::to_string(index) + "\t" + Hex32(file.crc32));
         ++stats.kept_files;
       }
+      // A file of the installed game stays until the new plan's files are in (a language change that stops for
+      // space or the network leaves the game as it was); Finish removes it. Other files only the old plan had go now.
+      const auto listed = ListedFiles(root);
       for (const auto& file : existing->files) {
         ::unlink(PartPath(root, file).c_str());
-        if (!wanted.count(LowerAscii(file.path))) ::unlink(Join(root, file.path).c_str());
+        const auto lower = LowerAscii(file.path);
+        if (!wanted.count(lower) && !listed.count(lower)) RemoveGameFile(root, file.path);
       }
       log("ea install step=replan kept=%d old_build=%s", stats.kept_files.load(),
           existing->build_id == plan.build_id ? "same" : "other");
@@ -1413,6 +1448,13 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
     list += "d\t" + folder + "\n";
   }
   for (const auto& file : plan.files) list += "f\t" + file.path + "\n";
+  // The files of the install this one replaces that the plan doesn't have (the old language's) go now.
+  {
+    std::set<std::string> wanted;
+    for (const auto& file : plan.files) wanted.insert(LowerAscii(file.path));
+    for (const auto& [lower, path] : ListedFiles(root))
+      if (!wanted.count(lower)) RemoveGameFile(root, path);
+  }
   if (!SaveAtomically(Join(root, kEaFileListName), list, &err) ||
       !SaveAtomically(Join(root, kEaDonePath), plan.build_id + "\n", &err))
     return finish(FromErrno(err));

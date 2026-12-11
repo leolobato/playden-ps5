@@ -454,6 +454,11 @@ void TestBuildAndLanguageChanges(const fs::path& scratch) {
   CheckInstalled(root, new_items);
   CHECK(!fs::exists(root / old_items.back().path));
   CHECK(rig.cdn.served < 1024 * 1024);
+  // French without room for its audio: the run stops before a byte, and the English audio is still there to play.
+  rig.free_bytes = 0;
+  CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNoSpace);
+  CHECK(fs::is_regular_file(root / "sound/english.bin") && !fs::exists(root / "sound/french.bin"));
+  rig.free_bytes = 1ull << 40;
   // French: the French audio comes and the English goes, nothing else is downloaded again.
   rig.cdn.served = 0;
   outcome = rig.Installer().Run({root.string(), "french"}, cancel);
