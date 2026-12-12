@@ -601,6 +601,44 @@ void TestIgnoredFilesStay(const fs::path& scratch) {
   CHECK(ReadFile(root / "data/config.xml") == "mine");
 }
 
+// Each language's voices in a folder of their own: another language takes the old one's folders too, but not a
+// folder the player put a file in.
+void TestLanguageFoldersGo(const fs::path& scratch) {
+  const std::string manifest = R"(<DiPManifest version="4.0">
+  <contentIDs><contentID>1039093</contentID></contentIDs>
+  <runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Test\Game\Install Dir]Game.exe</filePath></launcher></runtime>
+  <installMetaData>
+    <locales>en_US,fr_FR</locales>
+    <localeFilters>
+      <includes locale="en_US"><include>/voice/en/</include><include>/movies/en/</include></includes>
+      <includes locale="fr_FR"><include>/voice/fr/</include><include>/movies/fr/</include></includes>
+    </localeFilters>
+  </installMetaData>
+</DiPManifest>)";
+  const std::vector<Item> items = {
+      {"__Installer/installerdata.xml", manifest, true},
+      {"Game.exe", Pattern(100 * 1024, 40), true},
+      {"voice/en/deep/a.bin", Pattern(20 * 1024, 41), true},
+      {"voice/en/b.bin", Pattern(20 * 1024, 42), true},
+      {"voice/fr/deep/a.bin", Pattern(20 * 1024, 43), true},
+      {"movies/en/intro.bik", Pattern(20 * 1024, 44), false},
+      {"movies/fr/intro.bik", Pattern(20 * 1024, 45), false},
+  };
+  Rig rig;
+  rig.cdn.zip = MakeZip(items, Zip64());
+  const auto root = Fresh(scratch, "language-folders");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "voice/en/deep/a.bin") && !fs::exists(root / "voice/fr"));
+  { std::ofstream(root / "movies/en/mine.txt") << "mine"; }
+  CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "voice/fr/deep/a.bin"));
+  CHECK(!fs::exists(root / "voice/en") && fs::is_directory(root / "voice"));
+  CHECK(!fs::exists(root / "movies/en/intro.bik") && fs::is_regular_file(root / "movies/en/mine.txt"));
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(!fs::exists(root / "voice/fr") && fs::is_regular_file(root / "voice/en/b.bin"));
+}
+
 // installerdata.xml is found whatever its case, as the drive spells it, and never through a symlink.
 void TestFindsInstallManifest(const fs::path& scratch) {
   const auto root = Fresh(scratch, "manifest-path");
@@ -691,6 +729,7 @@ int main(int argc, char** argv) {
   TestFileBecomesFolder(scratch);
   TestIgnoredFilesStay(scratch);
   TestFindsInstallManifest(scratch);
+  TestLanguageFoldersGo(scratch);
   TestDamagedState(scratch);
   TestMeasure(scratch);
   fs::remove_all(scratch);
