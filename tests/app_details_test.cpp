@@ -891,6 +891,74 @@ void LaunchesFollowInstalledDlc() {
   assert(details.launches.size() == 2 && details.launches[0].executable == "game.exe" && details.launches[1].executable == "HD/game.exe");
 }
 
+// Assassin's Creed Valhalla (trimmed): every launch entry needs a DLC. The "Full Game Ownership" DLC has no depots, only
+// a license, and owning it is enough. A DLC with content (in the game's depots or its own) waits for the install, and
+// so does one whose own details Steam didn't send, or that lends the game its depots.
+void LaunchesFollowLicenseOnlyDlc() {
+  const std::string buffer = R"("appinfo"
+{
+  "extended" { "listofdlc" "2210540,2216800,2247900,2251610,2253270" }
+  "config" { "launch" {
+    "5" { "executable" "ACValhalla.exe" "arguments" "-uplay_steam_mode" "type" "default" "config" { "oslist" "windows" "ownsdlc" "2251610" } }
+    "6" { "executable" "Shared.exe" "config" { "oslist" "windows" "ownsdlc" "2260000" } }
+    "1" { "executable" "ACValhalla.exe" "arguments" "-free 1" "description" "Free weekend" "config" { "oslist" "windows" "ownsdlc" "2247900" } }
+    "2" { "executable" "Extra.exe" "config" { "oslist" "windows" "ownsdlc" "2210540" } }
+    "3" { "executable" "Own.exe" "config" { "oslist" "windows" "ownsdlc" "2216800" } }
+    "4" { "executable" "ACValhalla.exe" "arguments" "-free 2" "description" "Free weekend" "config" { "oslist" "windows" "ownsdlc" "2253270" } }
+  } }
+  "depots"
+  {
+    "2208921" { "manifests" { "public" { "gid" "1" "size" "100" "download" "50" } } }
+    "2210540" { "dlcappid" "2210540" "manifests" { "public" { "gid" "2" "size" "10" "download" "5" } } }
+    "2260001" { "depotfromapp" "2260000" }
+    "branches" { "public" { "buildid" "1" } }
+  }
+})";
+  const auto license_only = [](std::uint32_t id) {
+    return *ParseAppInfo(id, R"("appinfo" { "common" { "name" "License" "type" "DLC" } "extended" { "activationonlydlc" "1" } })");
+  };
+  auto own_content = *ParseAppInfo(2216800, R"("appinfo"
+{
+  "common" { "name" "Pack" "type" "DLC" }
+  "depots" { "2216801" { "manifests" { "public" { "gid" "3" "size" "10" "download" "5" } } } "branches" { "public" { "buildid" "1" } } }
+})");
+  assert(!own_content.depots.empty());
+  // The lender's own list, trimmed to the depots it lends: none of them here.
+  const std::vector<AppInfo> dlc_apps{license_only(2251610), license_only(2247900), license_only(2210540), own_content,
+                                      license_only(2260000)};
+  const LicensedDepots::Grant grant{{2208920, 2251610, 2210540, 2216800, 2260000}, {2208921, 2210540, 2216801}};
+  auto details = DetailsFromAppInfo(2208920, buffer, grant, "english", std::nullopt, dlc_apps);
+  assert(details.windows_installable && details.launches.size() == 1 && details.launches[0].arguments == "-uplay_steam_mode");
+  // Without that license, nothing starts.
+  const LicensedDepots::Grant game_only{{2208920}, {2208921}};
+  details = DetailsFromAppInfo(2208920, buffer, game_only, "english", std::nullopt, dlc_apps);
+  assert(!details.windows_installable);
+  // Owned, but Steam sent no details for it: it might have content, so it waits.
+  details = DetailsFromAppInfo(2208920, buffer, grant);
+  assert(!details.windows_installable);
+  // A free weekend license as well: its entry is a choice, after the default entry Play starts.
+  const LicensedDepots::Grant weekend{{2208920, 2251610, 2247900, 2253270}, {2208921}};
+  details = DetailsFromAppInfo(2208920, buffer, weekend, "english", std::nullopt, dlc_apps);
+  assert(details.launches.size() == 2 && details.launches[0].arguments == "-uplay_steam_mode" &&
+         details.launches[1].arguments == "-free 1");
+  // Installed with both content DLC: their entries join, after the game's.
+  installs::InstalledRecord record;
+  record.version = 2;
+  record.app_id = 2208920;
+  record.depots = {{2208921, 1, 2208920, 2208920}, {2210540, 2, 2210540, 2208920}, {2216801, 3, 2216800, 2208920}};
+  details = DetailsFromAppInfo(2208920, buffer, grant, "english", record, dlc_apps);
+  assert(details.launches.size() == 3 && details.launches[0].executable == "ACValhalla.exe" &&
+         details.launches[1].executable == "Extra.exe" && details.launches[2].executable == "Own.exe");
+  // Before the licenses are read, only what the install holds starts.
+  details = DetailsFromAppInfo(2208920, buffer, std::nullopt, "english", record, dlc_apps);
+  assert(details.launches.size() == 2 && details.launches[0].executable == "Extra.exe" && details.launches[1].executable == "Own.exe");
+  // A DLC the install turned off stays off, license-only or not.
+  record.depots = {{2208921, 1, 2208920, 2208920}};
+  record.excluded_dlc = {2251610};
+  details = DetailsFromAppInfo(2208920, buffer, grant, "english", record, dlc_apps);
+  assert(!details.windows_installable);
+}
+
 // The versions an install can choose, with each one's own size; the licenses filter them as they do the sizes.
 void VersionsAreOffered() {
   const std::string buffer = R"("appinfo"
@@ -1029,6 +1097,7 @@ int main() {
   SizesFollowTheContentLanguage();
   IncludedDlcIsCounted();
   LaunchesFollowInstalledDlc();
+  LaunchesFollowLicenseOnlyDlc();
   VersionsAreOffered();
   InstalledGamesCompareWithTheirRecord();
 }

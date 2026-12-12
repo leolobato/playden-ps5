@@ -191,6 +191,21 @@ AppDetails DetailsFromAppInfo(std::uint32_t id, const std::string& buffer,
   if (installed)
     for (const auto& depot : installed->depots)
       if (depot.owner != 0) startable.insert(depot.owner);
+  // A DLC with no depots anywhere is only a license, and owning it is all its entry needs (every entry of Assassin's
+  // Creed Valhalla needs its "Full Game Ownership" DLC). Only a DLC whose own details came back counts: one Steam
+  // didn't answer for may have content the install doesn't hold. One the install turned off stays off.
+  if (licensed)
+    for (const auto& launch : app->launches) {
+      if (!launch.required_dlc || *launch.required_dlc == 0) continue;
+      const auto dlc = *launch.required_dlc;
+      if (!licensed->apps.count(dlc) || startable.count(dlc) || selection.excluded_dlc.count(dlc)) continue;
+      // A depot of the game's that is the DLC's, or comes from it (its own list was trimmed to what is borrowed).
+      const bool game_depot = std::any_of(app->depots.begin(), app->depots.end(), [&](const DepotInfo& depot) {
+        return depot.dlc_app_id == dlc || depot.depot_from_app == dlc;
+      });
+      const auto info = std::find_if(dlc_apps.begin(), dlc_apps.end(), [&](const AppInfo& found) { return found.app_id == dlc; });
+      if (!game_depot && info != dlc_apps.end() && info->depots.empty()) startable.insert(dlc);
+    }
   details.windows_installable = EligibleLaunches(*app, startable, branch, &launches, &reason, &details.launches_any_branch);
   if (!details.windows_installable) details.reason = "No Windows launch configuration: " + reason;
   details.install_dir = app->install_dir;
