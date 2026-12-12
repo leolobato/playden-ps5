@@ -54,7 +54,7 @@ std::string Bytes(std::size_t size, char seed) {
 }
 
 std::vector<Item> GameItems() {
-  return {{"__Installer/installerdata.xml", kManifest, true},
+  return {{"__installer/InstallerData.xml", kManifest, true},  // a spelling of its own: found without case
           {"Bin/Game.exe", Bytes(200 * 1024, 'a'), true},
           {"data/big.pak", Bytes(900 * 1024, 'b'), true},
           {"sound/english.bin", Bytes(300 * 1024, 'c'), false},

@@ -5,6 +5,7 @@
 
 #include "homebrew/gog_icon.hpp"
 #include "ea/install_manifest.h"
+#include "ea/installer.h"
 #include "gog/dependencies.h"
 #include "gog/install_script.h"
 #include "gog/installer.h"
@@ -2427,7 +2428,8 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
   const auto locale = EaInstallLocale(*installed);
   std::string xml;
   {
-    FILE* in = std::fopen((files.root / "__Installer" / "installerdata.xml").c_str(), "rb");
+    const auto path = ea::InstallManifestPath(files.root.string());
+    FILE* in = path ? std::fopen(path->c_str(), "rb") : nullptr;
     if (!in) return {};
     xml.resize(ea::kMaxInstallManifestBytes + 1);
     xml.resize(std::fread(xml.data(), 1, xml.size(), in));
