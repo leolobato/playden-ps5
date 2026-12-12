@@ -78,6 +78,10 @@ struct HttpRequest {
   // that ignores Range answers 200 with the whole file: that body is then kept as an error's is, and the sink never
   // sees a byte of it.
   long sink_status = 0;
+  // With a body_sink: the range "<first>-<last>" the response's Content-Range must name ("bytes <first>-<last>/<total
+  // or *>", the unit in any case); empty: not checked. A response that names another range, or none, is kept as an
+  // error's is (HttpResponse::range_mismatch), and the sink never sees a byte of it.
+  std::string sink_range;
 };
 
 struct HttpTiming {
@@ -108,6 +112,8 @@ struct HttpResponse {
   std::string address;
   // The console's resolver failed or timed out before the request was sent (a DNS problem, not the server's).
   bool lookup_failed = false;
+  // A 2xx whose Content-Range is not HttpRequest::sink_range: its body was kept from the sink.
+  bool range_mismatch = false;
 
   bool ok() const { return error == HttpError::kNone; }
 };

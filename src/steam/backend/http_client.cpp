@@ -43,6 +43,8 @@ struct TransferBuffer {
   // Streaming (HttpRequest::body_sink) only.
   const std::function<bool(const std::uint8_t*, std::size_t)>* sink = nullptr;
   long sink_status = 0;  // HttpRequest::sink_status
+  const std::string* sink_range = nullptr;  // HttpRequest::sink_range, when set
+  int range_checked = 0;  // 0: not yet, 1: Content-Range names sink_range, -1: it doesn't
   const std::atomic<bool>* cancel = nullptr;
   CURL* easy = nullptr;
   std::uint64_t streamed = 0;
@@ -59,7 +61,45 @@ bool MultiplyWithin(std::size_t left, std::size_t right, std::size_t limit,
   return true;
 }
 
-// A 2xx body (only the request's sink_status, when it names one) goes to the sink, checked against the limit before
+bool AsciiEqualFold(std::string_view a, std::string_view b) {
+  if (a.size() != b.size()) return false;
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    char x = a[i], y = b[i];
+    if (x >= 'A' && x <= 'Z') x = static_cast<char>(x - 'A' + 'a');
+    if (y >= 'A' && y <= 'Z') y = static_cast<char>(y - 'A' + 'a');
+    if (x != y) return false;
+  }
+  return true;
+}
+
+// Whether a Content-Range value is "bytes <span>/<total or *>" (the unit in any case).
+bool ContentRangeIs(std::string_view value, std::string_view span) {
+  if (value.size() < 6 || !AsciiEqualFold(value.substr(0, 6), "bytes ")) return false;
+  value.remove_prefix(6);
+  if (value.size() <= span.size() || value.compare(0, span.size(), span) != 0 || value[span.size()] != '/')
+    return false;
+  const auto total = value.substr(span.size() + 1);
+  return total == "*" || (!total.empty() && total.find_first_not_of("0123456789") == std::string_view::npos);
+}
+
+// Whether the response may feed the sink as far as its range goes: one Content-Range, naming sink_range.
+bool RangeMatches(TransferBuffer& transfer) {
+  if (!transfer.sink_range) return true;
+  if (transfer.range_checked == 0) {
+    int named = 0;
+    bool matches = false;
+    for (const auto& [name, value] : transfer.response.headers)
+      if (AsciiEqualFold(name, "Content-Range")) {
+        ++named;
+        matches = ContentRangeIs(value, *transfer.sink_range);
+      }
+    transfer.range_checked = named == 1 && matches ? 1 : -1;
+    transfer.response.range_mismatch = transfer.range_checked < 0;
+  }
+  return transfer.range_checked > 0;
+}
+
+// A 2xx body (only the request's sink_status, when it names one, and only for its sink_range) goes to the sink, checked against the limit before
 // each block; any other status is buffered so the
 // caller can read the error: its first kMaxHttpStreamErrorBodyBytes, apart from max_response_bytes (which sizes the
 // 2xx body), then the transfer stops with the status kept. Headers have all arrived before the first body block.
@@ -71,7 +111,8 @@ size_t StreamBody(TransferBuffer& transfer, const char* bytes, size_t size, size
   long status = 0;
   if (curl_easy_getinfo(transfer.easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK) return 0;
   const auto* begin = reinterpret_cast<const std::uint8_t*>(bytes);
-  if (status < 200 || status > 299 || (transfer.sink_status != 0 && status != transfer.sink_status)) {
+  if (status < 200 || status > 299 || (transfer.sink_status != 0 && status != transfer.sink_status) ||
+      !RangeMatches(transfer)) {
     std::size_t length = 0;
     const std::size_t room = kMaxHttpStreamErrorBodyBytes - transfer.response.body.size();
     if (!MultiplyWithin(size, count, std::numeric_limits<std::size_t>::max(), length)) length = room + 1;
@@ -321,6 +362,7 @@ class HttpClient::Impl {
     if (streaming) {
       transfer.sink = &request.body_sink;
       transfer.sink_status = request.sink_status;
+      if (!request.sink_range.empty()) transfer.sink_range = &request.sink_range;
       transfer.cancel = &cancel;
       transfer.easy = easy;
     }
