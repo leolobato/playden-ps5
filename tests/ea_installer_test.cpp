@@ -549,6 +549,58 @@ void TestFileBecomesFolder(const fs::path& scratch) {
   CHECK(ReadFile(root / "extra/inside.bin") == new_items.back().data);
 }
 
+// An older manifest's <ignore> names the player's settings: installed once, then left as the player made them by a new
+// build, a language change, and a build that no longer has the file.
+void TestIgnoredFilesStay(const fs::path& scratch) {
+  const std::string manifest = R"(<game gameVersion="1.0" manifestVersion="3.0">
+  <contentIDs><contentID>70377</contentID></contentIDs>
+  <metadata>
+    <ignore>/Data/Config.xml</ignore>
+    <localeInfo locale="en_US"><title>Game</title><exclude>/lang/de.bin</exclude></localeInfo>
+    <localeInfo locale="de_DE"><title>Spiel</title><exclude>/lang/en.bin</exclude></localeInfo>
+  </metadata>
+</game>)";
+  const auto items = [&](std::uint32_t version, bool with_config) {
+    std::vector<Item> out = {
+        {"__Installer/installerdata.xml", manifest, true},
+        {"Game.exe", Pattern(200 * 1024, 10 + version), true},
+        {"lang/en.bin", Pattern(50 * 1024, 20), true},
+        {"lang/de.bin", Pattern(50 * 1024, 21), true},
+    };
+    if (with_config) out.push_back({"data/config.xml", Pattern(2 * 1024, 30 + version), true});
+    return out;
+  };
+  Rig rig;
+  const auto first = items(1, true);
+  rig.cdn.zip = MakeZip(first, Zip64());
+  const auto root = Fresh(scratch, "ignored");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(ReadFile(root / "data/config.xml") == first.back().data);
+  {
+    std::FILE* mine = std::fopen((root / "data/config.xml").c_str(), "wb");
+    CHECK(mine);
+    std::fputs("mine", mine);
+    std::fclose(mine);
+  }
+  // A new build changes the file in its ZIP: the player's stays.
+  const auto second = items(2, true);
+  rig.cdn.zip = MakeZip(second, Zip64());
+  rig.cdn.build = "build-2";
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(ReadFile(root / "Game.exe") == second[1].data);
+  CHECK(ReadFile(root / "data/config.xml") == "mine");
+  // Another language: still the player's.
+  CHECK(rig.Installer().Run({root.string(), "german"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "lang/de.bin"));
+  CHECK(ReadFile(root / "data/config.xml") == "mine");
+  // A build without the file doesn't delete it.
+  rig.cdn.zip = MakeZip(items(3, false), Zip64());
+  rig.cdn.build = "build-3";
+  CHECK(rig.Installer().Run({root.string(), "german"}, cancel).error == Error::kNone);
+  CHECK(ReadFile(root / "data/config.xml") == "mine");
+}
+
 void TestDamagedState(const fs::path& scratch) {
   Rig rig;
   const auto items = BuildItems(1);
@@ -615,6 +667,7 @@ int main(int argc, char** argv) {
   TestSpace(scratch);
   TestBuildAndLanguageChanges(scratch);
   TestFileBecomesFolder(scratch);
+  TestIgnoredFilesStay(scratch);
   TestDamagedState(scratch);
   TestMeasure(scratch);
   fs::remove_all(scratch);

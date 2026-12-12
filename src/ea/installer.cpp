@@ -309,6 +309,8 @@ struct Plan {
   std::uint64_t directory_size = 0;
   std::vector<std::string> folders;
   std::vector<PlanFile> files;
+  // Older manifests' <ignore> patterns: the player's files (a config) an update or a language change leaves alone.
+  std::vector<std::string> ignores;
 
   std::uint64_t InstallBytes() const {
     std::uint64_t total = 0;
@@ -330,6 +332,7 @@ std::string FormatPlan(const Plan& plan) {
   out += "z\t" + std::to_string(plan.zip_size) + "\t" + std::to_string(plan.directory_offset) + "\t" +
          std::to_string(plan.directory_size) + "\n";
   for (const auto& folder : plan.folders) out += "d\t" + folder + "\n";
+  for (const auto& pattern : plan.ignores) out += "i\t" + pattern + "\n";
   for (const auto& file : plan.files) {
     out += "e\t" + std::to_string(static_cast<int>(file.method)) + "\t" + Hex32(file.crc32) + "\t" +
            std::to_string(file.compressed_size) + "\t" + std::to_string(file.size) + "\t" +
@@ -372,6 +375,8 @@ std::optional<Plan> ReadPlan(const std::string& root) {
     } else if (f[0] == "d" && f.size() == 2) {
       if (!ZipPathAllowed(std::string(f[1]) + "/")) return std::nullopt;
       plan.folders.emplace_back(f[1]);
+    } else if (f[0] == "i" && f.size() == 2) {
+      plan.ignores.emplace_back(f[1]);
     } else if (f[0] == "e" && f.size() == 8) {
       PlanFile file;
       std::uint64_t method = 0;
@@ -1031,8 +1036,11 @@ Error MakePlan(const std::vector<ZipEntry>& entries, const ZipDirectoryLocation&
   const InstallManifest none;
   const InstallSelection selector(manifest ? *manifest : none, plan->locale);
   PatternSet deletes;
-  if (manifest)
+  if (manifest) {
     for (const auto& pattern : manifest->deletes) deletes.Add(pattern);
+    for (const auto& pattern : manifest->ignores)
+      if (!pattern.empty() && FieldAllowed(pattern)) plan->ignores.push_back(pattern);
+  }
 
   std::vector<const ZipEntry*> order;
   order.reserve(entries.size());
@@ -1272,6 +1280,24 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
       log("ea install step=plan result=protocol reason=overlapping entries");
       return finish(error);
     }
+    // A file an older manifest's <ignore> names that is already there (the player's settings, from the install this
+    // one replaces) stays as it is: the plan doesn't write it.
+    PatternSet ignored;
+    for (const auto& pattern : plan.ignores) ignored.Add(pattern);
+    if (existing)
+      for (const auto& pattern : existing->ignores) ignored.Add(pattern);
+    if (!ignored.empty()) {
+      const auto before = plan.files.size();
+      plan.files.erase(std::remove_if(plan.files.begin(), plan.files.end(),
+                                      [&](const PlanFile& file) {
+                                        struct stat st {};
+                                        return ignored.Matches(file.path) &&
+                                               ::lstat(Join(root, file.path).c_str(), &st) == 0 &&
+                                               S_ISREG(st.st_mode);
+                                      }),
+                       plan.files.end());
+      if (plan.files.size() != before) log("ea install step=plan player_files=%zu", before - plan.files.size());
+    }
     // Keep what an earlier plan finished when the new one has the same file; delete what only the old one had.
     fresh_journal = true;
     if (existing) {
@@ -1306,7 +1332,8 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         const auto lower = LowerAscii(file.path);
         if (wanted.count(lower)) continue;
         const bool written_by_old_plan = old_verified.count(index) != 0;
-        if (new_folders.count(lower) || (listed && !listed->count(lower) && written_by_old_plan))
+        if (new_folders.count(lower) ||
+            (listed && !listed->count(lower) && written_by_old_plan && !ignored.Matches(file.path)))
           RemoveGameFile(root, file.path);
       }
       log("ea install step=replan kept=%d old_build=%s", stats.kept_files.load(),
@@ -1471,13 +1498,16 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
     list += "d\t" + folder + "\n";
   }
   for (const auto& file : plan.files) list += "f\t" + file.path + "\n";
-  // The files of the install this one replaces that the plan doesn't have (the old language's) go now.
+  // The files of the install this one replaces that the plan doesn't have (the old language's) go now, apart from
+  // the player's files an <ignore> names.
   {
     std::set<std::string> wanted;
     for (const auto& file : plan.files) wanted.insert(LowerAscii(file.path));
+    PatternSet ignored;
+    for (const auto& pattern : plan.ignores) ignored.Add(pattern);
     if (const auto listed = ListedFiles(root))
       for (const auto& [lower, path] : *listed)
-        if (!wanted.count(lower)) RemoveGameFile(root, path);
+        if (!wanted.count(lower) && !ignored.Matches(path)) RemoveGameFile(root, path);
   }
   if (!SaveAtomically(Join(root, kEaFileListName), list, &err) ||
       !SaveAtomically(Join(root, kEaDonePath), plan.build_id + "\n", &err))
