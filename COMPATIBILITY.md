@@ -1,6 +1,6 @@
 # Compatibility
 
-Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-09.
+Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-12.
 
 > [!NOTE]
 > Games were checked on runtime kit **0.10**, the first stable kit, unless the Kit column names a newer one.
@@ -531,7 +531,7 @@ their reports.
 | [Hollow Knight](https://store.steampowered.com/app/367520) | ✅ Works | 0.11 | Unity · D3D11 · DXVK · 64-bit | Default settings. Menus, a new game and King's Pass with the controller. Menu buttons need a slightly longer press. | [5](https://github.com/leolobato/playden-ps5/issues?q=%22367520%22) |
 | [Hollow Knight: Silksong](https://store.steampowered.com/app/1030300) | ✅ Works | 0.29 | — | Default settings, DualSense. If the controller does nothing, Game settings › Controller = PlayStation controller. ([#138](https://github.com/leolobato/playden-ps5/issues/138), firmware 13.60; [#1058](https://github.com/leolobato/playden-ps5/issues/1058), firmware 13.60) | [9](https://github.com/leolobato/playden-ps5/issues?q=%221030300%22) |
 | [Home](https://store.steampowered.com/app/215670) | ✅ Works | 0.18 | — | Default settings, DualSense. ([#602](https://github.com/leolobato/playden-ps5/issues/602), firmware 12.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22215670%22) |
-| [Horizon Chase Turbo](https://store.steampowered.com/app/389140) | ✅ Works | 0.28 | — | Community recipe: Steam features Online. (player reports, firmware 13.60) The Epic copy stays on its loading spinner on kit 0.41. | [3](https://github.com/leolobato/playden-ps5/issues?q=%22389140%22) |
+| [Horizon Chase Turbo](https://store.steampowered.com/app/389140) | ✅ Works | 0.28 | — | Community recipe: Steam features Online. (player reports, firmware 13.60) The Epic copy works with default settings. | [3](https://github.com/leolobato/playden-ps5/issues?q=%22389140%22) |
 | [Hotline Miami 2: Wrong Number](https://store.steampowered.com/app/274170) | ✅ Works | 0.19 | — | Default settings, DualSense. ([#704](https://github.com/leolobato/playden-ps5/issues/704), firmware 11.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22274170%22) |
 | [House Flipper](https://store.steampowered.com/app/613100) | ✅ Works | 0.20 | — | Default settings, DualSense. ([#738](https://github.com/leolobato/playden-ps5/issues/738), firmware 13.60) | [2](https://github.com/leolobato/playden-ps5/issues?q=%22613100%22) |
 | [House Flipper 2](https://store.steampowered.com/app/1190970) | ✅ Works | 0.20 | — | Default settings, DualSense. Stays on a black screen for a few minutes at first start. ([#767](https://github.com/leolobato/playden-ps5/issues/767), firmware 13.60) |
