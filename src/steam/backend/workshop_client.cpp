@@ -75,6 +75,40 @@ std::string Sanitised(const proto::Field& field, std::size_t max_bytes) {
   return SanitiseWorkshopText(std::string_view(reinterpret_cast<const char*>(field.data), read), max_bytes);
 }
 
+// One PublishedFileDetails message's fields into `item`; `result` gets Steam's EResult for it (left as it is when
+// absent). `details.ok()` tells whether the message was whole.
+void ReadDetails(proto::Reader& details, WorkshopItem* item, std::uint64_t* result) {
+  proto::Field part;
+  while (details.Next(&part)) {
+    const bool varint = part.wire_type == proto::WireType::kVarint;
+    const bool bytes = part.wire_type == proto::WireType::kLengthDelimited;
+    const auto u32 = [&part] { return part.value > UINT32_MAX ? UINT32_MAX : static_cast<std::uint32_t>(part.value); };
+    switch (part.number) {
+      case 1: if (varint) *result = part.value; break;
+      case 2: if (varint) item->id = part.value; break;
+      case 3: if (part.wire_type == proto::WireType::kFixed64) item->creator = part.value; break;
+      case 5: if (varint) item->consumer_appid = u32(); break;
+      case 7: if (bytes) item->filename = Sanitised(part, kWorkshopFilenameBytes); break;
+      case 8: if (varint) item->file_size = part.value; break;
+      case 10:
+        if (bytes && part.size > 0) {
+          item->has_file_url = true;
+          if (part.size <= kMaximumUrlBytes) item->file_url = Sanitised(part, kMaximumUrlBytes);
+        }
+        break;
+      case 9: if (varint) item->preview_size = part.value; break;
+      case 11: if (bytes && part.size <= kMaximumUrlBytes) item->preview_url = Sanitised(part, kMaximumUrlBytes); break;
+      case 14: if (part.wire_type == proto::WireType::kFixed64) item->manifest = part.value; break;
+      case 16: if (bytes) item->title = Sanitised(part, kWorkshopTitleBytes); break;
+      case 19: if (varint) item->time_created = u32(); break;
+      case 20: if (varint) item->time_updated = u32(); break;
+      case 28: if (varint) item->banned = part.value != 0; break;
+      case 34: if (varint) item->file_type = u32(); break;
+      default: break;
+    }
+  }
+}
+
 std::string ErrorText(CmError error, int eresult) {
   return std::string("error=") + CmErrorName(error) + " eresult=" + std::to_string(eresult);
 }
@@ -130,35 +164,7 @@ std::optional<std::vector<WorkshopItem>> ParseWorkshopSubscriptions(const std::v
     if (!top.Submessage(field, &details)) return std::nullopt;
     WorkshopItem item;
     std::uint64_t result = 1;
-    proto::Field part;
-    while (details.Next(&part)) {
-      const bool varint = part.wire_type == proto::WireType::kVarint;
-      const bool bytes = part.wire_type == proto::WireType::kLengthDelimited;
-      const auto u32 = [&part] { return part.value > UINT32_MAX ? UINT32_MAX : static_cast<std::uint32_t>(part.value); };
-      switch (part.number) {
-        case 1: if (varint) result = part.value; break;
-        case 2: if (varint) item.id = part.value; break;
-        case 3: if (part.wire_type == proto::WireType::kFixed64) item.creator = part.value; break;
-        case 5: if (varint) item.consumer_appid = u32(); break;
-        case 7: if (bytes) item.filename = Sanitised(part, kWorkshopFilenameBytes); break;
-        case 8: if (varint) item.file_size = part.value; break;
-        case 10:
-          if (bytes && part.size > 0) {
-            item.has_file_url = true;
-            if (part.size <= kMaximumUrlBytes) item.file_url = Sanitised(part, kMaximumUrlBytes);
-          }
-          break;
-        case 9: if (varint) item.preview_size = part.value; break;
-        case 11: if (bytes && part.size <= kMaximumUrlBytes) item.preview_url = Sanitised(part, kMaximumUrlBytes); break;
-        case 14: if (part.wire_type == proto::WireType::kFixed64) item.manifest = part.value; break;
-        case 16: if (bytes) item.title = Sanitised(part, kWorkshopTitleBytes); break;
-        case 19: if (varint) item.time_created = u32(); break;
-        case 20: if (varint) item.time_updated = u32(); break;
-        case 28: if (varint) item.banned = part.value != 0; break;
-        case 34: if (varint) item.file_type = u32(); break;
-        default: break;
-      }
-    }
+    ReadDetails(details, &item, &result);
     if (!details.ok()) {
       ++count.invalid;
       continue;
@@ -255,6 +261,31 @@ std::uint32_t WorkshopDepotId(std::uint32_t app_id, std::string_view appinfo) {
   const auto depot = depots ? depots->Uint64("workshopdepot") : std::nullopt;
   if (depot && *depot != 0 && *depot <= UINT32_MAX) return static_cast<std::uint32_t>(*depot);
   return app_id;
+}
+
+std::vector<std::uint8_t> PublishedFileDetailsRequest(std::uint64_t id) {
+  proto::Writer request;
+  request.AddFixed64(1, id);
+  return request.bytes();
+}
+
+std::optional<WorkshopItem> ParsePublishedFileDetails(const std::vector<std::uint8_t>& reply, std::uint64_t id) {
+  if (id == 0 || reply.size() > kMaximumReplyBytes) return std::nullopt;
+  proto::Reader top(reply, ReplyLimits());
+  proto::Field field;
+  std::optional<WorkshopItem> found;
+  while (top.Next(&field)) {
+    if (field.number != 1 || field.wire_type != proto::WireType::kLengthDelimited) continue;
+    proto::Reader details;
+    if (!top.Submessage(field, &details)) return std::nullopt;
+    WorkshopItem item;
+    std::uint64_t result = 1;
+    ReadDetails(details, &item, &result);
+    if (!details.ok()) return std::nullopt;
+    if (item.id == id && result == 1 && !found) found = std::move(item);
+  }
+  if (!top.ok()) return std::nullopt;
+  return found;
 }
 
 }  // namespace playden::steam

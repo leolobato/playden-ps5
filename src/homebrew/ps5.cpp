@@ -58,6 +58,7 @@
 #include "steam/backend/cm_friends_source.h"
 #include "steam/backend/download_server_source.h"
 #include "steam/backend/shared_redist.h"
+#include "steam/backend/steam_input_config.h"
 #include "steam/backend/collections_client.h"
 #include "steam/backend/entitled_library.h"
 #include "steam/backend/steam_install_runner.h"
@@ -690,6 +691,11 @@ int main() {
             [&redist_cm](const playden::StoredSession& session, const std::vector<std::uint32_t>& apps,
                          const std::atomic<bool>& cancel) { return redist_cm.FetchAppInfo(session, apps, cancel); },
             redist_installer);
+        // A game's Steam Input configuration from Steam (#1500): its own CM client on the shared session, used on the
+        // runtime worker only.
+        playden::steam::CmClient steam_input_cm(paths.trust_store, library_storage);
+        steam_input_cm.SetOwner("steam-input");
+        steam_input_cm.SetSharedSession(steam_cm);
         // Per-game runtime: private bottles and PS5 titles from the admitted kit.
         // Its worker owns OWNER records, native inventory and publication.
         std::unique_ptr<playden::homebrew::RuntimeHost> runtime_host;
@@ -964,6 +970,31 @@ int main() {
             // What Playden downloads for a game's bottle (Microsoft's Visual C++ redistributable, for games that need
             // MFC): ranged HTTPS GETs on the worker, with its own client made on first use. Redirects are followed by
             // hand to other HTTPS addresses; the bytes are checked against their pinned SHA-256 afterwards.
+            // The configuration a Steam game's developer published for Steam Input (#1500), for a game that ships
+            // none: appinfo, the Workshop file's details and its download, with the session the worker read.
+            config.steam_input_config = [&steam_input_cm, client = std::make_shared<std::unique_ptr<playden::steam::HttpClient>>(),
+                                         trust = paths.trust_store](
+                                            std::uint32_t app, const rt::OnlineSession& online,
+                                            const std::atomic<bool>& cancel,
+                                            std::string* detail) -> std::optional<rt::SteamInputConfigCache> {
+                if (!*client) *client = std::make_unique<playden::steam::HttpClient>(trust);
+                playden::StoredSession session;
+                session.steam_id = online.steam_id;
+                session.account_name = online.account_name;
+                session.refresh_token = online.refresh_token;
+                if (online.cell_id) session.cell_id = online.cell_id;
+                const auto got = playden::steam::FetchSteamInputConfig(steam_input_cm, session, **client, app, cancel);
+                playden::steam::ZeroizeSecret(session.refresh_token);
+                *detail = got.detail;
+                if (got.outcome == playden::steam::SteamInputConfigOutcome::kFailed) return std::nullopt;
+                rt::SteamInputConfigCache cache;
+                if (got.outcome == playden::steam::SteamInputConfigOutcome::kFound) {
+                    cache.published_file_id = got.choice.published_file_id;
+                    cache.controller_type = got.choice.controller_type;
+                    cache.text = got.text;
+                }
+                return cache;
+            };
             config.shared_redist = [&redist_cache](std::uint32_t depot, const std::string& file_name,
                                                    const rt::OnlineSession* online, const std::atomic<bool>& cancel) {
                 using Depot = playden::homebrew::RuntimeHostConfig::SharedDepot;

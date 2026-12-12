@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -33,9 +35,32 @@ std::string SteamInputConfigPath(std::string_view manifest_vdf);
 
 // Finds the game's Steam Input action manifest (steam_input_manifest.vdf, in any case) in its install and converts
 // the configuration it names. Empty when the game has none or the map loses a stick or trigger: the emulator then
-// reports no Steam Input controller. `keep_partial` as for ConvertSteamInputConfig.
+// reports no Steam Input controller. `keep_partial` as for ConvertSteamInputConfig. `manifest_found`, when set, tells
+// whether the install has a manifest at all (it wins over a configuration from Steam, even when it converts to none).
 std::vector<SteamInputActionSet> SteamInputActionSets(const std::string& install_root,
                                                       std::vector<std::string>* lost_actions = nullptr,
-                                                      bool keep_partial = false);
+                                                      bool keep_partial = false, bool* manifest_found = nullptr);
+
+// The configuration the game's developer published on Steam, for a Steam game that ships no manifest (#1500,
+// steam/backend/steam_input_config.h), kept beside the game so later starts don't need Steam. Steam is asked again
+// after kSteamInputConfigRefreshSeconds (a game update may come with a new configuration), and the kept one stays in
+// use when that fails. That Steam lists none is kept too (published_file_id 0), asked again after
+// kSteamInputConfigRecheckSeconds.
+// "playden-steam-input 1 <published file id> <controller type> <checked, unix seconds>\n" and the configuration's text.
+inline constexpr const char* kSteamInputConfigFile = ".playden-steam-input";
+inline constexpr std::int64_t kSteamInputConfigRecheckSeconds = 7 * 24 * 60 * 60;
+inline constexpr std::int64_t kSteamInputConfigRefreshSeconds = 30 * 24 * 60 * 60;
+inline constexpr std::size_t kSteamInputConfigMaxBytes = 1u << 20;
+struct SteamInputConfigCache {
+  std::uint64_t published_file_id = 0;  // 0: Steam lists none this Playden can use
+  std::string controller_type;          // "controller_xboxone"; "-" when none
+  std::int64_t checked = 0;
+  std::string text;
+};
+// None when there is no such file, or it is damaged or larger than kSteamInputConfigMaxBytes.
+std::optional<SteamInputConfigCache> ReadSteamInputConfigCache(const std::string& install_root);
+bool WriteSteamInputConfigCache(const std::string& install_root, const SteamInputConfigCache& cache);
+// Whether Steam should be asked (again) at `now`: no cache, or one checked long enough ago (or in the future).
+bool SteamInputConfigDue(const std::optional<SteamInputConfigCache>& cache, std::int64_t now);
 
 }  // namespace playden::runtime

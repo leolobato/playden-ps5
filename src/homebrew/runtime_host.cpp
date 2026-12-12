@@ -1778,6 +1778,9 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
   }
 }
 
+// How long a failed ask for a game's Steam Input configuration waits before Play asks again.
+constexpr std::chrono::minutes kSteamInputRetryWait{10};
+
 // Steam-file step: the game's steam_api DLLs in the state its "Steam features" setting asks for, emulated
 // with its Steam app ID (SteamworksAppFor) and the signed-in account, or the game's own; then the legacy
 // steam.dll of a game from before Steamworks.
@@ -1918,14 +1921,57 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     // Game's own gives none. No sets also takes away the files an earlier start wrote.
     const auto steam_input = files.settings.values.at("steam_input").value;
     std::vector<std::string> lost_actions;
+    bool manifest_found = false;
+    const char* input_source = "game";
     if (steam_input != "off")
-      for (auto& set : rt::SteamInputActionSets(root.string(), &lost_actions, steam_input == "on"))
+      for (auto& set : rt::SteamInputActionSets(root.string(), &lost_actions, steam_input == "on", &manifest_found))
         identity.steam_input_sets.emplace_back(set.name, set.text);
+    // A Steam game that ships no manifest: the configuration its developer published on Steam (#1500), asked once and
+    // kept beside the game. A manifest the game ships always wins, even one that converts to none.
+    if (steam_input != "off" && !manifest_found && !other_store) {
+      auto cache = rt::ReadSteamInputConfigCache(root.string());
+      const auto failed = steam_input_failed_.find(steam_app.app_id);
+      const bool waits = failed != steam_input_failed_.end() &&
+                         std::chrono::steady_clock::now() - failed->second < kSteamInputRetryWait;
+      // Only for work the player started (Play, Prepare, maintenance), never for background republishing.
+      if (rt::SteamInputConfigDue(cache, static_cast<std::int64_t>(std::time(nullptr))) && config_.steam_input_config &&
+          redist_work_.downloads && !waits) {
+        if (!batch_online_session_) {
+          Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input config not asked: " +
+              (batch_online_session_loaded_ ? "not signed in to Steam" : "the session was not read for this work"));
+        } else {
+          std::string detail;
+          auto fetched = config_.steam_input_config(steam_app.app_id, *batch_online_session_, cancel_downloads_, &detail);
+          if (fetched) {
+            fetched->checked = static_cast<std::int64_t>(std::time(nullptr));
+            const bool kept = rt::WriteSteamInputConfigCache(root.string(), *fetched);
+            Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input config from steam: " +
+                (fetched->published_file_id ? "file=" + std::to_string(fetched->published_file_id) + " type=" +
+                                                  fetched->controller_type
+                                            : std::string("none")) +
+                " " + detail + (kept ? "" : " cache=write-failed"));
+            cache = std::move(fetched);
+            steam_input_failed_.erase(steam_app.app_id);
+          } else {
+            steam_input_failed_[steam_app.app_id] = std::chrono::steady_clock::now();
+            Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input config from steam failed: " +
+                detail + (cache ? " kept=1" : ""));
+          }
+        }
+      }
+      if (cache && cache->published_file_id != 0) {
+        input_source = "steam";
+        std::string_view text(cache->text);
+        while (!text.empty() && text.back() == '\0') text.remove_suffix(1);
+        for (auto& set : rt::ConvertSteamInputConfig(text, &lost_actions, steam_input == "on"))
+          identity.steam_input_sets.emplace_back(set.name, set.text);
+      }
+    }
     if (steam_input == "off") {
       Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input off: settings");
     } else if (!identity.steam_input_sets.empty()) {
       Log("steamworks app=" + std::to_string(record.runtime_number) +
-          " steam input action sets=" + std::to_string(identity.steam_input_sets.size()) +
+          " steam input action sets=" + std::to_string(identity.steam_input_sets.size()) + " source=" + input_source +
           (lost_actions.empty() ? std::string() : " lost=" + std::to_string(lost_actions.size()) + " kept=settings"));
     } else if (!lost_actions.empty()) {
       std::string lost;

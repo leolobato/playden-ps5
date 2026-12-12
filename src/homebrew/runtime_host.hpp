@@ -19,6 +19,7 @@
 #include "runtime/publisher_pack.h"
 #include "runtime/recipe_choice.h"
 #include "runtime/redist_install.h"
+#include "runtime/steam_input.h"
 #include "library/play_history.h"
 
 #include <algorithm>
@@ -182,6 +183,15 @@ struct RuntimeHostConfig {
   // game that checks one before it starts (Black Mesa). Nullopt: no license read of this account yet, so the
   // saved list stands.
   std::function<std::optional<std::vector<std::uint32_t>>(std::uint64_t steam_id)> owned_sdk_apps;
+  // A Steam game's Steam Input configuration as its developer published it on Steam (#1500,
+  // steam/backend/steam_input_config.h), for a game that ships no action manifest: asked at a start of the game with
+  // Steam features = Offline emulation and kept beside it (runtime::kSteamInputConfigFile), so later starts work
+  // offline. Worker only, with the session the worker read before its hold; it should give up soon after cancel.
+  // Nullopt: Steam couldn't be asked or the file didn't arrive (why in `detail`); published_file_id 0: the game has
+  // none Playden can use. Empty: such games get no configuration.
+  std::function<std::optional<runtime::SteamInputConfigCache>(std::uint32_t app_id, const runtime::OnlineSession& session,
+                                                              const std::atomic<bool>& cancel, std::string* detail)>
+      steam_input_config;
   // One ranged HTTPS GET for what Playden downloads for a game's bottle: Microsoft's Visual C++ redistributable,
   // for a game whose files import MFC (runtime/redist_install.h). Runs on the worker, only for work the player
   // started (Play, Prepare, maintenance), never at start-up; it should give up soon after cancel turns true
@@ -1482,6 +1492,9 @@ class RuntimeHost {
   // When each redistributable's download last failed (worker only): a preparation runs its steps more than once,
   // and Play shouldn't wait for a network that just failed.
   std::map<std::string, std::chrono::steady_clock::time_point> redist_download_failed_;
+  // When asking Steam for a game's Steam Input configuration last failed (worker only), by Steam app: not asked again
+  // within kSteamInputRetryWait, so a Steam that doesn't answer delays one Play, not each one.
+  std::map<std::uint32_t, std::chrono::steady_clock::time_point> steam_input_failed_;
   // A publisher's own files whose download failed (stage manifest "vendor"): when, and why. Not tried again within
   // redist_retry_wait.
   std::map<runtime::Publisher, std::pair<std::chrono::steady_clock::time_point, std::string>> vendor_download_failed_;

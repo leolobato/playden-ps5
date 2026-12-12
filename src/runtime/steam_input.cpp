@@ -3,11 +3,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "runtime/steam_input.h"
 
+#include "runtime/steamworks.h"
 #include "steam/backend/vdf.h"
 
 #include <algorithm>
 #include <cerrno>
+#include <climits>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <filesystem>
 #include <map>
 #include <optional>
@@ -181,7 +185,8 @@ bool ButtonMode(const std::string& mode) {
 
 // Whole regular file, not through a link, at most limit bytes.
 std::optional<std::string> ReadFile(const fs::path& path, std::size_t limit) {
-  const int file = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  // Non-blocking: a FIFO or device under the name fails the regular-file check instead of holding the worker in open().
+  const int file = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
   if (file < 0) return std::nullopt;
   struct stat info {};
   std::optional<std::string> out;
@@ -311,11 +316,15 @@ std::string SteamInputConfigPath(std::string_view manifest_vdf) {
 }
 
 std::vector<SteamInputActionSet> SteamInputActionSets(const std::string& install_root,
-                                                      std::vector<std::string>* lost_actions, bool keep_partial) {
+                                                      std::vector<std::string>* lost_actions, bool keep_partial,
+                                                      bool* manifest_found) {
   if (lost_actions) lost_actions->clear();
+  if (manifest_found) *manifest_found = false;
   std::size_t entries = 0;
   fs::path manifest_path;
   FindManifest(fs::path(install_root), 0, &entries, &manifest_path);
+  // A walk cut short at kMaxEntries proves nothing: the game may ship one further on, and that one would win.
+  if (manifest_found) *manifest_found = !manifest_path.empty() || entries > kMaxEntries;
   if (manifest_path.empty()) return {};
   const auto manifest = ReadFile(manifest_path, kMaxVdfFileBytes);
   if (!manifest) return {};
@@ -339,6 +348,50 @@ std::vector<SteamInputActionSet> SteamInputActionSets(const std::string& install
   std::string_view view(*text);
   while (!view.empty() && view.back() == '\0') view.remove_suffix(1);
   return ConvertSteamInputConfig(view, lost_actions, keep_partial);
+}
+
+std::optional<SteamInputConfigCache> ReadSteamInputConfigCache(const std::string& install_root) {
+  const auto bytes = ReadFile(fs::path(install_root) / kSteamInputConfigFile, kSteamInputConfigMaxBytes + 256);
+  if (!bytes) return std::nullopt;
+  const auto end = bytes->find('\n');
+  if (end == std::string::npos) return std::nullopt;
+  const auto words = Tokens(std::string_view(*bytes).substr(0, end));
+  if (words.size() != 5 || words[0] != "playden-steam-input" || words[1] != "1") return std::nullopt;
+  const auto number = [](const std::string& text) -> std::optional<std::uint64_t> {
+    if (text.empty() || text.size() > 20 || text.find_first_not_of("0123456789") != std::string::npos) return std::nullopt;
+    errno = 0;
+    char* stop = nullptr;
+    const auto value = std::strtoull(text.c_str(), &stop, 10);
+    if (errno != 0 || !stop || *stop != '\0') return std::nullopt;
+    return value;
+  };
+  const auto id = number(words[2]);
+  const auto checked = number(words[4]);
+  if (!id || !checked || *checked > static_cast<std::uint64_t>(INT64_MAX)) return std::nullopt;
+  SteamInputConfigCache cache;
+  cache.published_file_id = *id;
+  cache.controller_type = words[3];
+  cache.checked = static_cast<std::int64_t>(*checked);
+  cache.text = bytes->substr(end + 1);
+  if (cache.text.size() > kSteamInputConfigMaxBytes) return std::nullopt;
+  if (cache.published_file_id != 0 && cache.text.empty()) return std::nullopt;
+  return cache;
+}
+
+bool WriteSteamInputConfigCache(const std::string& install_root, const SteamInputConfigCache& cache) {
+  if (cache.text.size() > kSteamInputConfigMaxBytes || cache.checked < 0) return false;
+  std::string type = cache.published_file_id ? cache.controller_type : "-";
+  if (type.empty() || type.find_first_of(" \t\r\n") != std::string::npos) return false;
+  const std::string head = "playden-steam-input 1 " + std::to_string(cache.published_file_id) + " " + type + " " +
+                           std::to_string(cache.checked) + "\n";
+  return WriteFileAtomically(fs::path(install_root) / kSteamInputConfigFile,
+                             head + (cache.published_file_id ? cache.text : std::string()), 0644);
+}
+
+bool SteamInputConfigDue(const std::optional<SteamInputConfigCache>& cache, std::int64_t now) {
+  if (!cache) return true;
+  const auto wait = cache->published_file_id != 0 ? kSteamInputConfigRefreshSeconds : kSteamInputConfigRecheckSeconds;
+  return now < cache->checked || now - cache->checked >= wait;
 }
 
 }  // namespace playden::runtime

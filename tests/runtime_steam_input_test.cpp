@@ -6,6 +6,7 @@
 #include <fstream>
 #include <sstream>
 #include <string>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <vector>
 
@@ -362,9 +363,17 @@ fs::path TempRoot(const char* name) {
 
 void TestFindsManifestInInstall() {
   const auto root = TempRoot("playden-steam-input");
-  CHECK(SteamInputActionSets(root.string()).empty());
+  bool found = true;
+  CHECK(SteamInputActionSets(root.string(), nullptr, false, &found).empty());
+  CHECK(!found);
+  // A FIFO where the cache would be is refused at once, never waited on.
+  CHECK(::mkfifo((root / kSteamInputConfigFile).c_str(), 0644) == 0);
+  CHECK(!ReadSteamInputConfigCache(root.string()));
+  fs::remove(root / kSteamInputConfigFile);
   Write(root / "GAMEDATA" / "INPUT" / "STEAM_INPUT_MANIFEST.VDF", kManifest);
-  CHECK(SteamInputActionSets(root.string()).empty());  // the configuration it names isn't there yet
+  // The configuration it names isn't there yet; the manifest still counts (it wins over one from Steam).
+  CHECK(SteamInputActionSets(root.string(), nullptr, false, &found).empty());
+  CHECK(found);
   Write(root / "GAMEDATA" / "INPUT" / "configs" / "controller_xboxone.vdf", kConfig);
   const auto sets = SteamInputActionSets(root.string());
   CHECK(sets.size() == 2);
@@ -384,6 +393,43 @@ void TestFindsManifestInInstall() {
   fs::remove_all(root);
 }
 
+// The configuration Playden fetched from Steam for a game that ships no manifest (#1500), kept beside the game.
+void TestKeepsConfigFromSteam() {
+  const auto root = TempRoot("playden-steam-input-cache");
+  CHECK(!ReadSteamInputConfigCache(root.string()));
+  CHECK(SteamInputConfigDue(std::nullopt, 1000));
+  SteamInputConfigCache found;
+  found.published_file_id = 2249297099ull;
+  found.controller_type = "controller_xboxone";
+  found.checked = 1000;
+  found.text = kConfig;
+  CHECK(WriteSteamInputConfigCache(root.string(), found));
+  const auto read = ReadSteamInputConfigCache(root.string());
+  CHECK(read && read->published_file_id == 2249297099ull && read->controller_type == "controller_xboxone" &&
+        read->checked == 1000 && read->text == kConfig);
+  // A configuration is used as kept, and Steam is asked again a month later; it converts as a shipped one does.
+  CHECK(!SteamInputConfigDue(read, 1000 + 60));
+  CHECK(SteamInputConfigDue(read, 1000 + kSteamInputConfigRefreshSeconds));
+  CHECK(ConvertSteamInputConfig(read->text).size() == 2);
+  // None from Steam: asked again a week later (or when the clock went back).
+  SteamInputConfigCache none;
+  none.checked = 5000;
+  CHECK(WriteSteamInputConfigCache(root.string(), none));
+  const auto empty = ReadSteamInputConfigCache(root.string());
+  CHECK(empty && empty->published_file_id == 0 && empty->controller_type == "-" && empty->text.empty());
+  CHECK(!SteamInputConfigDue(empty, 5000 + 60));
+  CHECK(SteamInputConfigDue(empty, 5000 + kSteamInputConfigRecheckSeconds));
+  CHECK(SteamInputConfigDue(empty, 4000));
+  // A damaged file reads as none, so Steam is asked again.
+  Write(root / kSteamInputConfigFile, "playden-steam-input 1 12 controller_xboxone\n");
+  CHECK(!ReadSteamInputConfigCache(root.string()));
+  Write(root / kSteamInputConfigFile, "playden-steam-input 1 12 controller_xboxone 7\n");  // a file with no text
+  CHECK(!ReadSteamInputConfigCache(root.string()));
+  Write(root / kSteamInputConfigFile, "something else 1 12 controller_xboxone 7\nx");
+  CHECK(!ReadSteamInputConfigCache(root.string()));
+  fs::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
@@ -392,6 +438,7 @@ int main() {
   TestRejectsOtherText();
   TestPicksXboxConfig();
   TestFindsManifestInInstall();
+  TestKeepsConfigFromSteam();
   std::puts("runtime_steam_input: ok");
   return 0;
 }

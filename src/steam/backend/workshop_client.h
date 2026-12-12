@@ -104,4 +104,11 @@ WorkshopSubscriptions FetchWorkshopSubscriptions(CmClient& client, const StoredS
 // app ID itself (as DepotDownloader). `appinfo` is the app's PICS text VDF.
 std::uint32_t WorkshopDepotId(std::uint32_t app_id, std::string_view appinfo);
 
+// PublishedFile.GetDetails#1 for one item, of any app (#1500: a game's Steam Input configuration is a file of Steam's
+// own controller-configuration app). The request body, and the item's details from the answer: none when the answer
+// is damaged, doesn't describe `id`, or Steam's result for it isn't OK.
+inline constexpr char kPublishedFileDetailsMethod[] = "PublishedFile.GetDetails#1";
+std::vector<std::uint8_t> PublishedFileDetailsRequest(std::uint64_t id);
+std::optional<WorkshopItem> ParsePublishedFileDetails(const std::vector<std::uint8_t>& reply, std::uint64_t id);
+
 }  // namespace playden::steam

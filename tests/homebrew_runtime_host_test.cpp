@@ -2176,7 +2176,11 @@ void PreparesGameWithoutShippedRecipe() {
   config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
   unsigned uuids = 0;
   config.uuid = [&uuids]() -> std::optional<std::string> {
-    ++uuids; return std::string("00000000-0000-4000-8000-00000000000") + std::to_string(uuids);
+    // Twelve digits, zero-padded: this test starts the game more than nine times.
+    ++uuids;
+    char tail[16];
+    std::snprintf(tail, sizeof tail, "%012u", uuids);
+    return std::string("00000000-0000-4000-8000-") + tail;
   };
   config.unix_time = [] { return std::int64_t{1760000000}; };
   config.session_data_root = fixture.root / "data";
@@ -2279,6 +2283,21 @@ void PreparesGameWithoutShippedRecipe() {
     session.refresh_token = "eyJ.token";
     session.login_id = 5;
     return session;
+  };
+  // The configuration the game's developer published on Steam (#1500): asked only for a game that ships no manifest.
+  std::vector<std::pair<std::uint32_t, std::uint64_t>> steam_input_asked;
+  config.steam_input_config = [&steam_input_asked](std::uint32_t app, const OnlineSession& session,
+                                                   const std::atomic<bool>&,
+                                                   std::string* detail) -> std::optional<SteamInputConfigCache> {
+    steam_input_asked.emplace_back(app, session.steam_id);
+    *detail = "bytes=1";
+    SteamInputConfigCache cache;
+    cache.published_file_id = 2249297099ull;
+    cache.controller_type = "controller_xboxone";
+    cache.text = "\"controller_mappings\" { \"actions\" { \"walk\" { } }\n"
+                 "\"group\" { \"id\" \"0\" \"mode\" \"joystick_move\" \"gameactions\" { \"walk\" \"move\" } }\n"
+                 "\"preset\" { \"id\" \"0\" \"name\" \"walk\" \"group_source_bindings\" { \"0\" \"joystick active\" } } }\n";
+    return cache;
   };
   CHECK(chmod(game.c_str(), 0755) == 0);
   RuntimePrepareRequest request{4242, "/data/homebrew/FAKE77031/games/4242", "internal", "Example Game"};
@@ -2535,7 +2554,7 @@ void PreparesGameWithoutShippedRecipe() {
   host.Play(4242);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
   CHECK(Read(game / "Bin/steam_settings/controller/drive.txt") == "steer=LJOY=joystick_move\n");
-  CHECK(logged("steamworks app=4242 steam input action sets=1 lost=1 kept=settings"));
+  CHECK(logged("steamworks app=4242 steam input action sets=1 source=game lost=1 kept=settings"));
   CHECK(host.Handoff());
   const auto second = launches.back().second[0].substr(std::strlen("session="));
   auto second_record = [&](const std::string& phase) {
@@ -2546,6 +2565,38 @@ void PreparesGameWithoutShippedRecipe() {
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kRunning; }, 30);
   Write(sessions / (second + ".json"), second_record("exited"), 0600);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kExited; }, 30);
+  // The game shipped a manifest, so Steam was never asked. Without one, Play takes the configuration its developer
+  // published on Steam, once, and keeps it beside the game; the next Play reads it from there (#1500).
+  CHECK(steam_input_asked.empty());
+  const auto manifest_text = Read(game / "Input/steam_input_manifest.vdf");
+  fs::remove(game / "Input/steam_input_manifest.vdf");
+  saved_settings.clear();
+  const auto run_to_exit = [&] {
+    CHECK(host.Handoff());
+    const auto id = launches.back().second[0].substr(std::strlen("session="));
+    auto record_of = [&](const std::string& phase) {
+      auto text = record(phase);
+      return text.replace(text.find(session), session.size(), id);
+    };
+    Write(sessions / (id + ".json"), record_of("running"), 0600);
+    WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kRunning; }, 30);
+    Write(sessions / (id + ".json"), record_of("exited"), 0600);
+    WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kExited; }, 30);
+  };
+  for (int start = 0; start < 2; ++start) {
+    host.Play(4242);
+    WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
+    CHECK(Read(game / "Bin/steam_settings/controller/walk.txt") == "move=LJOY=joystick_move\n");
+    CHECK(!fs::exists(game / "Bin/steam_settings/controller/drive.txt"));
+    CHECK(steam_input_asked.size() == 1 &&
+          steam_input_asked[0] == std::make_pair(std::uint32_t{4242}, std::uint64_t{76561198000000001ull}));
+    run_to_exit();
+  }
+  CHECK(logged("steamworks app=4242 steam input config from steam: file=2249297099 type=controller_xboxone bytes=1"));
+  CHECK(logged("steamworks app=4242 steam input action sets=1 source=steam"));
+  const auto kept_config = ReadSteamInputConfigCache(game.string());
+  CHECK(kept_config && kept_config->published_file_id == 2249297099ull && kept_config->text.find("walk") != std::string::npos);
+  Write(game / "Input/steam_input_manifest.vdf", manifest_text, 0644);
   saved_settings = {{"steam_input", "off"}};
   host.Play(4242);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
