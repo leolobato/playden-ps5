@@ -601,6 +601,28 @@ void TestIgnoredFilesStay(const fs::path& scratch) {
   CHECK(ReadFile(root / "data/config.xml") == "mine");
 }
 
+// installerdata.xml is found whatever its case, as the drive spells it, and never through a symlink.
+void TestFindsInstallManifest(const fs::path& scratch) {
+  const auto root = Fresh(scratch, "manifest-path");
+  CHECK(!InstallManifestPath(root.string()));
+  fs::create_directories(root / "__installer");
+  CHECK(!InstallManifestPath(root.string()));
+  { std::ofstream(root / "__installer/InstallerData.xml") << "<x/>"; }
+  CHECK(InstallManifestPath(root.string()) == std::optional<std::string>((root / "__installer/InstallerData.xml").string()));
+  fs::remove(root / "__installer/InstallerData.xml");
+  fs::create_directories(root / "__installer/InstallerData.xml");
+  CHECK(!InstallManifestPath(root.string()));
+  fs::remove_all(root / "__installer");
+  fs::create_directories(root / "real");
+  { std::ofstream(root / "real/installerdata.xml") << "<x/>"; }
+  fs::create_directory_symlink(root / "real", root / "__Installer");
+  CHECK(!InstallManifestPath(root.string()));
+  fs::remove(root / "__Installer");
+  fs::create_directories(root / "__Installer");
+  fs::create_symlink(root / "real/installerdata.xml", root / "__Installer/installerdata.xml");
+  CHECK(!InstallManifestPath(root.string()));
+}
+
 void TestDamagedState(const fs::path& scratch) {
   Rig rig;
   const auto items = BuildItems(1);
@@ -668,6 +690,7 @@ int main(int argc, char** argv) {
   TestBuildAndLanguageChanges(scratch);
   TestFileBecomesFolder(scratch);
   TestIgnoredFilesStay(scratch);
+  TestFindsInstallManifest(scratch);
   TestDamagedState(scratch);
   TestMeasure(scratch);
   fs::remove_all(scratch);

@@ -12310,8 +12310,8 @@ void EaInstallWritesTouchupRegistry() {
   pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
   pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
   Write(root / "Game.exe", pe, 0644);
-  fs::create_directories(root / "__Installer");
-  Write(root / "__Installer/installerdata.xml", R"(<?xml version="1.0" encoding="utf-8"?>
+  fs::create_directories(root / "__installer");  // found without case
+  Write(root / "__installer/InstallerData.xml", R"(<?xml version="1.0" encoding="utf-8"?>
 <DiPManifest version="4.0">
   <contentIDs><contentID>1039093</contentID></contentIDs>
   <runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Synthetic\Game\Install Dir]Game.exe</filePath></launcher></runtime>

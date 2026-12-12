@@ -522,8 +522,9 @@ installs::InstallRunner::Result EaInstallRunner::Finish(const GameId& id, const 
   // The installed build's own manifest: its content IDs, and its program when the catalog names none.
   ea::InstallManifest manifest;
   bool have_manifest = false;
-  if (const auto xml = ReadSmallFile(root + "/__Installer/installerdata.xml", ea::kMaxInstallManifestBytes))
-    have_manifest = ea::ParseInstallManifest(*xml, &manifest);
+  if (const auto path = ea::InstallManifestPath(root))
+    if (const auto xml = ReadSmallFile(*path, ea::kMaxInstallManifestBytes))
+      have_manifest = ea::ParseInstallManifest(*xml, &manifest);
 
   installs::EaRecord record;
   record.offer_id = offer.offer_id;
