@@ -231,6 +231,19 @@ void RemoveGameFile(const std::string& root, const std::string& relative) {
   ::unlink(Join(root, relative).c_str());
 }
 
+// After the game file `relative` went: the folders on its way that are now empty, deepest first, up to one that
+// `keep` (lower-cased paths) names or that holds something else. A language change leaves no empty folder behind.
+void RemoveEmptyFolders(const std::string& root, const std::string& relative, const std::set<std::string>& keep) {
+  if (!ZipPathAllowed(relative)) return;
+  for (auto slash = relative.rfind('/'); slash != std::string::npos && slash > 0; slash = relative.rfind('/', slash - 1)) {
+    const auto folder = relative.substr(0, slash);
+    if (keep.count(LowerAscii(folder))) return;
+    struct stat st {};
+    if (::lstat(Join(root, folder).c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || ::rmdir(Join(root, folder).c_str()) != 0)
+      return;
+  }
+}
+
 // The files a finished install's list (kEaFileListName) names, by their lower-cased path; none without a list, and
 // nothing when a list is there but can't be read (then no file of the installed game may be deleted).
 std::optional<std::map<std::string, std::string>> ListedFiles(const std::string& root) {
@@ -309,6 +322,8 @@ struct Plan {
   std::uint64_t directory_size = 0;
   std::vector<std::string> folders;
   std::vector<PlanFile> files;
+  // Older manifests' <ignore> patterns: the player's files (a config) an update or a language change leaves alone.
+  std::vector<std::string> ignores;
 
   std::uint64_t InstallBytes() const {
     std::uint64_t total = 0;
@@ -330,6 +345,7 @@ std::string FormatPlan(const Plan& plan) {
   out += "z\t" + std::to_string(plan.zip_size) + "\t" + std::to_string(plan.directory_offset) + "\t" +
          std::to_string(plan.directory_size) + "\n";
   for (const auto& folder : plan.folders) out += "d\t" + folder + "\n";
+  for (const auto& pattern : plan.ignores) out += "i\t" + pattern + "\n";
   for (const auto& file : plan.files) {
     out += "e\t" + std::to_string(static_cast<int>(file.method)) + "\t" + Hex32(file.crc32) + "\t" +
            std::to_string(file.compressed_size) + "\t" + std::to_string(file.size) + "\t" +
@@ -372,6 +388,8 @@ std::optional<Plan> ReadPlan(const std::string& root) {
     } else if (f[0] == "d" && f.size() == 2) {
       if (!ZipPathAllowed(std::string(f[1]) + "/")) return std::nullopt;
       plan.folders.emplace_back(f[1]);
+    } else if (f[0] == "i" && f.size() == 2) {
+      plan.ignores.emplace_back(f[1]);
     } else if (f[0] == "e" && f.size() == 8) {
       PlanFile file;
       std::uint64_t method = 0;
@@ -567,7 +585,8 @@ bool MissingRange(long status) { return status == 404 || status == 416; }
 steam::HttpRequest RangeRequest(std::string url, std::uint64_t offset, std::uint64_t size) {
   steam::HttpRequest request;
   request.url = std::move(url);
-  request.headers.emplace_back("Range", "bytes=" + std::to_string(offset) + "-" + std::to_string(offset + size - 1));
+  request.sink_range = std::to_string(offset) + "-" + std::to_string(offset + size - 1);
+  request.headers.emplace_back("Range", "bytes=" + request.sink_range);
   request.timeout_ms = 0;
   request.connect_timeout_ms = kConnectTimeoutMs;
   request.stall_timeout_ms = kStallTimeoutMs;
@@ -623,7 +642,8 @@ Error FetchRange(EaInstaller::Hooks& hooks, Transport& transport, SharedLink& li
       continue;
     }
     if (MissingRange(status)) return Error::kNoBuild;
-    if (++attempts >= kAttemptsWithoutProgress) return status == 200 ? Error::kProtocol : Error::kNetwork;
+    if (++attempts >= kAttemptsWithoutProgress)
+      return status == 200 || response.range_mismatch ? Error::kProtocol : Error::kNetwork;
     ++stats.retries;
     hooks.pause(kRetryPauseMs * static_cast<std::uint32_t>(attempts), cancel);
   }
@@ -776,16 +796,18 @@ class JobReader {
         if (refreshed != Link::Status::kOk) return Stop(FromLink(refreshed));
         continue;
       }
-      // A timeout, a dropped connection, a 5xx or 429, a 200 for the whole file, or a body cut short: try again
-      // from where the bytes stopped.
+      // A timeout, a dropped connection, a 5xx or 429, a 200 for the whole file, a 206 for another range, or a body
+      // cut short: try again from where the bytes stopped.
+      const char* error = !response.ok() ? steam::HttpErrorName(response.error)
+                          : response.range_mismatch ? "range"
+                                                    : "status";
       if (++attempts >= kAttemptsWithoutProgress) {
-        s_.log("ea install step=download result=network status=%ld error=%s", status,
-               response.ok() ? "status" : steam::HttpErrorName(response.error));
-        return Stop(status == 200 ? Error::kProtocol : Error::kNetwork);
+        s_.log("ea install step=download result=network status=%ld error=%s", status, error);
+        return Stop(status == 200 || response.range_mismatch ? Error::kProtocol : Error::kNetwork);
       }
       ++s_.stats.retries;
-      s_.log("ea install step=download result=retry status=%ld error=%s attempt=%d moved=%d", status,
-             response.ok() ? "status" : steam::HttpErrorName(response.error), attempts, pos_ > before ? 1 : 0);
+      s_.log("ea install step=download result=retry status=%ld error=%s attempt=%d moved=%d", status, error, attempts,
+             pos_ > before ? 1 : 0);
       s_.hooks.pause(kRetryPauseMs * static_cast<std::uint32_t>(attempts), s_.stop);
     }
     return Error::kNone;
@@ -1027,8 +1049,11 @@ Error MakePlan(const std::vector<ZipEntry>& entries, const ZipDirectoryLocation&
   const InstallManifest none;
   const InstallSelection selector(manifest ? *manifest : none, plan->locale);
   PatternSet deletes;
-  if (manifest)
+  if (manifest) {
     for (const auto& pattern : manifest->deletes) deletes.Add(pattern);
+    for (const auto& pattern : manifest->ignores)
+      if (!pattern.empty() && FieldAllowed(pattern)) plan->ignores.push_back(pattern);
+  }
 
   std::vector<const ZipEntry*> order;
   order.reserve(entries.size());
@@ -1136,6 +1161,36 @@ EaInstaller::Survey EaInstaller::Measure(const std::string& language, const std:
   out.error = Error::kNone;
   log("ea install step=measure result=ok files=%zu languages=%zu", entries.size(), out.languages.size());
   return out;
+}
+
+namespace {
+
+// The entry of `folder` named `wanted` (lower case) without case, when it is of `type` (S_IFDIR, S_IFREG).
+std::optional<std::string> FindEntryNoCase(const std::string& folder, std::string_view wanted, mode_t type) {
+  DIR* dir = ::opendir(folder.c_str());
+  if (!dir) return std::nullopt;
+  std::optional<std::string> found;
+  while (const dirent* entry = ::readdir(dir)) {
+    const std::string name = entry->d_name;
+    if (LowerAscii(name) != wanted) continue;
+    struct stat st {};
+    if (::lstat((folder + "/" + name).c_str(), &st) == 0 && (st.st_mode & S_IFMT) == type) {
+      found = name;
+      break;
+    }
+  }
+  ::closedir(dir);
+  return found;
+}
+
+}  // namespace
+
+std::optional<std::string> InstallManifestPath(const std::string& root) {
+  const auto folder = FindEntryNoCase(root, "__installer", S_IFDIR);
+  if (!folder) return std::nullopt;
+  const auto file = FindEntryNoCase(Join(root, *folder), "installerdata.xml", S_IFREG);
+  if (!file) return std::nullopt;
+  return Join(root, *folder) + "/" + *file;
 }
 
 const char* EaInstallErrorName(Error error) {
@@ -1268,6 +1323,24 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
       log("ea install step=plan result=protocol reason=overlapping entries");
       return finish(error);
     }
+    // A file an older manifest's <ignore> names that is already there (the player's settings, from the install this
+    // one replaces) stays as it is: the plan doesn't write it.
+    PatternSet ignored;
+    for (const auto& pattern : plan.ignores) ignored.Add(pattern);
+    if (existing)
+      for (const auto& pattern : existing->ignores) ignored.Add(pattern);
+    if (!ignored.empty()) {
+      const auto before = plan.files.size();
+      plan.files.erase(std::remove_if(plan.files.begin(), plan.files.end(),
+                                      [&](const PlanFile& file) {
+                                        struct stat st {};
+                                        return ignored.Matches(file.path) &&
+                                               ::lstat(Join(root, file.path).c_str(), &st) == 0 &&
+                                               S_ISREG(st.st_mode);
+                                      }),
+                       plan.files.end());
+      if (plan.files.size() != before) log("ea install step=plan player_files=%zu", before - plan.files.size());
+    }
     // Keep what an earlier plan finished when the new one has the same file; delete what only the old one had.
     fresh_journal = true;
     if (existing) {
@@ -1302,8 +1375,11 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         const auto lower = LowerAscii(file.path);
         if (wanted.count(lower)) continue;
         const bool written_by_old_plan = old_verified.count(index) != 0;
-        if (new_folders.count(lower) || (listed && !listed->count(lower) && written_by_old_plan))
+        if (new_folders.count(lower) ||
+            (listed && !listed->count(lower) && written_by_old_plan && !ignored.Matches(file.path))) {
           RemoveGameFile(root, file.path);
+          RemoveEmptyFolders(root, file.path, new_folders);
+        }
       }
       log("ea install step=replan kept=%d old_build=%s", stats.kept_files.load(),
           existing->build_id == plan.build_id ? "same" : "other");
@@ -1467,13 +1543,21 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
     list += "d\t" + folder + "\n";
   }
   for (const auto& file : plan.files) list += "f\t" + file.path + "\n";
-  // The files of the install this one replaces that the plan doesn't have (the old language's) go now.
+  // The files of the install this one replaces that the plan doesn't have (the old language's) go now, apart from
+  // the player's files an <ignore> names.
   {
     std::set<std::string> wanted;
     for (const auto& file : plan.files) wanted.insert(LowerAscii(file.path));
+    PatternSet ignored;
+    for (const auto& pattern : plan.ignores) ignored.Add(pattern);
+    std::set<std::string> kept_folders;
+    for (const auto& folder : folders) kept_folders.insert(LowerAscii(folder));
     if (const auto listed = ListedFiles(root))
       for (const auto& [lower, path] : *listed)
-        if (!wanted.count(lower)) RemoveGameFile(root, path);
+        if (!wanted.count(lower) && !ignored.Matches(path)) {
+          RemoveGameFile(root, path);
+          RemoveEmptyFolders(root, path, kept_folders);
+        }
   }
   if (!SaveAtomically(Join(root, kEaFileListName), list, &err) ||
       !SaveAtomically(Join(root, kEaDonePath), plan.build_id + "\n", &err))

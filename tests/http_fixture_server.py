@@ -89,6 +89,17 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self.send_header("Connection", "close")
             self.end_headers()
             self.wfile.write(body)
+        elif self.path.startswith("/range/"):
+            # /range/<content-range value or "none">: a 206 with that Content-Range and a 4 KiB body.
+            body = pattern(4096)
+            named = self.path[len("/range/"):].replace("%20", " ")
+            self.send_response(206)
+            if named != "none":
+                self.send_header("Content-Range", named)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path.startswith("/stream-403/"):
             body = pattern(int(self.path[len("/stream-403/"):]))
             self._stream(403, len(body), ((body[start:start + STREAM_BLOCK], 0)

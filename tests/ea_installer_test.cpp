@@ -96,6 +96,7 @@ struct Cdn {
   int expire_after_requests = -1;          // then every address given so far expires (403)
   int expired_below = 0;
   int ignore_range_times = 0;              // answer 200 (whole file) this many times
+  int shift_range_times = 0;               // answer a 206 for the range one byte off this many times
   int corrupt_times = 0;                   // flip a byte of the next responses that carry big.pak's data
   std::uint64_t corrupt_offset = 0;
   bool always_down = false;
@@ -143,6 +144,12 @@ struct Cdn {
       first = std::stoull(range.substr(6, range.find('-') - 6));
       last = std::stoull(range.substr(range.find('-') + 1));
       CHECK(first <= last && last < zip.size());
+      CHECK(request.sink_range.empty() || "bytes=" + request.sink_range == range);
+      if (shift_range_times > 0) {
+        --shift_range_times;
+        if (first > 0) --first, --last;
+        else if (last + 1 < zip.size()) ++first, ++last;
+      }
       if (ignore_range_times > 0) {
         --ignore_range_times;
         response.status_code = 200;  // the real client keeps such a body from the sink (sink_status)
@@ -156,6 +163,11 @@ struct Cdn {
       response.status_code = 206;
       response.headers.emplace_back("Content-Range", "bytes " + std::to_string(first) + "-" + std::to_string(last) +
                                                          "/" + std::to_string(zip.size()));
+      // As the real client does: a 206 for another range than sink_range never reaches the sink.
+      if (!request.sink_range.empty() && request.sink_range != std::to_string(first) + "-" + std::to_string(last)) {
+        response.range_mismatch = true;
+        return response;
+      }
     }
     std::string body = zip.substr(first, last - first + 1);
     if (corrupt) body[corrupt_offset - first] ^= 0x5A;
@@ -376,6 +388,26 @@ void TestNetworkTrouble(const fs::path& scratch) {
     CHECK(!fs::exists(root / "Game.exe"));
   }
   {
+    // The CDN answers another range a few times, then the one asked for.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.shift_range_times = 3;
+    const auto root = Fresh(scratch, "range-shifted-once");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CheckInstalled(root, items);
+  }
+  {
+    // The CDN always answers another range: the run stops, nothing of its answers is written.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.shift_range_times = 1000;
+    const auto root = Fresh(scratch, "range-shifted");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kProtocol);
+    CHECK(!fs::exists(root / "Game.exe"));
+  }
+  {
     // Down: the run ends as a network wait, and a later one finishes.
     Rig rig;
     rig.cdn.zip = MakeZip(items, Zip64());
@@ -517,6 +549,118 @@ void TestFileBecomesFolder(const fs::path& scratch) {
   CHECK(ReadFile(root / "extra/inside.bin") == new_items.back().data);
 }
 
+// An older manifest's <ignore> names the player's settings: installed once, then left as the player made them by a new
+// build, a language change, and a build that no longer has the file.
+void TestIgnoredFilesStay(const fs::path& scratch) {
+  const std::string manifest = R"(<game gameVersion="1.0" manifestVersion="3.0">
+  <contentIDs><contentID>70377</contentID></contentIDs>
+  <metadata>
+    <ignore>/Data/Config.xml</ignore>
+    <localeInfo locale="en_US"><title>Game</title><exclude>/lang/de.bin</exclude></localeInfo>
+    <localeInfo locale="de_DE"><title>Spiel</title><exclude>/lang/en.bin</exclude></localeInfo>
+  </metadata>
+</game>)";
+  const auto items = [&](std::uint32_t version, bool with_config) {
+    std::vector<Item> out = {
+        {"__Installer/installerdata.xml", manifest, true},
+        {"Game.exe", Pattern(200 * 1024, 10 + version), true},
+        {"lang/en.bin", Pattern(50 * 1024, 20), true},
+        {"lang/de.bin", Pattern(50 * 1024, 21), true},
+    };
+    if (with_config) out.push_back({"data/config.xml", Pattern(2 * 1024, 30 + version), true});
+    return out;
+  };
+  Rig rig;
+  const auto first = items(1, true);
+  rig.cdn.zip = MakeZip(first, Zip64());
+  const auto root = Fresh(scratch, "ignored");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(ReadFile(root / "data/config.xml") == first.back().data);
+  {
+    std::FILE* mine = std::fopen((root / "data/config.xml").c_str(), "wb");
+    CHECK(mine);
+    std::fputs("mine", mine);
+    std::fclose(mine);
+  }
+  // A new build changes the file in its ZIP: the player's stays.
+  const auto second = items(2, true);
+  rig.cdn.zip = MakeZip(second, Zip64());
+  rig.cdn.build = "build-2";
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(ReadFile(root / "Game.exe") == second[1].data);
+  CHECK(ReadFile(root / "data/config.xml") == "mine");
+  // Another language: still the player's.
+  CHECK(rig.Installer().Run({root.string(), "german"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "lang/de.bin"));
+  CHECK(ReadFile(root / "data/config.xml") == "mine");
+  // A build without the file doesn't delete it.
+  rig.cdn.zip = MakeZip(items(3, false), Zip64());
+  rig.cdn.build = "build-3";
+  CHECK(rig.Installer().Run({root.string(), "german"}, cancel).error == Error::kNone);
+  CHECK(ReadFile(root / "data/config.xml") == "mine");
+}
+
+// Each language's voices in a folder of their own: another language takes the old one's folders too, but not a
+// folder the player put a file in.
+void TestLanguageFoldersGo(const fs::path& scratch) {
+  const std::string manifest = R"(<DiPManifest version="4.0">
+  <contentIDs><contentID>1039093</contentID></contentIDs>
+  <runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Test\Game\Install Dir]Game.exe</filePath></launcher></runtime>
+  <installMetaData>
+    <locales>en_US,fr_FR</locales>
+    <localeFilters>
+      <includes locale="en_US"><include>/voice/en/</include><include>/movies/en/</include></includes>
+      <includes locale="fr_FR"><include>/voice/fr/</include><include>/movies/fr/</include></includes>
+    </localeFilters>
+  </installMetaData>
+</DiPManifest>)";
+  const std::vector<Item> items = {
+      {"__Installer/installerdata.xml", manifest, true},
+      {"Game.exe", Pattern(100 * 1024, 40), true},
+      {"voice/en/deep/a.bin", Pattern(20 * 1024, 41), true},
+      {"voice/en/b.bin", Pattern(20 * 1024, 42), true},
+      {"voice/fr/deep/a.bin", Pattern(20 * 1024, 43), true},
+      {"movies/en/intro.bik", Pattern(20 * 1024, 44), false},
+      {"movies/fr/intro.bik", Pattern(20 * 1024, 45), false},
+  };
+  Rig rig;
+  rig.cdn.zip = MakeZip(items, Zip64());
+  const auto root = Fresh(scratch, "language-folders");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "voice/en/deep/a.bin") && !fs::exists(root / "voice/fr"));
+  { std::ofstream(root / "movies/en/mine.txt") << "mine"; }
+  CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "voice/fr/deep/a.bin"));
+  CHECK(!fs::exists(root / "voice/en") && fs::is_directory(root / "voice"));
+  CHECK(!fs::exists(root / "movies/en/intro.bik") && fs::is_regular_file(root / "movies/en/mine.txt"));
+  CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+  CHECK(!fs::exists(root / "voice/fr") && fs::is_regular_file(root / "voice/en/b.bin"));
+}
+
+// installerdata.xml is found whatever its case, as the drive spells it, and never through a symlink.
+void TestFindsInstallManifest(const fs::path& scratch) {
+  const auto root = Fresh(scratch, "manifest-path");
+  CHECK(!InstallManifestPath(root.string()));
+  fs::create_directories(root / "__installer");
+  CHECK(!InstallManifestPath(root.string()));
+  { std::ofstream(root / "__installer/InstallerData.xml") << "<x/>"; }
+  CHECK(InstallManifestPath(root.string()) == std::optional<std::string>((root / "__installer/InstallerData.xml").string()));
+  fs::remove(root / "__installer/InstallerData.xml");
+  fs::create_directories(root / "__installer/InstallerData.xml");
+  CHECK(!InstallManifestPath(root.string()));
+  fs::remove_all(root / "__installer");
+  fs::create_directories(root / "real");
+  { std::ofstream(root / "real/installerdata.xml") << "<x/>"; }
+  fs::create_directory_symlink(root / "real", root / "__Installer");
+  CHECK(!InstallManifestPath(root.string()));
+  fs::remove(root / "__Installer");
+  fs::create_directories(root / "__Installer");
+  fs::create_symlink(root / "real/installerdata.xml", root / "__Installer/installerdata.xml");
+  CHECK(!InstallManifestPath(root.string()));
+}
+
 void TestDamagedState(const fs::path& scratch) {
   Rig rig;
   const auto items = BuildItems(1);
@@ -583,6 +727,9 @@ int main(int argc, char** argv) {
   TestSpace(scratch);
   TestBuildAndLanguageChanges(scratch);
   TestFileBecomesFolder(scratch);
+  TestIgnoredFilesStay(scratch);
+  TestFindsInstallManifest(scratch);
+  TestLanguageFoldersGo(scratch);
   TestDamagedState(scratch);
   TestMeasure(scratch);
   fs::remove_all(scratch);
