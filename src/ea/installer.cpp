@@ -231,6 +231,19 @@ void RemoveGameFile(const std::string& root, const std::string& relative) {
   ::unlink(Join(root, relative).c_str());
 }
 
+// After the game file `relative` went: the folders on its way that are now empty, deepest first, up to one that
+// `keep` (lower-cased paths) names or that holds something else. A language change leaves no empty folder behind.
+void RemoveEmptyFolders(const std::string& root, const std::string& relative, const std::set<std::string>& keep) {
+  if (!ZipPathAllowed(relative)) return;
+  for (auto slash = relative.rfind('/'); slash != std::string::npos && slash > 0; slash = relative.rfind('/', slash - 1)) {
+    const auto folder = relative.substr(0, slash);
+    if (keep.count(LowerAscii(folder))) return;
+    struct stat st {};
+    if (::lstat(Join(root, folder).c_str(), &st) != 0 || !S_ISDIR(st.st_mode) || ::rmdir(Join(root, folder).c_str()) != 0)
+      return;
+  }
+}
+
 // The files a finished install's list (kEaFileListName) names, by their lower-cased path; none without a list, and
 // nothing when a list is there but can't be read (then no file of the installed game may be deleted).
 std::optional<std::map<std::string, std::string>> ListedFiles(const std::string& root) {
@@ -1363,8 +1376,10 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         if (wanted.count(lower)) continue;
         const bool written_by_old_plan = old_verified.count(index) != 0;
         if (new_folders.count(lower) ||
-            (listed && !listed->count(lower) && written_by_old_plan && !ignored.Matches(file.path)))
+            (listed && !listed->count(lower) && written_by_old_plan && !ignored.Matches(file.path))) {
           RemoveGameFile(root, file.path);
+          RemoveEmptyFolders(root, file.path, new_folders);
+        }
       }
       log("ea install step=replan kept=%d old_build=%s", stats.kept_files.load(),
           existing->build_id == plan.build_id ? "same" : "other");
@@ -1535,9 +1550,14 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
     for (const auto& file : plan.files) wanted.insert(LowerAscii(file.path));
     PatternSet ignored;
     for (const auto& pattern : plan.ignores) ignored.Add(pattern);
+    std::set<std::string> kept_folders;
+    for (const auto& folder : folders) kept_folders.insert(LowerAscii(folder));
     if (const auto listed = ListedFiles(root))
       for (const auto& [lower, path] : *listed)
-        if (!wanted.count(lower) && !ignored.Matches(path)) RemoveGameFile(root, path);
+        if (!wanted.count(lower) && !ignored.Matches(path)) {
+          RemoveGameFile(root, path);
+          RemoveEmptyFolders(root, path, kept_folders);
+        }
   }
   if (!SaveAtomically(Join(root, kEaFileListName), list, &err) ||
       !SaveAtomically(Join(root, kEaDonePath), plan.build_id + "\n", &err))
