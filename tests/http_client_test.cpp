@@ -351,6 +351,30 @@ int main(int argc, char** argv) {
     response = client.Perform(ranged, cancel);
     Check(response.ok() && response.status_code == 200 && sink_calls > 0, "the expected status reaches the sink");
 
+    // A 206 reaches the sink only when its Content-Range names the range asked for.
+    HttpRequest span = ranged;
+    span.sink_status = 206;
+    span.sink_range = "0-4095";
+    const auto range_reply = [&](const std::string& named) {
+      span.url = base_url + "/range/" + named;
+      sink_calls = 0;
+      return client.Perform(span, cancel);
+    };
+    response = range_reply("bytes%200-4095/8192");
+    Check(response.ok() && response.status_code == 206 && sink_calls > 0 && !response.range_mismatch,
+          "a 206 naming the range asked for reaches the sink");
+    response = range_reply("BYTES%200-4095/*");
+    Check(response.ok() && sink_calls > 0 && !response.range_mismatch, "the unit in any case and an unknown total");
+    for (const char* named : {"bytes%204096-8191/8192", "bytes%200-40950/81920", "bytes%200-4095", "none"}) {
+      response = range_reply(named);
+      Check(response.ok() && response.status_code == 206 && sink_calls == 0 && response.range_mismatch &&
+                response.body.size() == 4096,
+            "a 206 with another Content-Range, or none, skips the sink");
+    }
+    span.sink_range.clear();
+    response = range_reply("bytes%204096-8191/8192");
+    Check(response.ok() && sink_calls > 0 && !response.range_mismatch, "no sink_range: Content-Range not checked");
+
     // An error body longer than max_response_bytes (sized for the 2xx body) still reads as its status: a refused
     // link to a 68-byte chunk must not look like an overlong chunk.
     HttpRequest refused = missing;
