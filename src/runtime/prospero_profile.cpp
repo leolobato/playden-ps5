@@ -261,7 +261,7 @@ bool CheckProsperoProfile(std::string_view text, std::string* reason, ProsperoPr
   bool launcher_map = false, old_launcher_line = false, loose_launcher_line = false;
   std::string launcher_map_lines;
   // [launcher] after = N names a launcher later in the exec chain, so it needs the chain: never with chain = off.
-  bool launcher_chain_off = false, launcher_after = false;
+  bool launcher_chain_off = false, launcher_after = false, launcher_chain_hops = false;
   while (start < text.size()) {
     auto end = text.find_first_of("\r\n", start);
     if (end == std::string_view::npos) end = text.size();
@@ -414,7 +414,7 @@ bool CheckProsperoProfile(std::string_view text, std::string* reason, ProsperoPr
         continue;
       }
       if (launcher_map && key != "chain" && key != "label" && key != "game_label" && key != "mode" &&
-          !(key == "after" && features.launcher_after)) {
+          !(key == "after" && features.launcher_after) && !(key == "chain_hops" && features.launcher_chain_hops)) {
         if (key == "preset" || key == "mouse" || key == "mouse_speed")
           return bad("not with map = 1: the layout's stick lines replace it");
         if (value.find(';') != std::string_view::npos) return bad("a layout value holds no ;");
@@ -427,9 +427,14 @@ bool CheckProsperoProfile(std::string_view text, std::string* reason, ProsperoPr
       if (key == "chain" && features.launcher_chain_off) {
         if (value != "off") return bad("not off");
         if (launcher_after) return bad("not with after");
+        if (launcher_chain_hops) return bad("not with chain_hops");
         launcher_chain_off = true;
       } else if (key == "chain_hops" && features.launcher_chain_hops) {
         if (value.size() != 1 || value[0] < '1' || value[0] > '4') return bad("not 1 to 4");
+        // As the runtime reads it: once, and never with chain = off.
+        if (launcher_chain_hops) return bad("given twice");
+        if (launcher_chain_off) return bad("not with chain = off");
+        launcher_chain_hops = true;
       } else if (key == "after" && features.launcher_after) {
         if (value.size() != 1 || value[0] < '1' || value[0] > '3') return bad("not 1 to 3");
         if (launcher_after) return bad("given twice");

@@ -475,6 +475,18 @@ int main(int argc, char** argv) {
     CHECK(CheckProsperoProfile(base + section + "chain = off\n", &why, with_after));
     CHECK(!CheckProsperoProfile(base + section + "chain = off\nafter = 1\n", &why, with_after));
     CHECK(!CheckProsperoProfile(base + section + "after = 1\nchain = off\n", &why, with_after));
+    // chain_hops too: once, never with chain = off in either order, and beside after (Epic with the player's launcher).
+    auto with_both = with_after;
+    with_both.launcher_chain_hops = true;
+    CHECK(CheckProsperoProfile(base + section + "chain_hops = 2\nafter = 1\n", &why, with_both));
+    CHECK(!CheckProsperoProfile(base + section + "chain_hops = 1\nchain_hops = 2\n", &why, with_both));
+    CHECK(!CheckProsperoProfile(base + section + "chain = off\nchain_hops = 1\n", &why, with_both));
+    CHECK(!CheckProsperoProfile(base + section + "chain_hops = 1\nchain = off\n", &why, with_both));
+    // After a launcher map's lines too, as the runtime reads it there: not a layout line.
+    auto with_map = with_both;
+    with_map.launcher_map = true;
+    CHECK(CheckProsperoProfile(base + section + "map = 1\ncross = key:enter\nchain_hops = 1\n", &why, with_map));
+    CHECK(CheckProsperoProfile(base + section + "chain_hops = 1\nmap = 1\ncross = key:enter\n", &why, with_map));
 
     // The recipe file: 1 to 4, kept through a round trip, and only in Playden's own recipes.
     GameRecipe parsed;
