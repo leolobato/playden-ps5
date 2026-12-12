@@ -1150,6 +1150,36 @@ EaInstaller::Survey EaInstaller::Measure(const std::string& language, const std:
   return out;
 }
 
+namespace {
+
+// The entry of `folder` named `wanted` (lower case) without case, when it is of `type` (S_IFDIR, S_IFREG).
+std::optional<std::string> FindEntryNoCase(const std::string& folder, std::string_view wanted, mode_t type) {
+  DIR* dir = ::opendir(folder.c_str());
+  if (!dir) return std::nullopt;
+  std::optional<std::string> found;
+  while (const dirent* entry = ::readdir(dir)) {
+    const std::string name = entry->d_name;
+    if (LowerAscii(name) != wanted) continue;
+    struct stat st {};
+    if (::lstat((folder + "/" + name).c_str(), &st) == 0 && (st.st_mode & S_IFMT) == type) {
+      found = name;
+      break;
+    }
+  }
+  ::closedir(dir);
+  return found;
+}
+
+}  // namespace
+
+std::optional<std::string> InstallManifestPath(const std::string& root) {
+  const auto folder = FindEntryNoCase(root, "__installer", S_IFDIR);
+  if (!folder) return std::nullopt;
+  const auto file = FindEntryNoCase(Join(root, *folder), "installerdata.xml", S_IFREG);
+  if (!file) return std::nullopt;
+  return Join(root, *folder) + "/" + *file;
+}
+
 const char* EaInstallErrorName(Error error) {
   switch (error) {
     case Error::kNone: return "ok";
