@@ -96,6 +96,7 @@ struct Cdn {
   int expire_after_requests = -1;          // then every address given so far expires (403)
   int expired_below = 0;
   int ignore_range_times = 0;              // answer 200 (whole file) this many times
+  int shift_range_times = 0;               // answer a 206 for the range one byte off this many times
   int corrupt_times = 0;                   // flip a byte of the next responses that carry big.pak's data
   std::uint64_t corrupt_offset = 0;
   bool always_down = false;
@@ -143,6 +144,12 @@ struct Cdn {
       first = std::stoull(range.substr(6, range.find('-') - 6));
       last = std::stoull(range.substr(range.find('-') + 1));
       CHECK(first <= last && last < zip.size());
+      CHECK(request.sink_range.empty() || "bytes=" + request.sink_range == range);
+      if (shift_range_times > 0) {
+        --shift_range_times;
+        if (first > 0) --first, --last;
+        else if (last + 1 < zip.size()) ++first, ++last;
+      }
       if (ignore_range_times > 0) {
         --ignore_range_times;
         response.status_code = 200;  // the real client keeps such a body from the sink (sink_status)
@@ -156,6 +163,11 @@ struct Cdn {
       response.status_code = 206;
       response.headers.emplace_back("Content-Range", "bytes " + std::to_string(first) + "-" + std::to_string(last) +
                                                          "/" + std::to_string(zip.size()));
+      // As the real client does: a 206 for another range than sink_range never reaches the sink.
+      if (!request.sink_range.empty() && request.sink_range != std::to_string(first) + "-" + std::to_string(last)) {
+        response.range_mismatch = true;
+        return response;
+      }
     }
     std::string body = zip.substr(first, last - first + 1);
     if (corrupt) body[corrupt_offset - first] ^= 0x5A;
@@ -371,6 +383,26 @@ void TestNetworkTrouble(const fs::path& scratch) {
     rig.cdn.zip = MakeZip(items, Zip64());
     rig.cdn.ignore_range_times = 1000;
     const auto root = Fresh(scratch, "range-never");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kProtocol);
+    CHECK(!fs::exists(root / "Game.exe"));
+  }
+  {
+    // The CDN answers another range a few times, then the one asked for.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.shift_range_times = 3;
+    const auto root = Fresh(scratch, "range-shifted-once");
+    std::atomic<bool> cancel{false};
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CheckInstalled(root, items);
+  }
+  {
+    // The CDN always answers another range: the run stops, nothing of its answers is written.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items, Zip64());
+    rig.cdn.shift_range_times = 1000;
+    const auto root = Fresh(scratch, "range-shifted");
     std::atomic<bool> cancel{false};
     CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kProtocol);
     CHECK(!fs::exists(root / "Game.exe"));

@@ -567,7 +567,8 @@ bool MissingRange(long status) { return status == 404 || status == 416; }
 steam::HttpRequest RangeRequest(std::string url, std::uint64_t offset, std::uint64_t size) {
   steam::HttpRequest request;
   request.url = std::move(url);
-  request.headers.emplace_back("Range", "bytes=" + std::to_string(offset) + "-" + std::to_string(offset + size - 1));
+  request.sink_range = std::to_string(offset) + "-" + std::to_string(offset + size - 1);
+  request.headers.emplace_back("Range", "bytes=" + request.sink_range);
   request.timeout_ms = 0;
   request.connect_timeout_ms = kConnectTimeoutMs;
   request.stall_timeout_ms = kStallTimeoutMs;
@@ -623,7 +624,8 @@ Error FetchRange(EaInstaller::Hooks& hooks, Transport& transport, SharedLink& li
       continue;
     }
     if (MissingRange(status)) return Error::kNoBuild;
-    if (++attempts >= kAttemptsWithoutProgress) return status == 200 ? Error::kProtocol : Error::kNetwork;
+    if (++attempts >= kAttemptsWithoutProgress)
+      return status == 200 || response.range_mismatch ? Error::kProtocol : Error::kNetwork;
     ++stats.retries;
     hooks.pause(kRetryPauseMs * static_cast<std::uint32_t>(attempts), cancel);
   }
@@ -776,16 +778,18 @@ class JobReader {
         if (refreshed != Link::Status::kOk) return Stop(FromLink(refreshed));
         continue;
       }
-      // A timeout, a dropped connection, a 5xx or 429, a 200 for the whole file, or a body cut short: try again
-      // from where the bytes stopped.
+      // A timeout, a dropped connection, a 5xx or 429, a 200 for the whole file, a 206 for another range, or a body
+      // cut short: try again from where the bytes stopped.
+      const char* error = !response.ok() ? steam::HttpErrorName(response.error)
+                          : response.range_mismatch ? "range"
+                                                    : "status";
       if (++attempts >= kAttemptsWithoutProgress) {
-        s_.log("ea install step=download result=network status=%ld error=%s", status,
-               response.ok() ? "status" : steam::HttpErrorName(response.error));
-        return Stop(status == 200 ? Error::kProtocol : Error::kNetwork);
+        s_.log("ea install step=download result=network status=%ld error=%s", status, error);
+        return Stop(status == 200 || response.range_mismatch ? Error::kProtocol : Error::kNetwork);
       }
       ++s_.stats.retries;
-      s_.log("ea install step=download result=retry status=%ld error=%s attempt=%d moved=%d", status,
-             response.ok() ? "status" : steam::HttpErrorName(response.error), attempts, pos_ > before ? 1 : 0);
+      s_.log("ea install step=download result=retry status=%ld error=%s attempt=%d moved=%d", status, error, attempts,
+             pos_ > before ? 1 : 0);
       s_.hooks.pause(kRetryPauseMs * static_cast<std::uint32_t>(attempts), s_.stop);
     }
     return Error::kNone;
