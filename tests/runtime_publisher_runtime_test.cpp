@@ -1,5 +1,7 @@
 #include "runtime/publisher_runtime.h"
 
+#include "runtime/artifact_hash.h"
+
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -413,6 +415,83 @@ void TestPeFileVersion() {
   for (std::size_t size = 0; size < 0x400; size += 7) PeFileVersion(image.substr(0, size));
 }
 
+void TestPinnedSteamDepot() {
+  // Fixture bcj2.7z holds version 1.2.3.4; solid.7z holds 1.2.3.5 (simulating a newer unrecognized Social Club).
+  Scratch scratch;
+  const auto pinned_file = fs::canonical(scratch.root) / "pinned/Social-Club-Setup.exe";
+  fs::create_directories(pinned_file.parent_path());
+  WriteFile(pinned_file, InstallerPrefix() + Fixture("bcj2.7z"));
+  const auto pinned_hash = HashArtifactFile(pinned_file);
+  CHECK(pinned_hash.has_value());
+
+  PublisherRuntimeSpec spec = Spec();
+  spec.steam_depot = PublisherRuntimeDepotPin{1899671, 2664286918078880347ULL,
+                                              "Redistributables/Social-Club-Setup.exe", *pinned_hash, "1.2.3.4"};
+
+  // 1. Game on disk has a newer/different installer (1.2.3.5), fetcher returns pinned 1.2.3.4 -> extracts pinned.
+  scratch.Install(Fixture("solid.7z"));
+  int fetches = 0;
+  const auto fetched = EnsurePublisherRuntime(
+      spec, scratch.install().string(), scratch.runtime().string(), {}, {}, {"3240220", "p1"},
+      [&](const PublisherRuntimeDepotPin& pin, std::string*) -> std::optional<std::string> {
+        CHECK(pin.depot_id == 1899671 && pin.manifest_id == 2664286918078880347ULL);
+        ++fetches;
+        return pinned_file.string();
+      });
+  CHECK(fetched.ok && fetched.extracted && fetched.from_pinned_depot && fetched.version == "1.2.3.4");
+  CHECK(fetches == 1);
+
+  // 2. Second game (or re-run) reuses already-extracted pinned 1.2.3.4 without calling fetcher or reading installer.
+  const auto reused = EnsurePublisherRuntime(
+      spec, scratch.install().string(), scratch.runtime().string(), {}, {}, {"204100", "p1"},
+      [&](const PublisherRuntimeDepotPin&, std::string*) -> std::optional<std::string> {
+        ++fetches;
+        return pinned_file.string();
+      });
+  CHECK(reused.ok && !reused.extracted && reused.version == "1.2.3.4");
+  CHECK(fetches == 1);
+
+  // 3. When local installer already matches pin.sha256, extracts locally without calling fetcher.
+  Scratch scratch2;
+  scratch2.Install(Fixture("bcj2.7z"));
+  int fetches2 = 0;
+  const auto local_match = EnsurePublisherRuntime(
+      spec, fs::canonical(scratch2.install()).string(), fs::canonical(scratch2.root).string() + "/runtime/examplepub",
+      {}, {}, {"3240220", "p1"},
+      [&](const PublisherRuntimeDepotPin&, std::string*) -> std::optional<std::string> {
+        ++fetches2;
+        return pinned_file.string();
+      });
+  CHECK(local_match.ok && local_match.extracted && !local_match.from_pinned_depot && local_match.version == "1.2.3.4");
+  CHECK(fetches2 == 0);
+
+  // 4. Fetcher fails (offline / retired manifest) -> falls back cleanly to local installer (1.2.3.5).
+  Scratch scratch3;
+  scratch3.Install(Fixture("solid.7z"));
+  const auto fallback = EnsurePublisherRuntime(
+      spec, scratch3.install().string(), scratch3.runtime().string(), {}, {}, {"3240220", "p1"},
+      [](const PublisherRuntimeDepotPin&, std::string* why) -> std::optional<std::string> {
+        *why = "offline";
+        return std::nullopt;
+      });
+  CHECK(fallback.ok && fallback.extracted && !fallback.from_pinned_depot && fallback.version == "1.2.3.5");
+  CHECK(fallback.pin_fallback_reason == "offline");
+
+  // 5. Fetcher returns a file whose SHA-256 does not match -> rejected, falls back to local installer.
+  Scratch scratch4;
+  scratch4.Install(Fixture("solid.7z"));
+  const auto wrong_file = fs::canonical(scratch4.root) / "pinned/wrong.exe";
+  fs::create_directories(wrong_file.parent_path());
+  WriteFile(wrong_file, InstallerPrefix() + Fixture("plain.7z"));
+  const auto bad_hash = EnsurePublisherRuntime(
+      spec, scratch4.install().string(), scratch4.runtime().string(), {}, {}, {"3240220", "p1"},
+      [&](const PublisherRuntimeDepotPin&, std::string*) -> std::optional<std::string> {
+        return wrong_file.string();
+      });
+  CHECK(bad_hash.ok && !bad_hash.from_pinned_depot && bad_hash.version == "1.2.3.5");
+  CHECK(bad_hash.pin_fallback_reason.find("SHA-256") != std::string::npos);
+}
+
 void TestPathRules() {
   CHECK(PublisherRuntimePathAllowed("x86"));
   CHECK(PublisherRuntimePathAllowed("x64/locales/en-US.pak"));
@@ -444,6 +523,7 @@ int main(int argc, char** argv) {
   TestRefusals();
   TestDamagedArchive();
   TestCancel();
+  TestPinnedSteamDepot();
   std::puts("runtime_publisher_runtime_test: ok");
   return 0;
 }

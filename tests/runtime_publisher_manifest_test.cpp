@@ -599,6 +599,26 @@ int main() {
                          R"("program_args": "-upc_session_id playden", "vars": { "k": "2" } })"), &reason));
   }
 
+  // Optional runtime.steam_depot pin: valid & rejected shapes.
+  {
+    const std::string pinned = Replace(
+        kManifest,
+        R"("folders": { "x86": "x86", "x64": "lib64/Example Runtime" })",
+        R"("folders": { "x86": "x86", "x64": "lib64/Example Runtime" }, "steam_depot": { "depot_id": 1899671, "manifest_id": "2664286918078880347", "file": "Redistributables/Social-Club-Setup.exe", "sha256": "d1fa5e7f121d74322d5671075a4fad803ee7746517e69cc06043c0848bb857c8", "version": "2.4.0.319" })");
+    PublisherStageManifest m;
+    CHECK(ParsePublisherStageManifest(pinned, &m, &reason));
+    CHECK(m.runtime && m.runtime->steam_depot);
+    CHECK(m.runtime->steam_depot->depot_id == 1899671);
+    CHECK(m.runtime->steam_depot->manifest_id == 2664286918078880347ULL);
+    CHECK(m.runtime->steam_depot->file == "Redistributables/Social-Club-Setup.exe");
+    CHECK(m.runtime->steam_depot->version == "2.4.0.319");
+    CHECK(!Parses(Replace(pinned, R"("depot_id": 1899671)", R"("depot_id": 0)"), &reason));
+    CHECK(!Parses(Replace(pinned, R"("manifest_id": "2664286918078880347")", R"("manifest_id": "abc")"), &reason));
+    CHECK(!Parses(Replace(pinned, R"("sha256": "d1fa5e7f121d74322d5671075a4fad803ee7746517e69cc06043c0848bb857c8")",
+                          R"("sha256": "deadbeef")"), &reason));
+    CHECK(!Parses(Replace(pinned, R"("version": "2.4.0.319")", R"("version": "../2.4")"), &reason));
+  }
+
   // From a folder: a regular file, links not followed.
   const auto root = fs::temp_directory_path() / ("playden-manifest-" + std::to_string(::getpid()));
   fs::remove_all(root);

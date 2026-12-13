@@ -1,5 +1,7 @@
 #include "runtime/publisher_runtime.h"
 
+#include "runtime/artifact_hash.h"
+
 #include "7z.h"
 #include "7zCrc.h"
 #include "Bcj2.h"
@@ -974,7 +976,8 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
                                               const std::string& runtime_root,
                                               const PublisherRuntimeProgress& progress,
                                               const std::function<bool()>& canceled,
-                                              const PublisherRuntimeHolder& holder) {
+                                              const PublisherRuntimeHolder& holder,
+                                              const PublisherRuntimeDepotFetch& fetch_pinned) {
   InitCrc();
   const fs::path cache_root(runtime_root);
   // The game's record, when it still holds: made with this pack, its version folder complete.
@@ -1002,18 +1005,53 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
     if (auto kept = keep({})) return *kept;
     return Failure(std::move(reason));
   };
+  bool used_pinned_depot = false;
+  std::string pin_fallback_reason;
   // A version in use: recorded for the game, then the other versions trimmed.
   const auto finish = [&](PublisherRuntimeResult result) {
+    result.from_pinned_depot = used_pinned_depot;
+    result.pin_fallback_reason = pin_fallback_reason;
     if (recorded) WriteSmall(record_file, result.version + "\n" + holder.pack + "\n");
     KeepVersions(cache_root, result.version, holder.pack);
     return result;
   };
+  if (spec.steam_depot) {
+    const auto pinned_dir = cache_root / spec.steam_depot->version;
+    if (IsRegular(pinned_dir / kPublisherRuntimeCompleteMarker)) {
+      PublisherRuntimeResult result;
+      result.ok = true;
+      result.version = spec.steam_depot->version;
+      result.version_dir = pinned_dir.string();
+      return finish(std::move(result));
+    }
+  }
   fs::path installer;
   for (const auto& candidate : spec.installers) {
     if (!PublisherRuntimePathAllowed(candidate)) continue;
     if (IsRegular(fs::path(install_root) / candidate)) {
       installer = fs::path(install_root) / candidate;
       break;
+    }
+  }
+  if (spec.steam_depot) {
+    const auto local_hash = !installer.empty() ? HashArtifactFile(installer) : std::nullopt;
+    if (!local_hash || *local_hash != spec.steam_depot->sha256) {
+      if (fetch_pinned) {
+        std::string why;
+        if (const auto fetched = fetch_pinned(*spec.steam_depot, &why); fetched && IsRegular(*fetched)) {
+          const auto fetched_hash = HashArtifactFile(*fetched);
+          if (fetched_hash && *fetched_hash == spec.steam_depot->sha256) {
+            installer = *fetched;
+            used_pinned_depot = true;
+          } else {
+            pin_fallback_reason = "pinned depot file SHA-256 mismatch";
+          }
+        } else {
+          pin_fallback_reason = why.empty() ? "pinned depot fetch unavailable" : std::move(why);
+        }
+      } else {
+        pin_fallback_reason = "no Steam depot fetcher configured";
+      }
     }
   }
   if (installer.empty()) return fail("The " + spec.label + " installer was not found in the game.");

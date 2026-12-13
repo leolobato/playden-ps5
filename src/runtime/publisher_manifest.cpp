@@ -177,6 +177,41 @@ bool ParseRuntime(const Value& root, std::optional<PublisherRuntimeSpec>* runtim
       return Fail(reason, "runtime.folders." + from + " is not a safe relative path");
     spec.folders[from] = to.text();
   }
+  const Value* depot = nullptr;
+  if (!Object(*object, "steam_depot", false, &depot, at, reason)) return false;
+  if (depot) {
+    const std::string dep_at = "runtime.steam_depot.";
+    PublisherRuntimeDepotPin pin;
+    const auto* depot_id = depot->Find("depot_id");
+    const auto id_num = depot_id ? depot_id->AsUint64() : std::nullopt;
+    if (!id_num || *id_num == 0 || *id_num > UINT32_MAX)
+      return Fail(reason, dep_at + "depot_id must be a positive 32-bit integer");
+    pin.depot_id = static_cast<std::uint32_t>(*id_num);
+    std::string manifest_text;
+    if (!String(*depot, "manifest_id", true, &manifest_text, dep_at, reason)) return false;
+    if (manifest_text.empty() || manifest_text.size() > 20 ||
+        !std::all_of(manifest_text.begin(), manifest_text.end(), [](unsigned char c) { return c >= '0' && c <= '9'; }))
+      return Fail(reason, dep_at + "manifest_id must be a decimal integer string");
+    char* end = nullptr;
+    errno = 0;
+    const unsigned long long manifest_num = std::strtoull(manifest_text.c_str(), &end, 10);
+    if (errno != 0 || !end || *end != '\0' || manifest_num == 0)
+      return Fail(reason, dep_at + "manifest_id must be a positive 64-bit integer");
+    pin.manifest_id = static_cast<std::uint64_t>(manifest_num);
+    if (!Path(*depot, "file", true, &pin.file, dep_at, reason)) return false;
+    if (!String(*depot, "sha256", true, &pin.sha256, dep_at, reason)) return false;
+    if (pin.sha256.size() != 64 || !std::all_of(pin.sha256.begin(), pin.sha256.end(), [](unsigned char c) {
+          return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+        }))
+      return Fail(reason, dep_at + "sha256 must be 64 lowercase hex characters");
+    if (!String(*depot, "version", true, &pin.version, dep_at, reason)) return false;
+    if (pin.version.empty() || pin.version.size() > 32 ||
+        !std::all_of(pin.version.begin(), pin.version.end(),
+                     [](unsigned char c) { return (c >= '0' && c <= '9') || c == '.'; }) ||
+        pin.version.front() == '.' || pin.version.back() == '.' || pin.version.find("..") != std::string::npos)
+      return Fail(reason, dep_at + "version must be a dotted numeric version");
+    spec.steam_depot = std::move(pin);
+  }
   *runtime = std::move(spec);
   return true;
 }

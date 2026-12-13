@@ -20,6 +20,8 @@ namespace playden::steam {
 inline constexpr std::uint32_t kCommonRedistApp = 228980;
 // The largest depot the cache takes: the Visual C++ depots are 6 to 30 MB; .NET's reach 270 MB.
 inline constexpr std::uint64_t kMaxSharedDepotBytes = 64ull << 20;
+// The largest pinned publisher-runtime depot (e.g. Rockstar RGL/SC Content depot 1899671 is ~300 MB).
+inline constexpr std::uint64_t kMaxPinnedDepotBytes = 512ull << 20;
 
 struct SharedDepotResult {
   enum class Status {
@@ -60,9 +62,17 @@ class SharedRedistCache {
   SharedDepotResult Get(const StoredSession* session, std::uint32_t depot, const std::string& cache_root, bool download,
                         const std::atomic<bool>& cancel, const std::string& file_name = {});
 
+  // A pinned manifest of a game-owned depot (e.g. Rockstar depot 1899671 at a known-good Social Club manifest),
+  // downloaded under owner_app into <cache_root>/<depot>-<manifest_gid>. Verifies file_name against the depot's
+  // file list (and the caller checks its SHA-256).
+  SharedDepotResult GetPinned(const StoredSession* session, std::uint32_t owner_app, std::uint32_t depot,
+                              std::uint64_t manifest_gid, const std::string& cache_root, const std::string& file_name,
+                              const std::atomic<bool>& cancel, std::uint64_t max_bytes = kMaxPinnedDepotBytes);
+
  private:
   AppInfoFetch app_info_;
   DepotInstaller& installer_;
+  std::uint64_t manifest_limit_ = kMaxSharedDepotBytes;
 };
 
 }  // namespace playden::steam

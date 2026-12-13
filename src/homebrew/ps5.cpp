@@ -1023,6 +1023,35 @@ int main() {
                 out.detail = got.detail;
                 return out;
             };
+            config.pinned_depot_file = [&redist_cache](std::uint32_t owner_app, std::uint32_t depot,
+                                                       std::uint64_t manifest_id, const std::string& file_path,
+                                                       const rt::OnlineSession* online,
+                                                       const std::atomic<bool>& cancel) {
+                using Depot = playden::homebrew::RuntimeHostConfig::SharedDepot;
+                using Status = playden::steam::SharedDepotResult::Status;
+                std::optional<playden::StoredSession> session;
+                if (online) {
+                    session.emplace();
+                    session->steam_id = online->steam_id;
+                    session->account_name = online->account_name;
+                    session->refresh_token = online->refresh_token;
+                    if (online->cell_id) session->cell_id = online->cell_id;
+                }
+                const auto got = redist_cache.GetPinned(session ? &*session : nullptr, owner_app, depot, manifest_id,
+                                                        "/data/playden/redist/steam-pinned", file_path, cancel);
+                if (session) playden::steam::ZeroizeSecret(session->refresh_token);
+                Depot out;
+                out.status = got.status == Status::kReady       ? Depot::Status::kReady
+                             : got.status == Status::kNotCached ? Depot::Status::kNotCached
+                             : got.status == Status::kRefused   ? Depot::Status::kRefused
+                             : got.status == Status::kUnavailable || got.status == Status::kCanceled
+                                 ? Depot::Status::kUnavailable
+                                 : Depot::Status::kFailed;
+                out.file = got.file;
+                out.downloaded = got.downloaded;
+                out.detail = got.detail;
+                return out;
+            };
             config.fetch_range = [client = std::make_shared<std::unique_ptr<playden::steam::HttpClient>>(),
                                   trust = paths.trust_store](const std::string& url, std::uint64_t offset,
                                                              std::uint64_t length, const std::atomic<bool>& cancel,

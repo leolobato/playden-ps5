@@ -225,6 +225,12 @@ struct RuntimeHostConfig {
   std::function<SharedDepot(std::uint32_t depot, const std::string& file_name, const runtime::OnlineSession* session,
                             const std::atomic<bool>& cancel)>
       shared_redist;
+  // A pinned manifest of a game-owned Steam depot (e.g. Rockstar's depot 1899671 at a known-good Social Club
+  // manifest), downloaded under owner_app when the game's bundled runtime installer differs from stage.json's pin.
+  std::function<SharedDepot(std::uint32_t owner_app, std::uint32_t depot, std::uint64_t manifest_id,
+                            const std::string& file_path, const runtime::OnlineSession* session,
+                            const std::atomic<bool>& cancel)>
+      pinned_depot_file;
   // The redistributables MFC comes from when Steam's depot can't give it (pinned Microsoft downloads), by
   // architecture; kept under <console data>/playden/redist.
   std::vector<runtime::VcRedist> vc_redists = runtime::MicrosoftVcRedists();

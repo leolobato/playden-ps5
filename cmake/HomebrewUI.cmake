@@ -201,7 +201,7 @@ add_library(playden_publisher_runtime STATIC "${CMAKE_SOURCE_DIR}/src/runtime/pu
 target_include_directories(playden_publisher_runtime PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_definitions(playden_publisher_runtime PRIVATE Z7_NO_METHODS_FILTERS Z7_NO_METHOD_LZMA2)
 target_compile_features(playden_publisher_runtime PUBLIC cxx_std_17)
-target_link_libraries(playden_publisher_runtime PUBLIC playden_lzma_dec)
+target_link_libraries(playden_publisher_runtime PUBLIC playden_lzma_dec playden_runtime_artifact_hash)
 if(PLAYDEN_PLATFORM_PS5)
     target_compile_options(playden_publisher_runtime PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-fno-exceptions -fno-rtti>)
 endif()

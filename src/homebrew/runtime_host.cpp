@@ -8840,19 +8840,38 @@ PublisherRuntimeResult RuntimeHost::EnsurePublisherRuntime(const rt::PublisherRu
     return rt::PublisherRuntimePathAllowed(path) &&
            lstat((std::filesystem::path(install_root) / path).c_str(), &info) == 0 && S_ISREG(info.st_mode);
   });
-  if (!present) {
+  if (!present && !spec.steam_depot) {
     result.reason = "The game's " + spec.label + " installer is missing. Verify the game's files.";
     return result;
   }
   const auto root = (HostPath(config_.publisher_work_root) / "runtime" / rt::PublisherSlug(publisher)).string();
   const auto lock = RuntimeRootLock(root);
   std::lock_guard<std::mutex> held(*lock);
+  rt::PublisherRuntimeDepotFetch fetch_pinned;
+  if (spec.steam_depot && config_.pinned_depot_file) {
+    fetch_pinned = [this, &holder](const rt::PublisherRuntimeDepotPin& pin, std::string* why) -> std::optional<std::string> {
+      char* end = nullptr;
+      const unsigned long app_id = std::strtoul(holder.game.c_str(), &end, 10);
+      if (holder.game.empty() || !end || *end != '\0' || app_id == 0) {
+        if (why) *why = "no Steam app id";
+        return std::nullopt;
+      }
+      const rt::OnlineSession* session = batch_online_session_ ? &*batch_online_session_ : nullptr;
+      const auto got = config_.pinned_depot_file(static_cast<std::uint32_t>(app_id), pin.depot_id, pin.manifest_id,
+                                                 pin.file, session, cancel_downloads_);
+      if (got.status == RuntimeHostConfig::SharedDepot::Status::kReady && !got.file.empty()) return got.file;
+      if (why) *why = got.detail.empty() ? "pinned depot fetch failed" : got.detail;
+      return std::nullopt;
+    };
+  }
   const auto made = rt::EnsurePublisherRuntime(
       spec, install_root, root, [this](std::uint64_t done, std::uint64_t total) { ReportWork(done, total); },
-      [this] { return Stopping(); }, holder);
+      [this] { return Stopping(); }, holder, fetch_pinned);
   Log("publisher runtime " + std::string(rt::PublisherSlug(publisher)) + " app=" + holder.game + " version=" +
       (made.version.empty() ? "-" : made.version) + " extracted=" + std::to_string(made.extracted) +
       " ok=" + std::to_string(made.ok) + (made.ok ? std::string() : " reason=" + made.reason) +
+      (made.from_pinned_depot ? " source=pinned-depot" : std::string()) +
+      (!made.pin_fallback_reason.empty() ? " pin_fallback=" + made.pin_fallback_reason : std::string()) +
       (made.kept ? " kept: the installer holds " + (made.installer_version.empty() ? "an unreadable version" : made.installer_version)
                  : std::string()));
   result.ok = made.ok;

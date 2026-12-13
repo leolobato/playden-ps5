@@ -39,12 +39,25 @@ struct PublisherAccountSpec {
   std::size_t max_bytes = 0;
 };
 
+// Optional Steam depot manifest pin for a publisher runtime installer: Playden prefers the pinned version
+// (already extracted on disk, matching sha256 in the game's folder, or downloaded from Steam depot_id at
+// manifest_id under the game's own Steam app license and verified against sha256), falling back to the
+// game's bundled installer if offline or if Steam no longer serves the manifest.
+struct PublisherRuntimeDepotPin {
+  std::uint32_t depot_id = 0;
+  std::uint64_t manifest_id = 0;
+  std::string file;     // relative path inside depot, e.g. "Redistributables/Social-Club-Setup.exe"
+  std::string sha256;   // lowercase 64-hex SHA-256
+  std::string version;  // expected runtime version string, e.g. "2.4.0.319"
+};
+
 // A runtime extracted from an installer the game ships (paths below the install root).
 struct PublisherRuntimeSpec {
   std::string label;                          // UI text
   std::vector<std::string> installers;        // first one present wins
   std::string version_file;                   // inside the installer's archive
   std::map<std::string, std::string> folders;  // archive top folder -> folder below the version folder
+  std::optional<PublisherRuntimeDepotPin> steam_depot;
 };
 
 struct PublisherTitleSpec {

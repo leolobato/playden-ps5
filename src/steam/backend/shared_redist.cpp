@@ -154,11 +154,11 @@ std::optional<std::string> VerifiedSharedDepotFile(const std::string& folder, co
 
 SharedRedistCache::SharedRedistCache(AppInfoFetch app_info, DepotInstaller& installer)
     : app_info_(std::move(app_info)), installer_(installer) {
-  // A manifest bigger than appinfo said is not downloaded either.
-  installer_.SetManifestCheck([](const DepotManifest& manifest) {
+  // A manifest bigger than the current limit is not downloaded either.
+  installer_.SetManifestCheck([this](const DepotManifest& manifest) {
     std::uint64_t bytes = 0;
     for (const auto& file : manifest.files) bytes += file.size;
-    return bytes > kMaxSharedDepotBytes ? InstallError::kCorrupt : InstallError::kNone;
+    return bytes > manifest_limit_ ? InstallError::kCorrupt : InstallError::kNone;
   });
 }
 
@@ -233,6 +233,71 @@ SharedDepotResult SharedRedistCache::Get(const StoredSession* session, std::uint
     case InstallError::kRejected: return finish(Status::kRefused, outcome.detail);
     case InstallError::kNetwork:
     case InstallError::kNoSession: return finish(Status::kUnavailable, std::string(InstallErrorName(outcome.error)) + " " + outcome.detail);
+    default: return finish(Status::kFailed, std::string(InstallErrorName(outcome.error)) + " " + outcome.detail);
+  }
+}
+
+SharedDepotResult SharedRedistCache::GetPinned(const StoredSession* session, std::uint32_t owner_app,
+                                               std::uint32_t depot, std::uint64_t manifest_gid,
+                                               const std::string& cache_root, const std::string& file_name,
+                                               const std::atomic<bool>& cancel, std::uint64_t max_bytes) {
+  using Status = SharedDepotResult::Status;
+  SharedDepotResult out;
+  const auto finish = [&](Status status, std::string detail) {
+    out.status = status;
+    out.detail = std::move(detail);
+    return out;
+  };
+  if (cache_root.empty() || cache_root[0] != '/' || cache_root.find("/..") != std::string::npos ||
+      owner_app == 0 || depot == 0 || manifest_gid == 0 || file_name.empty())
+    return finish(Status::kFailed, "invalid pinned depot arguments");
+  const auto folder = cache_root + "/" + std::to_string(depot) + "-" + std::to_string(manifest_gid);
+  const auto slash = file_name.rfind('/');
+  const auto base_name = slash == std::string::npos ? file_name : file_name.substr(slash + 1);
+  if (const auto record = installs::ReadInstallRecord(folder + "/" + DepotInstaller::kInstallRecord);
+      record && record->depots.size() == 1 && record->depots[0].id == depot &&
+      record->depots[0].gid == manifest_gid) {
+    std::string why;
+    if (const auto file = VerifiedSharedDepotFile(folder, base_name, &why)) {
+      out.folder = folder;
+      out.file = *file;
+      return finish(Status::kReady, "");
+    }
+    std::string failure;
+    if (!RemoveManagedInstall(folder, &failure))
+      return finish(Status::kFailed, "kept copy damaged (" + why + "); could not remove: " + failure);
+  }
+  if (!session) return finish(Status::kUnavailable, "not signed in to Steam");
+  if (!MakeFolders(folder)) return finish(Status::kFailed, "could not create the cache folder");
+  InstallTarget target;
+  target.app_id = owner_app;
+  target.install_root = folder;
+  DepotInfo wanted;
+  wanted.id = depot;
+  wanted.manifest_gid = manifest_gid;
+  wanted.source_app = owner_app;
+  wanted.owner_app = owner_app;
+  wanted.shared_install = false;
+  target.depots = {wanted};
+  const auto prev_limit = manifest_limit_;
+  manifest_limit_ = max_bytes;
+  const auto outcome = installer_.Run(*session, target, cancel);
+  manifest_limit_ = prev_limit;
+  switch (outcome.error) {
+    case InstallError::kNone: {
+      std::string why;
+      const auto file = VerifiedSharedDepotFile(folder, base_name, &why);
+      if (!file) return finish(Status::kFailed, "downloaded, but " + why);
+      out.folder = folder;
+      out.file = *file;
+      out.downloaded = true;
+      return finish(Status::kReady, "");
+    }
+    case InstallError::kCanceled: return finish(Status::kCanceled, "canceled");
+    case InstallError::kRejected: return finish(Status::kRefused, outcome.detail);
+    case InstallError::kNetwork:
+    case InstallError::kNoSession:
+      return finish(Status::kUnavailable, std::string(InstallErrorName(outcome.error)) + " " + outcome.detail);
     default: return finish(Status::kFailed, std::string(InstallErrorName(outcome.error)) + " " + outcome.detail);
   }
 }
