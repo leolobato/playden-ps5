@@ -147,6 +147,13 @@ int main(int argc, char** argv) {
   CHECK(Read(plugin / "steam_settings/controller/Menu.txt") == "select=A\n");
   CHECK(Read(plugin / "steam_settings/controller/OnFoot.txt") == "Move=LJOY=joystick_move\n");
   CHECK(Read(root / "bin/steam_settings/controller/Menu.txt") == "select=A\n");
+  // The emulator answers Steam Input for the DualSense: a PlayStation controller (#1500). This game asks for no
+  // SteamInput interface, so a PS4 one, as Steam gives a game built before the DualSense.
+  CHECK(Read(plugin / "steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\n") != std::string::npos);
+  CHECK(std::string(SteamInputControllerType({"SteamInput001", "SteamController007"})) == "PS4");
+  CHECK(std::string(SteamInputControllerType({"SteamController008", "SteamInput002"})) == "PS5");
+  CHECK(std::string(SteamInputControllerType({"SteamInput006"})) == "PS5");
+  CHECK(std::string(SteamInputControllerType({"SteamInputX", "STEAMCONTROLLER_INTERFACE_VERSION"})) == "PS4");
   // A later setup with fewer action sets removes the others; one without a map removes them all, so the emulator
   // reports no Steam Input controller again. Other files in the folder stay.
   identity.steam_input_sets = {{"Menu", "select=A\n"}};
@@ -156,6 +163,7 @@ int main(int argc, char** argv) {
   identity.steam_input_sets.clear();
   CHECK(EmulateSteamworks(root.string(), emulator, identity).ok);
   CHECK(!fs::exists(plugin / "steam_settings/controller"));
+  CHECK(Read(plugin / "steam_settings/configs.app.ini").find("[app::controller]") == std::string::npos);
   CHECK(!fs::exists(root / "bin/steam_settings/controller"));
   Write(plugin / "steam_settings/controller/Menu.txt", "select=A\n");
   Write(plugin / "steam_settings/controller/readme.md", "mine");
@@ -350,7 +358,7 @@ int main(int argc, char** argv) {
     CHECK(!restored.ok && restored.message.find("reinstall the game") != std::string::npos);
     CHECK(Read(game / "steam_api.dll") == emulator32);
     // The pins Playden ships cover both architectures of every earlier build.
-    CHECK(RetiredSteamApiSha256().size() == 12);
+    CHECK(RetiredSteamApiSha256().size() == 14);
     // Test builds that reached a console count too: a game set up with one keeps its own DLL as the original.
     const auto retired_list = RetiredSteamApiSha256();
     CHECK(std::find(retired_list.begin(), retired_list.end(),

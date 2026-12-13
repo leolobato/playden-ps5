@@ -2588,6 +2588,8 @@ void PreparesGameWithoutShippedRecipe() {
     WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
     CHECK(Read(game / "Bin/steam_settings/controller/walk.txt") == "move=LJOY=joystick_move\n");
     CHECK(!fs::exists(game / "Bin/steam_settings/controller/drive.txt"));
+    // The emulator tells the game it has a PlayStation pad: PS4 for a game on SteamInput001 or the older interfaces.
+    CHECK(Read(game / "Bin/steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\n") != std::string::npos);
     CHECK(steam_input_asked.size() == 1 &&
           steam_input_asked[0] == std::make_pair(std::uint32_t{4242}, std::uint64_t{76561198000000001ull}));
     run_to_exit();

@@ -20,8 +20,8 @@ namespace playden::runtime {
 // built as runtime/steamworks/README.md says, pinned below), the original is kept as <dll>.orig, and
 // steam_settings/ beside it tells the emulator who plays and what they own. Every call is
 // idempotent and must run while the game is stopped. Links are never followed.
-inline constexpr const char* kSteamApi32Sha256 = "662ede9482359cc21351c622c8b483e6a0252ec6e5cf6d9315b04886f7ddc763";
-inline constexpr const char* kSteamApi64Sha256 = "5ac3c30cfaf4008f7d03ece2615ab4822e968bcac2e6ae80db17bc3dc5e3a569";
+inline constexpr const char* kSteamApi32Sha256 = "cdfd77318f1438a6f517e3577fa9392d960251d0b83f545709dada6bd7d3e88d";
+inline constexpr const char* kSteamApi64Sha256 = "f49f1f67c5a2bf7a06694fea29c8b07fbc0e36661843ec190959d3ac7584b2cc";
 
 // The online bridge that nightlies put in the game's DLL slot for Steam features = Online before the Steam host
 // replaced it. It is never installed now: a DLL with its marker is Playden's and goes back to the game's own (the
@@ -39,8 +39,8 @@ inline constexpr const char* kSteamOnlineEmulator32Name = "steam_api_gbe.dll";
 // hashes it) or carry Valve's inside their program (Resident Evil 5, behind Enigma Protector), where the emulator can't
 // take the DLL's place.
 inline constexpr const char* kSteamClientFeature = "steamclient";
-inline constexpr const char* kSteamClient32Sha256 = "79394e018dbfd97b8763d8fffb6c1be1add4bead5841159ef64aa5e3aed6d084";
-inline constexpr const char* kSteamClient64Sha256 = "66ad1128d614b27b602976a3231bd2257c663aec062c3c04273fdc759ca994df";
+inline constexpr const char* kSteamClient32Sha256 = "bcd36f315b01d9e9955683281b8b3cf314b242d929a6af5f2444bb5058390e37";
+inline constexpr const char* kSteamClient64Sha256 = "60494094885992a4580d4b1162e64ad2dc142c9cb06a69fcf1e2a64fa25b5777";
 // Where they go in the game's bottle, with the steam_settings/ gbe_fork reads beside them in this mode. Never in the game's
 // folder: a game that checks its files finds them as Steam installed them.
 inline constexpr const char* kSteamClientWindowsFolder = "C:\\playden\\steamclient";
@@ -179,6 +179,9 @@ SteamworksResult RemoveLegacySteam(const std::string& install_root, const std::v
 
 // Interface versions a steam_api DLL asks for, as gbe_fork's generate_interfaces finds them.
 std::vector<std::string> SteamInterfaces(std::string_view dll_bytes);
+// The controller the emulator reports to a game whose Steam Input it answers ([app::controller] type): PS5 for a game
+// whose interfaces (SteamInterfaces) include SteamInput002 or later, PS4 for an older one, as Steam does with a DualSense.
+const char* SteamInputControllerType(const std::vector<std::string>& interfaces);
 
 // The facts file the download writes, and its reader (missing or unreadable: false). `language`
 // is the content language the depots were installed for; English, and files written before

@@ -173,6 +173,11 @@ bool WriteSettings(const fs::path& folder, const SteamworksIdentity& identity, c
                            "\n\n[user::saves]\nlocal_save_path=" + kSteamworksSavePath + "\n";
   std::string apps = "[app::dlcs]\nunlock_all=0\n";
   for (const auto dlc : Sorted(identity.owned_dlc)) apps += std::to_string(dlc) + "=dlc" + std::to_string(dlc) + "\n";
+  // With action sets the emulator answers Steam Input, for the DualSense the player holds: a PlayStation controller,
+  // so the game shows its PlayStation buttons (#1500).
+  const auto interfaces = SteamInterfaces(original);
+  if (!identity.steam_input_sets.empty())
+    apps += std::string("\n[app::controller]\ntype=") + SteamInputControllerType(interfaces) + "\n";
   const char* const offline = identity.network ? "0" : "1";
   const char* const no_networking = identity.network ? "0" : "1";
   const std::string main = std::string("[main::connectivity]\ndisable_lan_only=0\noffline=") + offline +
@@ -193,7 +198,6 @@ bool WriteSettings(const fs::path& folder, const SteamworksIdentity& identity, c
     for (const auto& [name, text] : identity.steam_input_sets)
       if (!WriteAtomic(controller / (name + ".txt"), text)) return false;
   }
-  const auto interfaces = SteamInterfaces(original);
   if (interfaces.empty()) return true;  // keep a hand-supplied file, if any
   std::string text;
   for (const auto& line : interfaces) text += line + "\n";
@@ -290,7 +294,9 @@ fs::path OriginalFor(const fs::path& root, const std::vector<std::string>& found
 }  // namespace
 
 std::vector<std::string> RetiredSteamApiSha256() {
-  return {"41ae505b73e115afa9b237e49b13d208543a022952ee32c7b6dec5370c089666",   // old-style Workshop test build (0f9543c0), 32-bit
+  return {"662ede9482359cc21351c622c8b483e6a0252ec6e5cf6d9315b04886f7ddc763",   // old-style Workshop files (46536690), 32-bit
+          "5ac3c30cfaf4008f7d03ece2615ab4822e968bcac2e6ae80db17bc3dc5e3a569",   // old-style Workshop files (46536690), 64-bit
+          "41ae505b73e115afa9b237e49b13d208543a022952ee32c7b6dec5370c089666",   // old-style Workshop test build (0f9543c0), 32-bit
           "a7cd9c13ce1303e4b3ac8702ca12071e37db21b392811d174651596fb679c0e5",   // old-style Workshop test build (0f9543c0), 64-bit
           "d778ba3007cc46b7587f23698493c6734752213e34eaec2d5e59a036da11df44",   // owned_app_ids (ca45922c), 32-bit
           "ca4698c8d8db8270735c3570922748300abd10dc9d16c2f3a95a6a564be144d2",   // owned_app_ids (ca45922c), 64-bit
@@ -309,6 +315,19 @@ std::vector<std::string> FindSteamApi(const std::string& install_root) {
   Walk(fs::path(install_root), "", 0, &found);
   std::sort(found.begin(), found.end());
   return found;
+}
+
+const char* SteamInputControllerType(const std::vector<std::string>& interfaces) {
+  // SteamInput002 came with the SDK that added the DualSense (1.51). A game built before it knows no PS5 values, and
+  // Steam gives it a PS4 controller instead.
+  for (const auto& name : interfaces) {
+    constexpr std::string_view kInput = "SteamInput";
+    if (name.size() <= kInput.size() || name.compare(0, kInput.size(), kInput) != 0) continue;
+    const auto digits = name.substr(kInput.size());
+    if (digits.find_first_not_of("0123456789") != std::string::npos || digits.size() > 4) continue;
+    if (std::stoi(digits) >= 2) return "PS5";
+  }
+  return "PS4";
 }
 
 std::vector<std::string> SteamInterfaces(std::string_view bytes) {
