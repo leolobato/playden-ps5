@@ -37,6 +37,27 @@ std::string DepotFolder(const std::string& cache_root, std::uint32_t depot) {
   return cache_root + "/" + std::to_string(depot);
 }
 
+std::string PinnedFolder(const std::string& cache_root, std::uint32_t depot, std::uint64_t manifest_gid) {
+  return cache_root + "/" + std::to_string(depot) + "-" + std::to_string(manifest_gid);
+}
+
+bool CacheRootAllowed(const std::string& cache_root) {
+  return !cache_root.empty() && cache_root[0] == '/' && cache_root.find("/..") == std::string::npos;
+}
+
+// Sets a manifest size limit for one call and puts the previous one back on every return.
+class ScopedLimit {
+ public:
+  ScopedLimit(std::uint64_t& limit, std::uint64_t value) : limit_(limit), previous_(limit) { limit_ = value; }
+  ~ScopedLimit() { limit_ = previous_; }
+  ScopedLimit(const ScopedLimit&) = delete;
+  ScopedLimit& operator=(const ScopedLimit&) = delete;
+
+ private:
+  std::uint64_t& limit_;
+  std::uint64_t previous_;
+};
+
 // Makes each missing folder of path in turn (the cache root may not be there yet). Links are not followed into: a
 // component that is one fails.
 bool MakeFolders(const std::string& path) {
@@ -240,7 +261,9 @@ SharedDepotResult SharedRedistCache::Get(const StoredSession* session, std::uint
 SharedDepotResult SharedRedistCache::GetPinned(const StoredSession* session, std::uint32_t owner_app,
                                                std::uint32_t depot, std::uint64_t manifest_gid,
                                                const std::string& cache_root, const std::string& file_name,
-                                               const std::atomic<bool>& cancel, std::uint64_t max_bytes) {
+                                               const std::atomic<bool>& cancel,
+                                               const std::function<void(const InstallProgress&)>& on_progress,
+                                               std::uint64_t max_bytes) {
   using Status = SharedDepotResult::Status;
   SharedDepotResult out;
   const auto finish = [&](Status status, std::string detail) {
@@ -248,10 +271,9 @@ SharedDepotResult SharedRedistCache::GetPinned(const StoredSession* session, std
     out.detail = std::move(detail);
     return out;
   };
-  if (cache_root.empty() || cache_root[0] != '/' || cache_root.find("/..") != std::string::npos ||
-      owner_app == 0 || depot == 0 || manifest_gid == 0 || file_name.empty())
+  if (!CacheRootAllowed(cache_root) || owner_app == 0 || depot == 0 || manifest_gid == 0 || file_name.empty())
     return finish(Status::kFailed, "invalid pinned depot arguments");
-  const auto folder = cache_root + "/" + std::to_string(depot) + "-" + std::to_string(manifest_gid);
+  const auto folder = PinnedFolder(cache_root, depot, manifest_gid);
   const auto slash = file_name.rfind('/');
   const auto base_name = slash == std::string::npos ? file_name : file_name.substr(slash + 1);
   if (const auto record = installs::ReadInstallRecord(folder + "/" + DepotInstaller::kInstallRecord);
@@ -263,9 +285,10 @@ SharedDepotResult SharedRedistCache::GetPinned(const StoredSession* session, std
       out.file = *file;
       return finish(Status::kReady, "");
     }
+    // Downloaded again from scratch.
     std::string failure;
     if (!RemoveManagedInstall(folder, &failure))
-      return finish(Status::kFailed, "kept copy damaged (" + why + "); could not remove: " + failure);
+      return finish(Status::kFailed, "the kept copy: " + why + "; it could not be removed: " + failure);
   }
   if (!session) return finish(Status::kUnavailable, "not signed in to Steam");
   if (!MakeFolders(folder)) return finish(Status::kFailed, "could not create the cache folder");
@@ -279,10 +302,11 @@ SharedDepotResult SharedRedistCache::GetPinned(const StoredSession* session, std
   wanted.owner_app = owner_app;
   wanted.shared_install = false;
   target.depots = {wanted};
-  const auto prev_limit = manifest_limit_;
-  manifest_limit_ = max_bytes;
-  const auto outcome = installer_.Run(*session, target, cancel);
-  manifest_limit_ = prev_limit;
+  InstallOutcome outcome;
+  {
+    const ScopedLimit limit(manifest_limit_, max_bytes);
+    outcome = installer_.Run(*session, target, cancel, on_progress);
+  }
   switch (outcome.error) {
     case InstallError::kNone: {
       std::string why;
@@ -300,6 +324,15 @@ SharedDepotResult SharedRedistCache::GetPinned(const StoredSession* session, std
       return finish(Status::kUnavailable, std::string(InstallErrorName(outcome.error)) + " " + outcome.detail);
     default: return finish(Status::kFailed, std::string(InstallErrorName(outcome.error)) + " " + outcome.detail);
   }
+}
+
+bool SharedRedistCache::DropPinned(const std::string& cache_root, std::uint32_t depot, std::uint64_t manifest_gid,
+                                   std::string* why) {
+  if (!CacheRootAllowed(cache_root) || depot == 0 || manifest_gid == 0) {
+    *why = "invalid pinned depot arguments";
+    return false;
+  }
+  return RemoveManagedInstall(PinnedFolder(cache_root, depot, manifest_gid), why);
 }
 
 }  // namespace playden::steam

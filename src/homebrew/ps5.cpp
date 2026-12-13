@@ -1023,10 +1023,11 @@ int main() {
                 out.detail = got.detail;
                 return out;
             };
+            static constexpr const char* kPinnedDepots = "/data/playden/redist/steam-pinned";
             config.pinned_depot_file = [&redist_cache](std::uint32_t owner_app, std::uint32_t depot,
                                                        std::uint64_t manifest_id, const std::string& file_path,
-                                                       const rt::OnlineSession* online,
-                                                       const std::atomic<bool>& cancel) {
+                                                       const rt::OnlineSession* online, const std::atomic<bool>& cancel,
+                                                       const std::function<void(std::uint64_t, std::uint64_t)>& progress) {
                 using Depot = playden::homebrew::RuntimeHostConfig::SharedDepot;
                 using Status = playden::steam::SharedDepotResult::Status;
                 std::optional<playden::StoredSession> session;
@@ -1037,8 +1038,12 @@ int main() {
                     session->refresh_token = online->refresh_token;
                     if (online->cell_id) session->cell_id = online->cell_id;
                 }
-                const auto got = redist_cache.GetPinned(session ? &*session : nullptr, owner_app, depot, manifest_id,
-                                                        "/data/playden/redist/steam-pinned", file_path, cancel);
+                // The account the worker read before its hold, as for shared_redist: never read here.
+                const auto got = redist_cache.GetPinned(
+                    session ? &*session : nullptr, owner_app, depot, manifest_id, kPinnedDepots, file_path, cancel,
+                    [&progress](const playden::steam::InstallProgress& at) {
+                        if (progress) progress(at.download_done, at.download_total);
+                    });
                 if (session) playden::steam::ZeroizeSecret(session->refresh_token);
                 Depot out;
                 out.status = got.status == Status::kReady       ? Depot::Status::kReady
@@ -1051,6 +1056,9 @@ int main() {
                 out.downloaded = got.downloaded;
                 out.detail = got.detail;
                 return out;
+            };
+            config.drop_pinned_depot = [](std::uint32_t depot, std::uint64_t manifest_id, std::string* why) {
+                return playden::steam::SharedRedistCache::DropPinned(kPinnedDepots, depot, manifest_id, why);
             };
             config.fetch_range = [client = std::make_shared<std::unique_ptr<playden::steam::HttpClient>>(),
                                   trust = paths.trust_store](const std::string& url, std::uint64_t offset,

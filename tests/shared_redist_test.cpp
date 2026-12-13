@@ -351,12 +351,117 @@ void RefusedTooLargeOrUnlisted() {
   fs::remove_all(root);
 }
 
+// A pinned manifest of a depot a game lists (Rockstar's RGL/SC depot): asked under the game's app, kept by manifest,
+// given from the kept copy without Steam, and removed once the caller is done with it.
+void PinnedManifest() {
+  constexpr std::uint32_t kGame = 3240220;
+  const auto root = TempRoot();
+  const auto cache = (root / "data/playden/redist/steam-pinned").string();
+  const auto folder = cache + "/" + std::to_string(kDepot) + "-" + std::to_string(kManifest);
+  const auto file = folder + "/Redistributables/Social-Club-Setup.exe";
+  std::atomic<bool> cancel{false};
+  const auto session = Session();
+  Steam steam;
+  steam.AddFile("Redistributables/Social-Club-Setup.exe", "MZ-sc");
+  steam.AddFile("Redistributables/other.txt", "other");
+  DepotInstaller installer(steam.Hooks());
+  SharedRedistCache redist(steam.AppInfoHook(), installer);
+  const std::string name = "Redistributables/Social-Club-Setup.exe";
+
+  // Nothing kept and no session: nothing asked of Steam.
+  auto result = redist.GetPinned(nullptr, kGame, kDepot, kManifest, cache, name, cancel);
+  CHECK(result.status == SharedDepotResult::Status::kUnavailable && steam.asked.empty());
+  // Invalid arguments.
+  CHECK(redist.GetPinned(&session, 0, kDepot, kManifest, cache, name, cancel).status == SharedDepotResult::Status::kFailed);
+  CHECK(redist.GetPinned(&session, kGame, kDepot, kManifest, "relative", name, cancel).status ==
+        SharedDepotResult::Status::kFailed);
+  CHECK(redist.GetPinned(&session, kGame, kDepot, kManifest, cache + "/../x", name, cancel).status ==
+        SharedDepotResult::Status::kFailed);
+  CHECK(steam.asked.empty());
+
+  // A manifest larger than the call accepts is refused before its chunks.
+  result = redist.GetPinned(&session, kGame, kDepot, kManifest, cache, name, cancel, {}, 4);
+  CHECK(result.status == SharedDepotResult::Status::kFailed && steam.chunk_calls == 0);
+
+  // Downloaded under the game's app at the pinned manifest (no appinfo read), with its progress.
+  int reports = 0;
+  std::uint64_t last_done = 0, last_total = 0;
+  result = redist.GetPinned(&session, kGame, kDepot, kManifest, cache, name, cancel, [&](const InstallProgress& at) {
+    ++reports;
+    last_done = at.download_done;
+    last_total = at.download_total;
+  });
+  if (result.status != SharedDepotResult::Status::kReady) std::fprintf(stderr, "pinned: %s\n", result.detail.c_str());
+  CHECK(result.status == SharedDepotResult::Status::kReady && result.downloaded);
+  CHECK(result.folder == folder && result.file == file && Read(file) == "MZ-sc");
+  CHECK(!steam.asked.empty() && steam.asked.back().first == kGame && steam.asked.back().second.depot_id == kDepot &&
+        steam.asked.back().second.manifest_gid == kManifest);
+  CHECK(steam.app_info_calls == 0);
+  CHECK(reports > 0 && last_total > 0 && last_done == last_total);
+  const int chunks = steam.chunk_calls;
+
+  // The limit was for that call only: the shared redistributables' own limit still holds.
+  {
+    Steam big;
+    big.AddFile("big.exe", "MZ");
+    big.manifest.files[0].size = kMaxSharedDepotBytes + 1;
+    big.listed_size = 2;
+    DepotInstaller big_installer(big.Hooks());
+    SharedRedistCache big_redist(big.AppInfoHook(), big_installer);
+    // Past the shared limit, within the pinned one: the manifest passes its check and the download goes on to the
+    // chunks (whose size then doesn't match the claimed one).
+    (void)big_redist.GetPinned(&session, kGame, kDepot, kManifest, (root / "other").string(), "big.exe", cancel);
+    CHECK(big.chunk_calls > 0);
+    const int big_chunks = big.chunk_calls;
+    // Then the shared redistributables' limit is back: refused before any chunk.
+    CHECK(big_redist.Get(&session, kDepot, (root / "shared").string(), true, cancel).status ==
+          SharedDepotResult::Status::kFailed);
+    CHECK(big.chunk_calls == big_chunks);
+  }
+
+  // Kept: given without a session and without Steam.
+  result = redist.GetPinned(nullptr, kGame, kDepot, kManifest, cache, name, cancel);
+  CHECK(result.status == SharedDepotResult::Status::kReady && !result.downloaded && result.file == file);
+  CHECK(steam.chunk_calls == chunks);
+
+  // A changed kept file is downloaded again; without a session it isn't given.
+  { std::ofstream(file, std::ios::trunc) << "MZ-xx"; }
+  result = redist.GetPinned(nullptr, kGame, kDepot, kManifest, cache, name, cancel);
+  CHECK(result.status == SharedDepotResult::Status::kUnavailable && result.file.empty());
+  { std::ofstream(file, std::ios::trunc) << "MZ-xx"; }
+  result = redist.GetPinned(&session, kGame, kDepot, kManifest, cache, name, cancel);
+  CHECK(result.status == SharedDepotResult::Status::kReady && result.downloaded && Read(file) == "MZ-sc");
+
+  // Removed once the caller is done; removing nothing succeeds too.
+  std::string why;
+  CHECK(SharedRedistCache::DropPinned(cache, kDepot, kManifest, &why) && !fs::exists(folder));
+  CHECK(SharedRedistCache::DropPinned(cache, kDepot, kManifest, &why));
+  CHECK(!SharedRedistCache::DropPinned("relative", kDepot, kManifest, &why));
+  // A folder that isn't Playden's download is left alone.
+  fs::create_directories(folder);
+  { std::ofstream(folder + "/mine.txt") << "player"; }
+  CHECK(!SharedRedistCache::DropPinned(cache, kDepot, kManifest, &why) && fs::exists(folder + "/mine.txt"));
+
+  // Refused under the game's app: the caller is told it was refused.
+  {
+    Steam refusing;
+    refusing.AddFile("Redistributables/Social-Club-Setup.exe", "MZ-sc");
+    refusing.refuse = true;
+    DepotInstaller refusing_installer(refusing.Hooks());
+    SharedRedistCache refusing_redist(refusing.AppInfoHook(), refusing_installer);
+    CHECK(refusing_redist.GetPinned(&session, kGame, kDepot, kManifest, (root / "refused").string(), name, cancel).status ==
+          SharedDepotResult::Status::kRefused);
+  }
+  fs::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
   DownloadsOnceThenKeeps();
   KeptFileIsChecked();
   RefusedTooLargeOrUnlisted();
+  PinnedManifest();
   if (failures) std::fprintf(stderr, "%d failure(s)\n", failures);
   return failures ? 1 : 0;
 }

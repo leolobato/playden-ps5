@@ -1033,9 +1033,13 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
       break;
     }
   }
+  // The pinned installer (the game's own or downloaded) moves the game to the pinned version: its record doesn't keep
+  // another one, as the extracted pinned version above doesn't.
+  bool pinned_installer = false;
   if (spec.steam_depot) {
     const auto local_hash = !installer.empty() ? HashArtifactFile(installer) : std::nullopt;
-    if (!local_hash || *local_hash != spec.steam_depot->sha256) {
+    pinned_installer = local_hash && *local_hash == spec.steam_depot->sha256;
+    if (!pinned_installer) {
       if (fetch_pinned) {
         std::string why;
         if (const auto fetched = fetch_pinned(*spec.steam_depot, &why); fetched && IsRegular(*fetched)) {
@@ -1043,18 +1047,20 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
           if (fetched_hash && *fetched_hash == spec.steam_depot->sha256) {
             installer = *fetched;
             used_pinned_depot = true;
+            pinned_installer = true;
           } else {
             pin_fallback_reason = "pinned depot file SHA-256 mismatch";
           }
         } else {
           pin_fallback_reason = why.empty() ? "pinned depot fetch unavailable" : std::move(why);
         }
-      } else {
-        pin_fallback_reason = "no Steam depot fetcher configured";
       }
+      // No fetcher (the desktop build): the game's own installer, as without a pin.
     }
   }
-  if (installer.empty()) return fail("The " + spec.label + " installer was not found in the game.");
+  if (installer.empty())
+    return fail(spec.steam_depot ? "The game's " + spec.label + " installer is missing. Verify the game's files."
+                                 : "The " + spec.label + " installer was not found in the game.");
   Fd fd(::open(installer.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC));
   struct stat info {};
   if (fd.get() < 0 || ::fstat(fd.get(), &info) != 0 || !S_ISREG(info.st_mode))
@@ -1062,7 +1068,7 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
 
   const auto stamp = InstallerStamp(installer, info);
   // A cached version answers when its folder is complete, or when the game keeps another one.
-  if (const auto cached = CachedVersion(cache_root, stamp)) {
+  if (const auto cached = CachedVersion(cache_root, stamp); cached && !pinned_installer) {
     if (auto kept = keep(*cached)) return *kept;
   }
   if (const auto cached = CachedVersion(cache_root, stamp);
@@ -1105,7 +1111,20 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
   const auto version = PeFileVersion(version_bytes);
   version_bytes = std::string();
   if (!version) return fail("cannot read the version of " + spec.version_file);
-  if (auto kept = keep(*version)) {
+  // A pinned installer that holds another version than stage.json names would never be found by its version folder:
+  // the game's own installer instead, and the log says why.
+  if (pinned_installer && *version != spec.steam_depot->version) {
+    const auto why = "the pinned installer holds " + *version + ", not " + spec.steam_depot->version;
+    if (used_pinned_depot) {
+      auto own = spec;
+      own.steam_depot.reset();
+      auto result = EnsurePublisherRuntime(own, install_root, runtime_root, progress, canceled, holder, {});
+      result.pin_fallback_reason = why;
+      return result;
+    }
+    pin_fallback_reason = why;  // the game's own installer is the pinned one: it stays
+  }
+  if (auto kept = pinned_installer ? std::nullopt : keep(*version)) {
     WriteInstallerCache(cache_root, stamp, *version);  // the next run doesn't decode it again
     return *kept;
   }

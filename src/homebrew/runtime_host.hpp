@@ -225,12 +225,18 @@ struct RuntimeHostConfig {
   std::function<SharedDepot(std::uint32_t depot, const std::string& file_name, const runtime::OnlineSession* session,
                             const std::atomic<bool>& cancel)>
       shared_redist;
-  // A pinned manifest of a game-owned Steam depot (e.g. Rockstar's depot 1899671 at a known-good Social Club
-  // manifest), downloaded under owner_app when the game's bundled runtime installer differs from stage.json's pin.
+  // A pinned manifest of a Steam depot a game lists (Rockstar's depot 1899671 at a known Social Club manifest), when
+  // the game's own runtime installer isn't the one the publisher pack's stage.json pins (PublisherRuntimeSpec
+  // steam_depot): downloaded under owner_app, the game's app, with the account the worker read before its hold, and
+  // reported as it goes. Only for work the player started (Play, Prepare, maintenance).
   std::function<SharedDepot(std::uint32_t owner_app, std::uint32_t depot, std::uint64_t manifest_id,
                             const std::string& file_path, const runtime::OnlineSession* session,
-                            const std::atomic<bool>& cancel)>
+                            const std::atomic<bool>& cancel,
+                            const std::function<void(std::uint64_t done, std::uint64_t total)>& progress)>
       pinned_depot_file;
+  // Removes pinned_depot_file's copy of that manifest once its installer has been extracted: the extracted version
+  // answers from then on. False with *why when it is still there.
+  std::function<bool(std::uint32_t depot, std::uint64_t manifest_id, std::string* why)> drop_pinned_depot;
   // The redistributables MFC comes from when Steam's depot can't give it (pinned Microsoft downloads), by
   // architecture; kept under <console data>/playden/redist.
   std::vector<runtime::VcRedist> vc_redists = runtime::MicrosoftVcRedists();

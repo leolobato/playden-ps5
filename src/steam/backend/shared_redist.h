@@ -62,16 +62,25 @@ class SharedRedistCache {
   SharedDepotResult Get(const StoredSession* session, std::uint32_t depot, const std::string& cache_root, bool download,
                         const std::atomic<bool>& cancel, const std::string& file_name = {});
 
-  // A pinned manifest of a game-owned depot (e.g. Rockstar depot 1899671 at a known-good Social Club manifest),
-  // downloaded under owner_app into <cache_root>/<depot>-<manifest_gid>. Verifies file_name against the depot's
-  // file list (and the caller checks its SHA-256).
+  // A pinned manifest of a depot a game lists (Rockstar's RGL/SC depot 1899671 at a known Social Club manifest),
+  // downloaded under owner_app, the game's app, into <cache_root>/<depot>-<manifest_gid>, as the game's own install
+  // asks for it. Without a session only a kept copy answers. A manifest larger than max_bytes is not downloaded.
+  // file_name must match the size and SHA-1 the depot's file tree lists; the caller checks its SHA-256. Like Get, for
+  // the runtime worker only: one call at a time.
   SharedDepotResult GetPinned(const StoredSession* session, std::uint32_t owner_app, std::uint32_t depot,
                               std::uint64_t manifest_gid, const std::string& cache_root, const std::string& file_name,
-                              const std::atomic<bool>& cancel, std::uint64_t max_bytes = kMaxPinnedDepotBytes);
+                              const std::atomic<bool>& cancel,
+                              const std::function<void(const InstallProgress&)>& on_progress = {},
+                              std::uint64_t max_bytes = kMaxPinnedDepotBytes);
+  // Removes GetPinned's copy of that manifest once the caller no longer needs it (its file was extracted). True when
+  // there is none left.
+  static bool DropPinned(const std::string& cache_root, std::uint32_t depot, std::uint64_t manifest_gid,
+                         std::string* why);
 
  private:
   AppInfoFetch app_info_;
   DepotInstaller& installer_;
+  // The manifest size the installer's check accepts: kMaxSharedDepotBytes, raised for one GetPinned call.
   std::uint64_t manifest_limit_ = kMaxSharedDepotBytes;
 };
 

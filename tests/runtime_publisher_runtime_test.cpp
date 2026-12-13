@@ -492,6 +492,67 @@ void TestPinnedSteamDepot() {
   CHECK(bad_hash.pin_fallback_reason.find("SHA-256") != std::string::npos);
 }
 
+// What the pin wins over, and what it leaves alone.
+void TestPinnedSteamDepotRules() {
+  Scratch keep;
+  const auto pinned_file = fs::canonical(keep.root) / "pinned/Social-Club-Setup.exe";
+  fs::create_directories(pinned_file.parent_path());
+  WriteFile(pinned_file, InstallerPrefix() + Fixture("bcj2.7z"));  // 1.2.3.4
+  PublisherRuntimeSpec spec = Spec();
+  spec.steam_depot = PublisherRuntimeDepotPin{1899671, 2664286918078880347ULL, "Redistributables/Social-Club-Setup.exe",
+                                              *HashArtifactFile(pinned_file), "1.2.3.4"};
+  const auto offline = [](const PublisherRuntimeDepotPin&, std::string* why) -> std::optional<std::string> {
+    *why = "offline";
+    return std::nullopt;
+  };
+  const auto online = [&](const PublisherRuntimeDepotPin&, std::string*) -> std::optional<std::string> {
+    return pinned_file.string();
+  };
+
+  // 1. Offline, the game's own newer installer is used and recorded on this pack.
+  keep.Install(Fixture("solid.7z"));  // 1.2.3.5
+  const auto own = EnsurePublisherRuntime(spec, keep.install().string(), keep.runtime().string(), {}, {},
+                                          {"3240220", "p1"}, offline);
+  CHECK(own.ok && own.version == "1.2.3.5" && own.pin_fallback_reason == "offline");
+  CHECK(keep.Record("3240220") == "1.2.3.5\np1\n");
+  // Online again on the same pack: the downloaded pinned installer moves the game, its record doesn't keep 1.2.3.5.
+  const auto moved = EnsurePublisherRuntime(spec, keep.install().string(), keep.runtime().string(), {}, {},
+                                            {"3240220", "p1"}, online);
+  CHECK(moved.ok && moved.from_pinned_depot && !moved.kept && moved.version == "1.2.3.4");
+  CHECK(keep.Record("3240220") == "1.2.3.4\np1\n");
+
+  // 2. Another game recorded on 1.2.3.5 with this pack moves too once the pinned version is extracted.
+  WriteFile(keep.runtime() / ".game-12210", "1.2.3.5\np1\n");
+  const auto other = EnsurePublisherRuntime(spec, keep.install().string(), keep.runtime().string(), {}, {},
+                                            {"12210", "p1"}, offline);
+  CHECK(other.ok && !other.kept && other.version == "1.2.3.4" && other.pin_fallback_reason.empty());
+  CHECK(keep.Record("12210") == "1.2.3.4\np1\n");
+
+  // 3. A pin naming another version than its installer holds: the game's own installer, and the log says why.
+  Scratch wrong;
+  wrong.Install(Fixture("solid.7z"));
+  auto misnamed = spec;
+  misnamed.steam_depot->version = "1.2.3.9";
+  const auto fell_back = EnsurePublisherRuntime(misnamed, wrong.install().string(), wrong.runtime().string(), {}, {},
+                                                {"3240220", "p1"}, online);
+  CHECK(fell_back.ok && !fell_back.from_pinned_depot && fell_back.version == "1.2.3.5");
+  CHECK(fell_back.pin_fallback_reason == "the pinned installer holds 1.2.3.4, not 1.2.3.9");
+  CHECK(!fs::exists(wrong.runtime() / "1.2.3.4"));
+
+  // 4. No fetcher (the desktop build): the game's own installer, with nothing to explain.
+  Scratch desktop;
+  desktop.Install(Fixture("solid.7z"));
+  const auto plain = EnsurePublisherRuntime(spec, desktop.install().string(), desktop.runtime().string());
+  CHECK(plain.ok && plain.version == "1.2.3.5" && plain.pin_fallback_reason.empty());
+
+  // 5. No installer in the game and nothing downloaded: the player is told to verify the game's files.
+  Scratch missing;
+  fs::create_directories(missing.install());
+  const auto none = EnsurePublisherRuntime(spec, missing.install().string(), missing.runtime().string(), {}, {},
+                                           {"3240220", "p1"}, offline);
+  CHECK(!none.ok && none.reason == "The game's Example Runtime installer is missing. Verify the game's files.");
+}
+
 void TestPathRules() {
   CHECK(PublisherRuntimePathAllowed("x86"));
   CHECK(PublisherRuntimePathAllowed("x64/locales/en-US.pak"));
@@ -524,6 +585,7 @@ int main(int argc, char** argv) {
   TestDamagedArchive();
   TestCancel();
   TestPinnedSteamDepot();
+  TestPinnedSteamDepotRules();
   std::puts("runtime_publisher_runtime_test: ok");
   return 0;
 }

@@ -13336,6 +13336,171 @@ void ExtractsPublisherRuntimeFromTheGamesInstaller() {
   host.Shutdown();
 }
 
+// A pack pinning its runtime installer by Steam depot manifest (stage.json runtime.steam_depot): when the game's own
+// installer is another one, work the player started downloads the pinned one under the game's app with the account the
+// worker read, on the game's page, then the download goes. A failed download falls back to the game's installer and
+// isn't tried again within redist_retry_wait; without a session only a kept copy could answer.
+struct PinnedDepotAsk {
+  std::uint32_t app, depot;
+  std::uint64_t manifest;
+  std::string file;
+  bool session;
+  std::string step;
+};
+
+struct PinnedRuntimeFixture {
+  PublisherFixture f;
+  fs::path pinned, runtime;
+  std::shared_ptr<std::mutex> mutex = std::make_shared<std::mutex>();
+  std::shared_ptr<std::vector<PinnedDepotAsk>> asked = std::make_shared<std::vector<PinnedDepotAsk>>();
+  std::shared_ptr<std::vector<std::pair<std::uint32_t, std::uint64_t>>> dropped =
+      std::make_shared<std::vector<std::pair<std::uint32_t, std::uint64_t>>>();
+  std::shared_ptr<std::atomic<bool>> reachable = std::make_shared<std::atomic<bool>>(true);
+  std::shared_ptr<std::atomic<RuntimeHost*>> current = std::make_shared<std::atomic<RuntimeHost*>>(nullptr);
+
+  explicit PinnedRuntimeFixture(bool signed_in) {
+    const auto fixtures = fs::path(g_runtime_dir) / "../tests/fixtures/publisher-runtime";
+    std::string head = "MZ";
+    head.resize(4096, '\0');
+    f.config.ensure_publisher_runtime = nullptr;
+    runtime = f.fixture.root / "data/playden/publisher-work/runtime/rockstar";
+    // The pinned installer (1.2.3.4) where the depot download would leave it; the game ships 1.2.3.5.
+    pinned = f.fixture.root / "data/playden/redist/steam-pinned/1899671-42/Redistributables/Example-Setup.exe";
+    Write(pinned, head + Read(fixtures / "bcj2.7z"), 0644);
+    Write(f.fixture.root / "data/homebrew/FAKE77031/games/220/Redist/Example-Setup.exe",
+          head + Read(fixtures / "solid.7z"), 0644);
+    auto manifest = PublisherManifest("220");
+    const std::string folders = R"("folders": { "x86": "x86" })";
+    const auto at = manifest.find(folders);
+    CHECK(at != std::string::npos);
+    // A key this build doesn't know is ignored (forward compatible).
+    manifest.insert(at + folders.size(), R"(,
+    "steam_depot": { "depot_id": 1899671, "manifest_id": "42", "file": "Redistributables/Example-Setup.exe",
+                     "sha256": ")" + *HashArtifactFile(pinned) + R"(", "version": "1.2.3.4", "later": "ignored" })");
+    Write(f.pack / "stage.json", manifest, 0644);
+    f.config.online_session = [signed_in]() -> std::optional<playden::runtime::OnlineSession> {
+      if (!signed_in) return std::nullopt;
+      playden::runtime::OnlineSession session;
+      session.steam_id = 76561197960287930ull;
+      session.account_name = "player";
+      session.refresh_token = "token";
+      return session;
+    };
+    f.config.pinned_depot_file = [mutex = mutex, asked = asked, reachable = reachable, current = current,
+                                  pinned = pinned](std::uint32_t app, std::uint32_t depot, std::uint64_t manifest_id,
+                                                   const std::string& file,
+                                                   const playden::runtime::OnlineSession* session,
+                                                   const std::atomic<bool>&,
+                                                   const std::function<void(std::uint64_t, std::uint64_t)>& progress) {
+      CHECK(!session || (session->account_name == "player" && session->refresh_token == "token"));
+      std::string step;
+      if (auto* host = current->load()) step = host->Snapshot().work_step;
+      {
+        std::lock_guard<std::mutex> lock(*mutex);
+        asked->push_back({app, depot, manifest_id, file, session != nullptr, step});
+      }
+      RuntimeHostConfig::SharedDepot out;
+      if (session && *reachable) {
+        progress(50, 100);
+        progress(100, 100);
+        out.status = RuntimeHostConfig::SharedDepot::Status::kReady;
+        out.file = pinned.string();
+        out.downloaded = true;
+      } else {
+        out.status = RuntimeHostConfig::SharedDepot::Status::kUnavailable;
+        out.detail = "network down";
+      }
+      return out;
+    };
+    f.config.drop_pinned_depot = [mutex = mutex, dropped = dropped](std::uint32_t depot, std::uint64_t manifest_id,
+                                                                    std::string*) {
+      std::lock_guard<std::mutex> lock(*mutex);
+      dropped->emplace_back(depot, manifest_id);
+      return true;
+    };
+  }
+  // Downloads: the calls with a session. Start-up and background republishing may ask too, without one (a kept copy
+  // only), and never show a download.
+  std::vector<PinnedDepotAsk> Downloads() const {
+    std::lock_guard<std::mutex> lock(*mutex);
+    std::vector<PinnedDepotAsk> out;
+    for (const auto& one : *asked) {
+      if (one.session) out.push_back(one);
+      else CHECK(one.step != "Downloading Example Runtime");
+    }
+    return out;
+  }
+  std::size_t Asked() const {
+    std::lock_guard<std::mutex> lock(*mutex);
+    return asked->size();
+  }
+  RuntimeSnapshot Prepare(RuntimeHost& host, int handled) {
+    host.Prepare(Hl2());
+    return WaitFor(host, [handled](const RuntimeSnapshot& s) { return s.prepares_handled > handled && !s.preparing_app; },
+                   60);
+  }
+};
+
+void PinnedPublisherRuntimeComesFromSteam() {
+  {
+    // Steam can't be reached: the game's own installer, the log says why, and it isn't asked again soon.
+    PinnedRuntimeFixture p(true);
+    p.f.config.redist_retry_wait = std::chrono::seconds(3600);
+    *p.reachable = false;
+    RuntimeHost host(p.f.config);
+    *p.current = &host;
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    const auto done = p.Prepare(host, 0);
+    CHECK(!done.refusals.count(220));
+    auto got = p.Downloads();
+    CHECK(got.size() == 1 && got.at(0).app == 220 && got.at(0).depot == 1899671 && got.at(0).manifest == 42 &&
+          got.at(0).file == "Redistributables/Example-Setup.exe" && got.at(0).step == "Downloading Example Runtime");
+    CHECK(p.f.Logged("publisher runtime rockstar app=220 version=1.2.3.5 extracted=1 ok=1 pin_fallback=network down"));
+    CHECK(fs::is_regular_file(p.runtime / "1.2.3.5/.complete") && p.dropped->empty());
+    CHECK(done.work_step.empty() && !done.work_progress);
+    *p.reachable = true;
+    p.Prepare(host, 1);
+    CHECK(p.Downloads().size() == 1);
+    CHECK(p.f.Logged("pin_fallback=download failed "));
+    host.Shutdown();
+    *p.current = nullptr;
+  }
+  {
+    // Downloaded: extracted, the game uses the pinned version, and the download is removed.
+    PinnedRuntimeFixture p(true);
+    RuntimeHost host(p.f.config);
+    *p.current = &host;
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    const auto done = p.Prepare(host, 0);
+    CHECK(!done.refusals.count(220));
+    CHECK(p.Downloads().size() == 1);
+    CHECK(p.f.Logged("publisher runtime rockstar app=220 version=1.2.3.4 extracted=1 ok=1 source=pinned-depot"));
+    CHECK(Read(p.runtime / ".game-220").rfind("1.2.3.4\n", 0) == 0);
+    CHECK(Read(p.f.title / "helper.ini").find("rockstar\\1.2.3.4\\x86") != std::string::npos);
+    CHECK(p.dropped->size() == 1 && p.dropped->at(0) == std::make_pair(std::uint32_t{1899671}, std::uint64_t{42}));
+    CHECK(done.work_step.empty() && !done.work_progress);
+    // From now on the extracted version answers: Steam isn't asked.
+    const auto before = p.Asked();
+    p.Prepare(host, 1);
+    CHECK(p.Asked() == before);
+    host.Shutdown();
+    *p.current = nullptr;
+  }
+  {
+    // Not signed in: only a kept copy could answer, and the log says why nothing was downloaded.
+    PinnedRuntimeFixture p(false);
+    RuntimeHost host(p.f.config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    p.Prepare(host, 0);
+    CHECK(p.Downloads().empty() && p.Asked() >= 1);
+    CHECK(p.f.Logged("version=1.2.3.5 extracted=1 ok=1 pin_fallback=not signed in to Steam"));
+    host.Shutdown();
+  }
+}
+
 // A Rockstar game the pack doesn't list keeps its files and Play says it isn't supported; a game EA's
 // launcher starts (even with Social Club files) is left exactly as before: no pack, no files, Play goes on.
 void PublisherGamesThePackDoesNotCoverAreUntouched() {
@@ -15117,6 +15282,7 @@ int main(int argc, char** argv) {
   RefusedFreshSignInKeepsTheAccount();
   CredentialCarriesTheSignInsExtraValue();
   ExtractsPublisherRuntimeFromTheGamesInstaller();
+  PinnedPublisherRuntimeComesFromSteam();
   PublisherGamesThePackDoesNotCoverAreUntouched();
   PublisherHelperKeptOnTitleBehind();
   UntestedPublisherTitleAsksOnceBeforePlay();

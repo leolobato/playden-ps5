@@ -180,6 +180,8 @@ bool ParseRuntime(const Value& root, std::optional<PublisherRuntimeSpec>* runtim
   const Value* depot = nullptr;
   if (!Object(*object, "steam_depot", false, &depot, at, reason)) return false;
   if (depot) {
+    // Unknown keys here are ignored on purpose, unlike the rest of the manifest: a later pack may add to the pin
+    // (another file, a branch) and this build still uses what it knows, or the game's own installer.
     const std::string dep_at = "runtime.steam_depot.";
     PublisherRuntimeDepotPin pin;
     const auto* depot_id = depot->Find("depot_id");

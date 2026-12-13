@@ -8849,18 +8849,48 @@ PublisherRuntimeResult RuntimeHost::EnsurePublisherRuntime(const rt::PublisherRu
   std::lock_guard<std::mutex> held(*lock);
   rt::PublisherRuntimeDepotFetch fetch_pinned;
   if (spec.steam_depot && config_.pinned_depot_file) {
-    fetch_pinned = [this, &holder](const rt::PublisherRuntimeDepotPin& pin, std::string* why) -> std::optional<std::string> {
+    // Like the MFC download (SharedRedistFile): only for work the player started, with the account the worker read
+    // before its hold, not tried again within redist_retry_wait of a failure, and shown on the game's page.
+    fetch_pinned = [&](const rt::PublisherRuntimeDepotPin& pin, std::string* why) -> std::optional<std::string> {
       char* end = nullptr;
       const unsigned long app_id = std::strtoul(holder.game.c_str(), &end, 10);
-      if (holder.game.empty() || !end || *end != '\0' || app_id == 0) {
-        if (why) *why = "no Steam app id";
+      if (holder.game.empty() || !end || *end != '\0' || app_id == 0 || app_id > UINT32_MAX) {
+        *why = "no Steam app id";
         return std::nullopt;
       }
-      const rt::OnlineSession* session = batch_online_session_ ? &*batch_online_session_ : nullptr;
-      const auto got = config_.pinned_depot_file(static_cast<std::uint32_t>(app_id), pin.depot_id, pin.manifest_id,
-                                                 pin.file, session, cancel_downloads_);
-      if (got.status == RuntimeHostConfig::SharedDepot::Status::kReady && !got.file.empty()) return got.file;
-      if (why) *why = got.detail.empty() ? "pinned depot fetch failed" : got.detail;
+      const auto key = "steam-pinned-" + std::to_string(pin.depot_id) + "-" + std::to_string(pin.manifest_id);
+      const auto began = std::chrono::steady_clock::now();
+      if (const auto failed = redist_download_failed_.find(key);
+          failed != redist_download_failed_.end() && began - failed->second < config_.redist_retry_wait) {
+        *why = "download failed " +
+               std::to_string(std::chrono::duration_cast<std::chrono::seconds>(began - failed->second).count()) +
+               " s ago";
+        return std::nullopt;
+      }
+      const bool downloads = redist_work_.downloads && !cancel_downloads_;
+      const rt::OnlineSession* session = downloads && batch_online_session_ ? &*batch_online_session_ : nullptr;
+      // Without a session only a kept copy answers.
+      if (downloads) {
+        Publish([&](RuntimeSnapshot& s) { s.work_step = "Downloading " + spec.label; });
+      }
+      const auto got = config_.pinned_depot_file(
+          static_cast<std::uint32_t>(app_id), pin.depot_id, pin.manifest_id, pin.file, session, cancel_downloads_,
+          [this](std::uint64_t done, std::uint64_t total) { ReportWork(done, total); });
+      if (downloads) {
+        ClearWork();
+        Publish([&](RuntimeSnapshot& s) { s.work_step = "Preparing " + spec.label; });
+      }
+      if (got.status == RuntimeHostConfig::SharedDepot::Status::kReady && !got.file.empty()) {
+        redist_download_failed_.erase(key);
+        return got.file;
+      }
+      if (!downloads)
+        *why = "waits for Play";
+      else if (!session)
+        *why = batch_online_session_loaded_ ? "not signed in to Steam" : "the session was not read for this work";
+      else
+        *why = got.detail.empty() ? "pinned depot download failed" : got.detail;
+      if (session) redist_download_failed_[key] = std::chrono::steady_clock::now();
       return std::nullopt;
     };
   }
@@ -8874,6 +8904,12 @@ PublisherRuntimeResult RuntimeHost::EnsurePublisherRuntime(const rt::PublisherRu
       (!made.pin_fallback_reason.empty() ? " pin_fallback=" + made.pin_fallback_reason : std::string()) +
       (made.kept ? " kept: the installer holds " + (made.installer_version.empty() ? "an unreadable version" : made.installer_version)
                  : std::string()));
+  // The pinned installer is extracted: its version folder answers from now on, so the download isn't kept.
+  if (made.ok && made.from_pinned_depot && config_.drop_pinned_depot) {
+    std::string why;
+    if (!config_.drop_pinned_depot(spec.steam_depot->depot_id, spec.steam_depot->manifest_id, &why))
+      Log("publisher runtime " + std::string(rt::PublisherSlug(publisher)) + " pinned depot copy kept: " + why);
+  }
   result.ok = made.ok;
   result.version_dir = made.version_dir;
   // The extractor's own sentences stand alone; its short reasons get the runtime's name.
