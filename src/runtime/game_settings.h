@@ -36,7 +36,8 @@ namespace playden::runtime {
 enum class SettingGroup {
   kGame,
   kOnline,  // Online play (needs online-steam); without it these rows go under Compatibility › Steam
-  kStore,   // Another store's rows (Epic sign-in): under the Store heading after Steam's, whatever online-steam says
+  kStore,   // The game's own store and publisher (Epic sign-in, Ubisoft Connect, EA app): under the Store heading,
+            // whatever online-steam says; first for a game from another store
   kDisplay,
   kControls,
   kButtonMapping,

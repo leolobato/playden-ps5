@@ -176,14 +176,14 @@ int main(int argc, char** argv) {
       if (definition.group != SettingGroup::kButtonMapping) ids.push_back(definition.id);
     const std::vector<std::string> expected = {
         "launch_option", "program", "start_through_launcher", "launcher_controller_preset", "extra_arguments",
-        "steam_features", "steam_sign_in", "game_invites", "epic_sign_in",
+        "steam_features", "steam_sign_in", "game_invites", "epic_sign_in", "ubisoft_connect", "ea_app",
         "resolution", "refresh", "frame_limit", "framegen", "vsync", "performance_overlay", "overlay_detail", "scaling",
         "window_view",
         "controller", "controller_layout", "controller_preset", "touchpad_hold", "touchpad_hold_layout",
         "touchpad_hold_controller",
         "pointer_stick", "pointer_speed", "rumble",
         "volume", "microphone",
-        "start_check", "ubisoft_connect", "ea_app", "syscall_dispatch",
+        "start_check", "syscall_dispatch",
         "graphics", "d3d12", "d3d12_feature_level", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
         "reported_vram",
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",

@@ -19132,14 +19132,20 @@ std::vector<std::string> Simulation::game_settings_list_actions() const {
     // Rows by topic under headings that only label them; Compatibility and Advanced start collapsed.
     actions.push_back("heading-game");
     rows(G::kGame);
-    // Store right after Game, open, so a player finds online play: what the game gets from Steam and from its own
-    // store. Another store's game may use Steamworks: the Steam app ID its emulator is given comes first. Without
-    // online-steam, Steam's rows are under Compatibility › Steam (SheetGroup).
+    // Store right after Game, open, so a player finds online play: what the game gets from its own store and
+    // publisher (Epic sign-in, Ubisoft Connect, the EA app) and from Steam. Another store's game lists its own rows
+    // first; it may still use Steamworks, so the Steam app ID its emulator is given follows, then Steam's rows. A Steam
+    // game lists Steam's rows first. Without online-steam, Steam's rows are under Compatibility › Steam (SheetGroup).
     actions.push_back("heading-store");
     const auto store_rows = actions.size();
-    if (game.store != Store::kSteam) actions.push_back("steam-app-id");
-    rows(G::kOnline);
-    rows(G::kStore);
+    if (game.store != Store::kSteam) {
+        rows(G::kStore);
+        actions.push_back("steam-app-id");
+        rows(G::kOnline);
+    } else {
+        rows(G::kOnline);
+        rows(G::kStore);
+    }
     if (actions.size() == store_rows) actions.pop_back();
     actions.push_back("heading-display");
     rows(G::kDisplay);

@@ -143,6 +143,38 @@ std::vector<SettingDefinition> BuildCatalogue() {
     epic.since = "0.13.0";
     list.push_back(std::move(epic));
   }
+  // Playden's offline stand-in for Ubisoft Connect (the publisher pack, runtime/publisher_pack.h). Automatic serves the
+  // games the pack lists, and those whose Steam page names Ubisoft Connect or Uplay (RuntimeInstall::store_publisher)
+  // like On; On serves any game with Ubisoft Connect's loader through the pack's default title; Off
+  // serves none. Shown only for a Steam game with the loader, or one the pack lists (Simulation::
+  // game_settings_row_shown).
+  {
+    auto ubisoft = Choice("ubisoft_connect", "Ubisoft Connect",
+                          "Whether the game starts with Playden's offline stand-in for Ubisoft Connect.", "Uplay",
+                          G::kStore,
+                          {{"auto", "Automatic", "On for the games Playden knows need it, and for those whose Steam page names Ubisoft Connect."},
+                           {"on", "On",
+                            "For a game that says Ubisoft Connect or Uplay isn't installed. No sign-in: online features "
+                            "don't work."},
+                           {"off", "Off", "The game's own files, as Steam installed them."}},
+                          "auto", 1, ApplyMode::kGameClosed);
+    ubisoft.since = "0.13.0";
+    list.push_back(std::move(ubisoft));
+  }
+  // Playden's stand-in for the EA app (the EA pack). Automatic serves the games the pack lists (by Steam app ID or
+  // by the content IDs in installerdata.xml), and those with EA's licence check (Core/Activation*.dll, which can't
+  // start without it) through the pack's default title; On serves any game with EA's installer data through it; Off
+  // serves none, a listed game included. Shown only for an EA game (Simulation::game_settings_row_shown).
+  {
+    auto ea = Choice("ea_app", "EA app", "Whether the game starts with Playden's stand-in for the EA app.", "Origin",
+                     G::kStore,
+                     {{"auto", "Automatic", "On for the games Playden knows need it, and for those that check their licence with the EA app."},
+                      {"on", "On", "For a game that says the EA app isn't installed or running."},
+                      {"off", "Off", "The game's own files, as they were installed."}},
+                     "auto", 1, ApplyMode::kGameClosed);
+    ea.since = "0.14.0";
+    list.push_back(std::move(ea));
+  }
   // Display.
   list.push_back(Choice("resolution", "Resolution", "Size of the game's screen. Higher is sharper and slower.",
                         "", G::kDisplay,
@@ -292,38 +324,6 @@ std::vector<SettingDefinition> BuildCatalogue() {
                         {{"stop", "Don't start", "Playden stops before a program it expects to fail."},
                          {"try", "Try anyway", "Prepares the game anyway. It may not start."}},
                         "stop", 1));
-  // Playden's offline stand-in for Ubisoft Connect (the publisher pack, runtime/publisher_pack.h). Automatic serves the
-  // games the pack lists, and those whose Steam page names Ubisoft Connect or Uplay (RuntimeInstall::store_publisher)
-  // like On; On serves any game with Ubisoft Connect's loader through the pack's default title; Off
-  // serves none. Shown only for a Steam game with the loader, or one the pack lists (Simulation::
-  // game_settings_row_shown).
-  {
-    auto ubisoft = Choice("ubisoft_connect", "Ubisoft Connect",
-                          "Whether the game starts with Playden's offline stand-in for Ubisoft Connect.", "Uplay",
-                          G::kCompatibility,
-                          {{"auto", "Automatic", "On for the games Playden knows need it, and for those whose Steam page names Ubisoft Connect."},
-                           {"on", "On",
-                            "For a game that says Ubisoft Connect or Uplay isn't installed. No sign-in: online features "
-                            "don't work."},
-                           {"off", "Off", "The game's own files, as Steam installed them."}},
-                          "auto", 1, ApplyMode::kGameClosed);
-    ubisoft.since = "0.13.0";
-    list.push_back(std::move(ubisoft));
-  }
-  // Playden's stand-in for the EA app (the EA pack). Automatic serves the games the pack lists (by Steam app ID or
-  // by the content IDs in installerdata.xml), and those with EA's licence check (Core/Activation*.dll, which can't
-  // start without it) through the pack's default title; On serves any game with EA's installer data through it; Off
-  // serves none, a listed game included. Shown only for an EA game (Simulation::game_settings_row_shown).
-  {
-    auto ea = Choice("ea_app", "EA app", "Whether the game starts with Playden's stand-in for the EA app.", "Origin",
-                     G::kCompatibility,
-                     {{"auto", "Automatic", "On for the games Playden knows need it, and for those that check their licence with the EA app."},
-                      {"on", "On", "For a game that says the EA app isn't installed or running."},
-                      {"off", "Off", "The game's own files, as they were installed."}},
-                     "auto", 1, ApplyMode::kGameClosed);
-    ea.since = "0.14.0";
-    list.push_back(std::move(ea));
-  }
   // kstuff-ng's syscall dispatch ([debug] env PW_SYSCALL_DISPATCH=1, prospero-win 1053): copy protection that makes its
   // own system calls (Denuvo) closes the game without it, but it hooks every system call the game makes and costs
   // syscall-heavy games most of their frame rate (Cyberpunk 2077's benchmark: 9 fps with it, 35 without). Automatic

@@ -3526,8 +3526,8 @@ void rows_follow_store_traits(const std::filesystem::path& profile) {
         activate(live, "game-maintenance");
         check(!has("game-move") && !has("manage-dlc"), "Move to… and Manage DLC… are on Game actions, not Maintenance");
     }
-    // Game settings: the store rows are together under Store, after Game: a non-Steam game's Steam app ID first, Steam's
-    // rows, then an Epic game's Epic sign-in (#1451). The Steam app ID is saved as an imported game's is.
+    // Game settings: the store rows are together under Store, after Game: an Epic game's Epic sign-in first (#1451), then
+    // a non-Steam game's Steam app ID, then Steam's rows. The Steam app ID is saved as an imported game's is.
     const bool online_before = playden::runtime::OnlineSteamEnabled();
     playden::runtime::SetOnlineSteamEnabled(true);
     for (const auto id : {steam, gog, local, epic}) {
@@ -3540,14 +3540,37 @@ void rows_follow_store_traits(const std::filesystem::path& profile) {
         check(at("setting-launch_option") < at("heading-store") && at("heading-store") < at("heading-display") &&
                   at("heading-display") != end,
               "Store sits between Game and Display");
-        check(id == steam ? at("steam-app-id") == end : at("steam-app-id") == at("heading-store") + 1,
-              "a non-Steam game's Steam app ID row leads Store; a Steam game has none");
+        check(id == steam ? at("steam-app-id") == end : at("steam-app-id") == at("heading-store") + (id == epic ? 2 : 1),
+              "a non-Steam game's Steam app ID row follows its own store's rows; a Steam game has none");
         check(at("setting-steam_features") > at("heading-store") && at("setting-steam_features") < at("heading-display"),
               "Steam features is under Store");
-        check(id == epic ? at("setting-epic_sign_in") + 1 == at("heading-display") &&
-                               at("setting-steam_sign_in") < at("setting-epic_sign_in")
+        check(id == epic ? at("setting-epic_sign_in") == at("heading-store") + 1 &&
+                               at("setting-steam_sign_in") > at("setting-epic_sign_in")
                          : at("setting-epic_sign_in") == end,
-              "only an Epic game has Epic sign-in, last under Store");
+              "only an Epic game has Epic sign-in, first under Store");
+    }
+    // A publisher's row is under Store too: the EA app first on another store's game, before its Steam app ID; Ubisoft
+    // Connect after Steam's rows on a Steam game. Neither is in Compatibility any more.
+    {
+        playden::homebrew::LivePublishers publishers;
+        publishers.ea_choice.insert(gog);
+        publishers.choice.insert(steam);
+        live.SetPublishers(publishers);
+        for (const auto id : {gog, steam}) {
+            open_more(id);
+            activate(live, "game-settings");
+            if (!has("setting-launch_option")) activate(live, "change-settings");
+            const auto rows = keys();
+            const auto at = [&](const char* key) { return std::find(rows.begin(), rows.end(), key) - rows.begin(); };
+            if (id == gog)
+                check(at("setting-ea_app") == at("heading-store") + 1 && at("steam-app-id") == at("setting-ea_app") + 1,
+                      "an EA game's EA app row leads Store, before its Steam app ID");
+            else
+                check(at("setting-ubisoft_connect") > at("setting-steam_features") &&
+                          at("setting-ubisoft_connect") < at("heading-display"),
+                      "Ubisoft Connect is under Store, after Steam's rows");
+        }
+        live.SetPublishers({});
     }
     // Without online-steam, Steam's rows go under Compatibility › Steam; Store keeps the other store's rows.
     playden::runtime::SetOnlineSteamEnabled(false);
@@ -3559,9 +3582,9 @@ void rows_follow_store_traits(const std::filesystem::path& profile) {
         const auto at = [&](const char* key) { return std::find(rows.begin(), rows.end(), key) - rows.begin(); };
         const auto end = static_cast<std::ptrdiff_t>(rows.size());
         check(id == steam ? at("heading-store") == end
-                          : at("heading-store") + 1 == at("steam-app-id") && at("steam-app-id") + 1 == at("setting-epic_sign_in") &&
-                                at("setting-epic_sign_in") + 1 == at("heading-display"),
-              "without online-steam Store holds only the Steam app ID and Epic sign-in, and a Steam game has none");
+                          : at("heading-store") + 1 == at("setting-epic_sign_in") && at("setting-epic_sign_in") + 1 == at("steam-app-id") &&
+                                at("steam-app-id") + 1 == at("heading-display"),
+              "without online-steam Store holds only Epic sign-in and the Steam app ID, and a Steam game has none");
     }
     playden::runtime::SetOnlineSteamEnabled(true);
     open_more(local);
