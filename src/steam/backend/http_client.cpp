@@ -510,6 +510,12 @@ class HttpClient::Impl {
         CURLE_OK)
       result = CURLE_FAILED_INIT;
     if (result == CURLE_OK && transfer.response.status_code == 0) result = CURLE_WEIRD_SERVER_REPLY;
+    // A 2xx without a body never reached StreamBody: its Content-Range is checked here, so an empty answer for
+    // another range, or with none, is flagged as one with a body would be.
+    if (result == CURLE_OK && transfer.sink_range && transfer.response.status_code >= 200 &&
+        transfer.response.status_code <= 299 &&
+        (transfer.sink_status == 0 || transfer.response.status_code == transfer.sink_status))
+      RangeMatches(transfer);
 
   cleanup:
     if (easy) {

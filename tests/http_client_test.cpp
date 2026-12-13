@@ -371,6 +371,15 @@ int main(int argc, char** argv) {
                 response.body.size() == 4096,
             "a 206 with another Content-Range, or none, skips the sink");
     }
+    // An empty 206 never reaches the body callback: its Content-Range is still checked.
+    span.url = base_url + "/range-empty/none";
+    response = client.Perform(span, cancel);
+    Check(response.ok() && response.status_code == 206 && response.range_mismatch,
+          "an empty 206 without Content-Range is a range mismatch");
+    span.url = base_url + "/range-empty/bytes%200-4095/8192";
+    response = client.Perform(span, cancel);
+    Check(response.ok() && response.status_code == 206 && !response.range_mismatch,
+          "an empty 206 naming the range asked for is not a mismatch");
     span.sink_range.clear();
     response = range_reply("bytes%204096-8191/8192");
     Check(response.ok() && sink_calls > 0 && !response.range_mismatch, "no sink_range: Content-Range not checked");
