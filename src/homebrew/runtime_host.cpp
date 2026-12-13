@@ -2487,7 +2487,11 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
     return {};
   }
   const auto touchup = ea::TouchupRegistryFor(manifest, locale, *windows_app);
-  if (touchup.key.empty()) return {};
+  if (touchup.key.empty()) {
+    // Its manifest names no registry key (older manifests): its language reaches it another way, such as the pack.
+    Log("ea registry app=" + std::to_string(record.runtime_number) + " key=none");
+    return {};
+  }
   std::vector<rt::RegistryValue> machine;
   for (const auto& [name, data] : touchup.values)
     for (const auto& key : rt::InstallScriptKeys(true, touchup.key))
