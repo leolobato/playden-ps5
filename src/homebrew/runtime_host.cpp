@@ -9539,7 +9539,9 @@ std::string RuntimeHost::PlacePublisherCredential(Composition& c, const rt::Runt
   }
   if (game->unlisted) Log("publisher play app=" + app + " publisher=" + rt::PublisherSlug(game->publisher) + " " +
                           game->why + " unlisted: report it if it works, so the pack can list it");
-  const auto title_untested = served->untested;
+  // A game the pack doesn't list is served through its default title, which every such game shares: the game page
+  // already says it is untested, and a notice for the pack's stand-in would say nothing about the game itself.
+  const auto title_untested = served->untested && !game->unlisted;
   const auto name = PublisherDisplayName(game->publisher);
   const auto root = PublisherAccountRoot().string();
   // Nobody has played this one through the pack yet: Play tells the player once, before anything is placed.

@@ -13921,6 +13921,10 @@ void UnlistedSteamEaGameFollowsTheEaAppRow() {
       CHECK(Read(game / "standin.ini") == "content_ids=1026480\r\ntitle=Mirror's Edge Catalyst\r\n");
       CHECK(f.Logged("publisher app=220 publisher=ea folder=. content_ids=1026480 ea_app=auto activation unlisted "
                      "program=hl2.exe arch=pe64"));
+      // The pack's default title is untested, but it stands for every unlisted game: Play doesn't ask about it.
+      const auto played = f.PlayHandled(host);
+      CHECK(!played.play_refusal_codes.count(220) || played.play_refusal_codes.at(220) != kPlayRefusalPublisherUntested);
+      CHECK(!f.Logged("publisher untested app=220 asks the player first"));
     } else {
       CHECK(!ready.installs[0].publisher && !fs::exists(game / "wintrust.dll"));
       CHECK(f.Logged("publisher app=220 publisher=ea left as it is: the pack lists none of content_ids=1026480 ea_app=auto"));
