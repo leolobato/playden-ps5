@@ -221,14 +221,16 @@ std::string LowerAscii(std::string_view text) {
 }
 
 // Unlinks the game file `relative` (a plan's or the file list's path) unless the path isn't one a ZIP may name or a
-// folder on its way isn't a real folder: a symlink there would lead out of the game folder.
-void RemoveGameFile(const std::string& root, const std::string& relative) {
-  if (!ZipPathAllowed(relative)) return;
+// folder on its way isn't a real folder: a symlink there would lead out of the game folder. False in those cases, so
+// nothing else on that path (its empty folders) is touched either.
+bool RemoveGameFile(const std::string& root, const std::string& relative) {
+  if (!ZipPathAllowed(relative)) return false;
   for (std::size_t slash = relative.find('/'); slash != std::string::npos; slash = relative.find('/', slash + 1)) {
     struct stat st {};
-    if (::lstat(Join(root, relative.substr(0, slash)).c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return;
+    if (::lstat(Join(root, relative.substr(0, slash)).c_str(), &st) != 0 || !S_ISDIR(st.st_mode)) return false;
   }
   ::unlink(Join(root, relative).c_str());
+  return true;
 }
 
 // After the game file `relative` went: the folders on its way that are now empty, deepest first, up to one that
@@ -1377,8 +1379,7 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
         const bool written_by_old_plan = old_verified.count(index) != 0;
         if (new_folders.count(lower) ||
             (listed && !listed->count(lower) && written_by_old_plan && !ignored.Matches(file.path))) {
-          RemoveGameFile(root, file.path);
-          RemoveEmptyFolders(root, file.path, new_folders);
+          if (RemoveGameFile(root, file.path)) RemoveEmptyFolders(root, file.path, new_folders);
         }
       }
       log("ea install step=replan kept=%d old_build=%s", stats.kept_files.load(),
@@ -1555,8 +1556,7 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
     if (const auto listed = ListedFiles(root))
       for (const auto& [lower, path] : *listed)
         if (!wanted.count(lower) && !ignored.Matches(path)) {
-          RemoveGameFile(root, path);
-          RemoveEmptyFolders(root, path, kept_folders);
+          if (RemoveGameFile(root, path)) RemoveEmptyFolders(root, path, kept_folders);
         }
   }
   if (!SaveAtomically(Join(root, kEaFileListName), list, &err) ||

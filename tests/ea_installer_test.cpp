@@ -637,6 +637,14 @@ void TestLanguageFoldersGo(const fs::path& scratch) {
   CHECK(!fs::exists(root / "movies/en/intro.bik") && fs::is_regular_file(root / "movies/en/mine.txt"));
   CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
   CHECK(!fs::exists(root / "voice/fr") && fs::is_regular_file(root / "voice/en/b.bin"));
+  // The old language's folder is a symlink now: its files are left alone, and so are the empty folders behind it.
+  const auto outside = Fresh(scratch, "language-folders-outside");
+  fs::create_directories(outside / "en/deep");
+  fs::remove_all(root / "voice/en");
+  fs::create_directory_symlink(outside / "en", root / "voice/en");
+  CHECK(rig.Installer().Run({root.string(), "french"}, cancel).error == Error::kNone);
+  CHECK(fs::is_regular_file(root / "voice/fr/deep/a.bin"));
+  CHECK(fs::is_directory(outside / "en/deep"));
 }
 
 // installerdata.xml is found whatever its case, as the drive spells it, and never through a symlink.
