@@ -601,6 +601,124 @@ void TestIgnoredFilesStay(const fs::path& scratch) {
   CHECK(ReadFile(root / "data/config.xml") == "mine");
 }
 
+// The player's file stays when an update's manifest no longer has the <ignore> line that named it, and when the same
+// build runs again after the player changed the file's size.
+void TestIgnoredFilesFollowUps(const fs::path& scratch) {
+  const auto manifest = [](bool ignore) {
+    return std::string(R"(<game gameVersion="1.0" manifestVersion="3.0">
+  <contentIDs><contentID>70377</contentID></contentIDs>
+  <metadata>)") + (ignore ? "<ignore>/Data/Config.xml</ignore>" : "") + R"(
+    <localeInfo locale="en_US"><title>Game</title></localeInfo>
+  </metadata>
+</game>)";
+  };
+  const auto items = [&](std::uint32_t version, bool ignore) {
+    return std::vector<Item>{
+        {"__Installer/installerdata.xml", manifest(ignore), true},
+        {"Game.exe", Pattern(200 * 1024, 10 + version), true},
+        {"data/config.xml", Pattern(2 * 1024, 30 + version), true},
+    };
+  };
+  const auto write_mine = [](const fs::path& path) {
+    std::FILE* mine = std::fopen(path.c_str(), "wb");
+    CHECK(mine);
+    std::fputs("mine", mine);
+    std::fclose(mine);
+  };
+  std::atomic<bool> cancel{false};
+  {
+    // The same build again: the player's shorter file isn't downloaded over.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items(1, true), Zip64());
+    const auto root = Fresh(scratch, "ignored-rerun");
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    write_mine(root / "data/config.xml");
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CHECK(ReadFile(root / "data/config.xml") == "mine");
+  }
+  {
+    // A new build whose manifest dropped the <ignore> line: the player's file is neither deleted nor replaced.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items(1, true), Zip64());
+    const auto root = Fresh(scratch, "ignored-rule-dropped");
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    write_mine(root / "data/config.xml");
+    const auto second = items(2, false);
+    rig.cdn.zip = MakeZip(second, Zip64());
+    rig.cdn.build = "build-2";
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CHECK(ReadFile(root / "Game.exe") == second[1].data);
+    CHECK(fs::is_regular_file(root / "data/config.xml") && ReadFile(root / "data/config.xml") == "mine");
+    // Later builds that still ship it, without the line: still the player's.
+    for (std::uint32_t version = 3; version <= 4; ++version) {
+      rig.cdn.zip = MakeZip(items(version, false), Zip64());
+      rig.cdn.build = "build-" + std::to_string(version);
+      CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+      CHECK(ReadFile(root / "data/config.xml") == "mine");
+    }
+  }
+  {
+    // A build that drops both the <ignore> line and the file: the player's file stays.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items(1, true), Zip64());
+    const auto root = Fresh(scratch, "ignored-rule-and-file-dropped");
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    write_mine(root / "data/config.xml");
+    auto second = items(2, false);
+    second.pop_back();
+    rig.cdn.zip = MakeZip(second, Zip64());
+    rig.cdn.build = "build-2";
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CHECK(ReadFile(root / "data/config.xml") == "mine");
+  }
+  {
+    // A run of the same build that stopped while it wrote its journal again: the player's file has no row, and is
+    // still not downloaded over.
+    Rig rig;
+    rig.cdn.zip = MakeZip(items(1, true), Zip64());
+    const auto root = Fresh(scratch, "ignored-journal-lost");
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    write_mine(root / "data/config.xml");
+    fs::remove(root / kEaDonePath);
+    fs::create_directories(root / kEaResumeDirPath);
+    { std::ofstream(root / kEaJournalPath) << ""; }
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CHECK(ReadFile(root / "data/config.xml") == "mine");
+  }
+  {
+    // A wildcard an old build ignored doesn't hold back the game's own files once a build drops it.
+    const auto wild = [](bool ignore) {
+      return std::string(R"(<game gameVersion="1.0" manifestVersion="3.0">
+  <contentIDs><contentID>70377</contentID></contentIDs>
+  <metadata>)") + (ignore ? "<ignore>/Data/*.xml</ignore>" : "") + R"(
+    <localeInfo locale="en_US"><title>Game</title></localeInfo>
+  </metadata>
+</game>)";
+    };
+    const auto build = [&](std::uint32_t version, bool ignore, bool catalog) {
+      std::vector<Item> out = {{"__Installer/installerdata.xml", wild(ignore), true},
+                               {"Game.exe", Pattern(200 * 1024, 10 + version), true},
+                               {"data/config.xml", Pattern(2 * 1024, 30), true}};
+      if (catalog) out.push_back({"data/catalog.xml", Pattern(3 * 1024, 50 + version), true});
+      return out;
+    };
+    Rig rig;
+    rig.cdn.zip = MakeZip(build(1, true, false), Zip64());
+    const auto root = Fresh(scratch, "ignored-wildcard-retired");
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    write_mine(root / "data/config.xml");
+    rig.cdn.zip = MakeZip(build(2, false, true), Zip64());
+    rig.cdn.build = "build-2";
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    const auto third = build(3, false, true);
+    rig.cdn.zip = MakeZip(third, Zip64());
+    rig.cdn.build = "build-3";
+    CHECK(rig.Installer().Run({root.string(), "english"}, cancel).error == Error::kNone);
+    CHECK(ReadFile(root / "data/catalog.xml") == third.back().data);
+    CHECK(ReadFile(root / "data/config.xml") == "mine");
+  }
+}
+
 // Each language's voices in a folder of their own: another language takes the old one's folders too, but not a
 // folder the player put a file in.
 void TestLanguageFoldersGo(const fs::path& scratch) {
@@ -736,6 +854,7 @@ int main(int argc, char** argv) {
   TestBuildAndLanguageChanges(scratch);
   TestFileBecomesFolder(scratch);
   TestIgnoredFilesStay(scratch);
+  TestIgnoredFilesFollowUps(scratch);
   TestFindsInstallManifest(scratch);
   TestLanguageFoldersGo(scratch);
   TestDamagedState(scratch);

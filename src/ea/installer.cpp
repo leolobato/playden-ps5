@@ -1326,23 +1326,47 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
       return finish(error);
     }
     // A file an older manifest's <ignore> names that is already there (the player's settings, from the install this
-    // one replaces) stays as it is: the plan doesn't write it.
-    PatternSet ignored;
-    for (const auto& pattern : plan.ignores) ignored.Add(pattern);
+    // one replaces) stays as it is: the plan doesn't write it. One the installed build's rules kept but the new
+    // manifest no longer names goes into the plan by its own path, so Finish (and a run that resumes this plan) keeps
+    // it too; the old rule itself doesn't, or it would hold back game files the new builds add.
+    PatternSet manifest_ignores, installed_ignores;
+    for (const auto& pattern : plan.ignores) manifest_ignores.Add(pattern);
     if (existing)
-      for (const auto& pattern : existing->ignores) ignored.Add(pattern);
-    if (!ignored.empty()) {
+      for (const auto& pattern : existing->ignores) installed_ignores.Add(pattern);
+    if (!manifest_ignores.empty() || !installed_ignores.empty()) {
       const auto before = plan.files.size();
+      std::vector<std::string> carried;
       plan.files.erase(std::remove_if(plan.files.begin(), plan.files.end(),
                                       [&](const PlanFile& file) {
+                                        const bool named = manifest_ignores.Matches(file.path);
+                                        if (!named && !installed_ignores.Matches(file.path)) return false;
                                         struct stat st {};
-                                        return ignored.Matches(file.path) &&
-                                               ::lstat(Join(root, file.path).c_str(), &st) == 0 &&
-                                               S_ISREG(st.st_mode);
+                                        if (::lstat(Join(root, file.path).c_str(), &st) != 0 || !S_ISREG(st.st_mode))
+                                          return false;
+                                        if (!named) carried.push_back("/" + file.path);
+                                        return true;
                                       }),
                        plan.files.end());
+      // The same for one the new build doesn't have at all: Finish would delete it as the old install's.
+      if (existing && !installed_ignores.empty()) {
+        std::set<std::string> planned;
+        for (const auto& file : plan.files) planned.insert(LowerAscii(file.path));
+        for (const auto& path : carried) planned.insert(LowerAscii(path.substr(1)));
+        for (const auto& file : existing->files) {
+          struct stat st {};
+          if (planned.count(LowerAscii(file.path)) || manifest_ignores.Matches(file.path) ||
+              !installed_ignores.Matches(file.path) || ::lstat(Join(root, file.path).c_str(), &st) != 0 ||
+              !S_ISREG(st.st_mode))
+            continue;
+          planned.insert(LowerAscii(file.path));
+          carried.push_back("/" + file.path);
+        }
+      }
+      plan.ignores.insert(plan.ignores.end(), carried.begin(), carried.end());
       if (plan.files.size() != before) log("ea install step=plan player_files=%zu", before - plan.files.size());
     }
+    PatternSet ignored;
+    for (const auto& pattern : plan.ignores) ignored.Add(pattern);
     // Keep what an earlier plan finished when the new one has the same file; delete what only the old one had.
     fresh_journal = true;
     if (existing) {
@@ -1405,15 +1429,32 @@ EaInstaller::Outcome EaInstaller::Run(const Target& target, const std::atomic<bo
     if (!journal.Append(line, &err)) return finish(FromErrno(err));
 
   // What is on the drive: finished files (still there, at their size), and parts with a resume point.
+  // A finished file an <ignore> names that is still there is the player's (settings they changed): kept at any size,
+  // or a run of the same build again would write the build's copy over it.
+  PatternSet player_files;
+  for (const auto& pattern : plan.ignores) player_files.Add(pattern);
+  const auto players = [&](const PlanFile& file) {
+    struct stat st {};
+    return !player_files.empty() && player_files.Matches(file.path) &&
+           ::lstat(Join(root, file.path).c_str(), &st) == 0 && S_ISREG(st.st_mode);
+  };
   auto verified = ReadJournal(root, plan.files.size());
   for (auto it = verified.begin(); it != verified.end();) {
     const auto& file = plan.files[it->first];
-    if (it->second == file.crc32 && FileSize(Join(root, file.path)) == file.size) {
+    if (it->second == file.crc32 && (FileSize(Join(root, file.path)) == file.size || players(file))) {
       ++it;
       continue;
     }
     if (!journal.Append("x\t" + std::to_string(it->first), &err)) return finish(FromErrno(err));
     it = verified.erase(it);
+  }
+  // Also one the journal lost (a run of the same build stopped while it wrote the journal again): it is there, so it's
+  // the player's, never downloaded over.
+  for (std::size_t index = 0; index < plan.files.size(); ++index) {
+    if (verified.count(index) || !players(plan.files[index])) continue;
+    if (!journal.Append("f\t" + std::to_string(index) + "\t" + Hex32(plan.files[index].crc32), &err))
+      return finish(FromErrno(err));
+    verified[index] = plan.files[index].crc32;
   }
   std::map<std::size_t, Resume> resumes;
   std::uint64_t held = 0;
