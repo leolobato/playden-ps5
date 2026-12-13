@@ -6470,6 +6470,12 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
       const auto seeded = c.installer->SeedCustomTitleArt(record, [&] { return config_.folder_title_art(game, root); });
       if (seeded.state != rt::PackageActionState::kComplete)
         Log("prepare keeps no folder art app=" + std::to_string(record.runtime_number) + ": " + seeded.message);
+    } else if (config_.store_title_art && GameOf(record).store != Store::kLocal) {
+      const auto game = GameOf(record);
+      const auto seeded =
+          c.installer->SeedCustomTitleArt(record, [&] { return config_.store_title_art(game, request.hero_url); });
+      if (seeded.state != rt::PackageActionState::kComplete)
+        Log("prepare keeps no store art app=" + std::to_string(record.runtime_number) + ": " + seeded.message);
     }
     if (!c.installer->TitleMetadataCurrent(record) || !TitleVariableRefreshCurrent(c, record) ||
         !TitleIconCurrent(c, record, GameIconFile(record))) {

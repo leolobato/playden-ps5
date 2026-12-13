@@ -167,6 +167,11 @@ struct RuntimeHostConfig {
   // `install_root` a host path), or nothing. Runs on the worker, only while the game has no title yet.
   std::function<std::optional<runtime::TitleArtSeed>(const GameId& game, const std::filesystem::path& install_root)>
       folder_title_art;
+  // The Home background for a store game's first title (pic0.dds and pic1.dds from its store hero
+  // artwork, homebrew/folder_art.hpp), or nothing. Runs on the worker, only while the game has no title
+  // yet; may use the network or the artwork cache.
+  std::function<std::optional<runtime::TitleArtSeed>(const GameId& game, const std::string& hero_url)>
+      store_title_art;
   // The DLC of a Steam game this account owns, from the Library's license read and app lookups
   // (EntitledLibraryBackend::DlcOf). Each prepare adds them to what the download recorded, so DLC past
   // the 64 that Steam's listofdlc names, or bought after the download, reach the emulator; DLC the download
@@ -698,6 +703,9 @@ struct RuntimePrepareRequest {
   // Whether the game's Steam store page names Denuvo (runtime::StoreNoticeNamesDenuvo): "denuvo", "none", or "" when
   // Playden hasn't read it (the install record keeps what it had). RuntimeInstall::store_drm.
   std::string store_drm;
+  // The game's store hero artwork address (HeroUrl), when known (needed for GOG and Epic; Steam
+  // can derive its hero address from `game`).
+  std::string hero_url;
   // The game; a default one stands for the Steam game runtime_number names.
   GameId game;
 };

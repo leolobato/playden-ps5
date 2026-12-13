@@ -939,6 +939,28 @@ int main() {
                                             " background=" + (seed.sce_sys_files.empty() ? "0" : "1"));
                 return seed;
             };
+            // A store game's hero picture for its first title: pic0.dds and pic1.dds.
+            config.store_title_art = [trust = paths.trust_store, art_cache_dir](
+                const playden::GameId& game, const std::string& hero_url)
+                -> std::optional<playden::runtime::TitleArtSeed> {
+                const auto source = hero_url.empty() ? playden::homebrew::HeroUrl(game) : hero_url;
+                if (source.empty()) return std::nullopt;
+                playden::homebrew::HttpArtworkBackend backend(trust, art_cache_dir);
+                const std::atomic<bool> cancel{false};
+                const auto hero = backend.Load({1, game, source}, cancel);
+                auto background = hero ? playden::homebrew::MakeTitleBackground(*hero) : std::nullopt;
+                if (!background) {
+                    playden::app::AppendLogLine(log_root, "runtime.log", "store art app=" + playden::ToKey(game) +
+                                                " background=0");
+                    return std::nullopt;
+                }
+                playden::runtime::TitleArtSeed seed;
+                seed.sce_sys_files.emplace_back("pic0.dds", *background);
+                seed.sce_sys_files.emplace_back("pic1.dds", std::move(*background));
+                playden::app::AppendLogLine(log_root, "runtime.log", "store art app=" + playden::ToKey(game) +
+                                            " background=1");
+                return seed;
+            };
             // What Playden downloads for a game's bottle (Microsoft's Visual C++ redistributable, for games that need
             // MFC): ranged HTTPS GETs on the worker, with its own client made on first use. Redirects are followed by
             // hand to other HTTPS addresses; the bytes are checked against their pinned SHA-256 afterwards.

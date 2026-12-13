@@ -9674,6 +9674,53 @@ void ImportedGameGetsFolderArt() {
   host.Shutdown();
 }
 
+// A store game's first title gets its Home background (pic0.dds and pic1.dds) from its store hero artwork, kept as
+// the player's art (#213), while folder_title_art is not called and the store hero is not fetched again once the
+// title exists.
+void StoreGameGetsHeroBackground() {
+  Fixture fixture;
+  GamesMove move;
+  const auto kit = SyntheticKit(fixture.root / "kit");
+  unsigned uuids = 0;
+  auto config = MoveConfig(fixture, kit, &uuids, move);
+  int folder_calls = 0;
+  int store_calls = 0;
+  std::string asked_hero;
+  config.folder_title_art = [&](const playden::GameId&, const fs::path&) -> std::optional<playden::runtime::TitleArtSeed> {
+    ++folder_calls;
+    return std::nullopt;
+  };
+  config.store_title_art = [&](const playden::GameId& game,
+                               const std::string& hero_url) -> std::optional<playden::runtime::TitleArtSeed> {
+    ++store_calls;
+    asked_hero = hero_url;
+    CHECK(game == playden::GameId::Steam(220));
+    playden::runtime::TitleArtSeed art;
+    art.sce_sys_files = {{"pic0.dds", "store-background"}, {"pic1.dds", "store-background"}};
+    return art;
+  };
+  Write(fixture.root / "data/homebrew/FAKE77031/games/220/hl2.exe", "exe", 0600);
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  WaitFor(host, Started);
+  auto request = Hl2();
+  request.hero_url = "https://cdn.cloudflare.steamstatic.com/steam/apps/220/library_hero.jpg";
+  host.Prepare(request);
+  const auto prepared = WaitFor(host, [](const RuntimeSnapshot& s) {
+    return s.installs.size() == 1 && s.installs[0].state == playden::runtime::PreparationState::kReady;
+  }, 30);
+  CHECK(folder_calls == 0 && store_calls == 1 && asked_hero == request.hero_url);
+  CHECK(prepared.installs[0].title_current);
+  const auto title = fixture.root / "data/homebrew" / prepared.installs[0].title_id / "sce_sys";
+  CHECK(Read(title / "pic0.dds") == "store-background" && Read(title / "pic1.dds") == "store-background");
+  host.Play(220);
+  const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(220); }, 30);
+  if (played.play_refusals.count(220)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(220).c_str());
+  CHECK(played.handoff_ready && folder_calls == 0 && store_calls == 1);
+  CHECK(Read(title / "pic0.dds") == "store-background" && Read(title / "pic1.dds") == "store-background");
+  host.Shutdown();
+}
+
 // Move: the drop folder renamed under the title's publication lease; refused while the title runs.
 void MovedGameKeepsItsTitle() {
   Fixture fixture;
@@ -14902,6 +14949,7 @@ int main(int argc, char** argv) {
   UsbGameNamesNoMount();
   MoveAfterUsbSwap();
   ImportedGameGetsFolderArt();
+  StoreGameGetsHeroBackground();
   GogScriptSetsIniAtEachStart();
   EpicLaunchConfigFollowsThePublication();
   EpicGameProgramStartsWithoutSignIn();

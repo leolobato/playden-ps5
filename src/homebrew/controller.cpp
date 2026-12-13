@@ -1,4 +1,5 @@
 #include "homebrew/controller.hpp"
+#include "homebrew/store_art.hpp"
 #include "homebrew/program_icon.hpp"
 #include "runtime/kit_version.h"
 #include "runtime/publisher_detect.h"
@@ -3531,7 +3532,11 @@ void Controller::SubmitPrepare(GameId id, bool announce) {
   RuntimePrepareRequest request{*app, root->second, game_volumes_[id], {}};
   request.game = id;
   request.added_program = std::move(added_program);
-  for (const auto& game : model_.state().games) if (game.id == id) request.title_name = game.title;
+  for (const auto& game : model_.state().games)
+    if (game.id == id) {
+      request.title_name = game.title;
+      request.hero_url = HeroUrl(game);
+    }
   // A new import prepares straight away, maybe before the library lists it: Home keeps the name it registers with.
   if (request.title_name.empty()) request.title_name = imported_name;
   if (model_.state().title_store_suffix && !request.title_name.empty()) request.title_name += TitleStoreSuffix(id.store);
