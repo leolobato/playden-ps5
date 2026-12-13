@@ -300,23 +300,23 @@
     "template_preparation": "hl2-fresh-v16-neutral-bceed2d"
   },
   "publisher_pack": {
-    "version": "20261213.13",
+    "version": "20261213.14",
     "source": "external, not distributed with Playden: the Rockstar, Ubisoft and EA archives of one helper-tools release, hosted at https://builds.playden.club/packs/<version>/, where Playden downloads it from (feature publisher-pack-download). Also installed with tools/console_publisher_upload.py or the builds page; src/runtime/publisher_pack.cpp holds the same pins.",
     "archives": {
-      "playden-rgschost-20261213.13.tzst": {
-        "sha256": "e7c51f24d4dd1d6699f02dd97377acc550fed76b6d64dc2feba1c7374f9a682b",
-        "tree_sha256": "bdc08e1ecad1b1d7695b98f475b3fbd3c5934bee1127fcad917d4e36e5ff9973",
-        "size": 2392990
+      "playden-rgschost-20261213.14.tzst": {
+        "sha256": "cdbd1d28d72e1d2220979c40dfeb021f5d8536c4ebc5ad43535f1dc4db2e2c7a",
+        "tree_sha256": "8f2841740783fc4401f4991a33fd12b3ff4ab6d2924c72323105ba39a2b977b1",
+        "size": 2393130
       },
-      "playden-ubisoft-ps5-20261213.13.tzst": {
-        "sha256": "cfe0b6b99603ee2775d5f775c0daffd7666f9714cee6aedda9ccfae60955067b",
-        "tree_sha256": "740c676842ab16a7c9efae1db931159275855547b1feff979344a24cd914faae",
-        "size": 1486429
+      "playden-ubisoft-ps5-20261213.14.tzst": {
+        "sha256": "e79ddd507d9def31cb0d88f333f561ae72a180419f380d5b799cdf240ed3e5df",
+        "tree_sha256": "0d68059b040f74b5691203b3e08dd89a508acd4e5c1c7b5763650a19b2634115",
+        "size": 1486420
       },
-      "playden-ea-ps5-20261213.13.tzst": {
-        "sha256": "eff3e1ab983f638fb019d07bbb9364cd093f384e116adf514f36a73a20ebec34",
-        "tree_sha256": "662f26dd37c5339583442ccb35e1e0fb789e8ab254806699b006229681ce977e",
-        "size": 1557080
+      "playden-ea-ps5-20261213.14.tzst": {
+        "sha256": "41773d85ade5bd20c2d759a524c673a7d8237b7d187407f0bbd7c78bd8a547c2",
+        "tree_sha256": "cbf94ff2edf8c0c213431269aae667da4effb6753710a51b2587b29ea9222f5a",
+        "size": 1559882
       }
     }
   }
