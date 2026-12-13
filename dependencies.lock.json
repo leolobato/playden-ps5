@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.44, installed as playden-kit. Kit 0.43 with Wine and the any-title shell of prospero-win d456e98, and DXVK from leolobato/dxvk's v2.6.2-fence-fix.2 release. Wine 1059 emulates x86 hardware data watchpoints and execute breakpoints (Dr0-Dr7), so Steam CEG games that arm them, such as Warhammer 40,000: Space Marine - Anniversary Edition, get past their startup checks (#864; ntdll.prx). DXVK turns on the immediate-context lock for The Outer Worlds (Epic), which crashed after its main menu (#1461; the template bottle's DXVK DLLs, so a game gets it in a new or recreated bottle). RADV is unchanged (PS5_Mesa f9de4cb). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "55d4a2a4c7882c29c29a0749b1cbb8541d8ede783130a20700c34ed5fe4130dd",
-    "files_sha256": "7a24e787b5f6f29062511a16ca2ac396465d63bd6c996b3ed5aebb84f9b8eba1",
+    "status": "Kit 0.45, installed as playden-kit. Kit 0.44 with Wine and the any-title shell of prospero-win 30455ad. Wine 0486 lets a game's video decoders decode to system memory with PW_MEDIA_NO_D3D11=1 (ignored once the process made a Direct3D 12 device), so Unreal D3D11 games play their movies instead of green frames (#1494; i386 and x86_64 winegstreamer.dll). Wine 1060 leaves crash reporters (UnityCrashHandler64/32.exe, CrashReportClient.exe, crashpad_handler.exe) out of the exec chain, so a Unity game no longer waits at its first screen for its crash handler (compat #267; ntdll.prx). The title shell also reads [launcher] chain_hops, which this kit doesn't list as a capability: Playden would give every Epic game one hop. RADV (PS5_Mesa f9de4cb) and DXVK (v2.6.2-fence-fix.2) are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "8536d216373d662f7f1187bf60f1d83088fccbcb337ee0843f575404d4a2f045",
+    "files_sha256": "3d4d408c9cf5c6ff2aad0cc0b6ed22e3297b41f084a1ffc0425f4974c866d714",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -287,9 +287,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "d456e984428c745a0949e16a7066e3b3598d4b0d",
-    "runtime_artifact_revision": "d456e98-kit-0.44",
-    "runtime_inventory_source": "Kit 0.44: staged by kits/kit-0.44/stage.py in the kit archive: kit 0.43 with the modules that differ in a release cross build of d456e98 with RADV from PS5_Mesa f9de4cb and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-044-1): ntdll.prx; PE modules compared with kit 0.43's own cross build of ea50cda (wine-ps5-043-1). The template bottle's ten DXVK DLLs come from the v2.6.2-fence-fix.2 release archive of leolobato/dxvk (Artifacts run 48082832856 at 6a9fb590). The any-title shell is built from a clean clone of d456e98; its Zink files and the built-in recipe are kit 0.43's byte for byte. Earlier kits: see this file's git history.",
+    "wrapper_revision": "30455adfea6e948aee80cd827dfce2f9dc055bc6",
+    "runtime_artifact_revision": "30455ad-kit-0.45",
+    "runtime_inventory_source": "Kit 0.45: staged by kits/kit-0.45/stage.py in the kit archive: kit 0.44 with the modules that differ in a release cross build of 30455ad with RADV from PS5_Mesa f9de4cb and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-045-1): ntdll.prx and the i386/x86_64 winegstreamer.dll; PE modules compared with kit 0.44's own cross build of d456e98 (wine-ps5-044-1). The any-title shell is a clean build of 30455ad with kit 0.44's Lapy helper; template bottle, Wine Mono, Zink files and the built-in recipe are kit 0.44's.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
