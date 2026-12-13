@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <memory>
@@ -703,6 +704,25 @@ bool IsRegular(const fs::path& path) {
   return ::lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode);
 }
 
+// lstat/unlink/rmdir by absolute path, never following a link: std::filesystem::remove_all crashes the console
+// title (results/20261007-game-removal). True when nothing is left.
+bool RemoveTree(const fs::path& path) {
+  struct stat info {};
+  if (::lstat(path.c_str(), &info) != 0) return errno == ENOENT;
+  if (!S_ISDIR(info.st_mode)) return ::unlink(path.c_str()) == 0;
+  std::vector<std::string> names;
+  DIR* dir = ::opendir(path.c_str());
+  if (!dir) return false;
+  while (const dirent* entry = ::readdir(dir)) {
+    const std::string name = entry->d_name;
+    if (name != "." && name != "..") names.push_back(name);
+  }
+  ::closedir(dir);
+  bool ok = true;
+  for (const auto& name : names) ok = RemoveTree(path / name) && ok;
+  return ::rmdir(path.c_str()) == 0 && ok;
+}
+
 // mkdir -p with 0755 for the folders it creates; existing parts must be real folders.
 bool MakeDirectories(const fs::path& path) {
   if (path.empty() || IsDirectory(path)) return true;
@@ -814,6 +834,7 @@ void KeepVersions(const fs::path& root, const std::string& current, const std::s
     error.clear();
   }
   std::vector<std::pair<std::array<std::uint32_t, 4>, fs::path>> complete;
+  std::vector<fs::path> leftovers;
   for (fs::directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
     const auto name = it->path().filename().string();
     const auto version = ParseVersion(name);
@@ -821,15 +842,12 @@ void KeepVersions(const fs::path& root, const std::string& current, const std::s
     if (IsRegular(it->path() / kPublisherRuntimeCompleteMarker)) {
       if (!named.count(name)) complete.emplace_back(*version, it->path());
     } else {
-      std::error_code ignored;
-      fs::remove_all(it->path(), ignored);
+      leftovers.push_back(it->path());
     }
   }
   std::sort(complete.begin(), complete.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
-  for (std::size_t i = 1; i < complete.size(); ++i) {
-    std::error_code ignored;
-    fs::remove_all(complete[i].second, ignored);
-  }
+  for (std::size_t i = 1; i < complete.size(); ++i) leftovers.push_back(complete[i].second);
+  for (const auto& path : leftovers) RemoveTree(path);
 }
 
 // What the last good run learned about the installer: its path, size and modification time, and the
@@ -1072,18 +1090,15 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
   };
   if (!MakeDirectories(root)) return failure("cannot create " + root.string());
   std::error_code error;
-  for (fs::directory_iterator it(root, error), end; !error && it != end; it.increment(error)) {
-    if (it->path().filename().string().rfind(kStagingPrefix, 0) == 0) {
-      std::error_code ignored;
-      fs::remove_all(it->path(), ignored);
-    }
-  }
+  std::vector<fs::path> staging;
+  for (fs::directory_iterator it(root, error), end; !error && it != end; it.increment(error))
+    if (it->path().filename().string().rfind(kStagingPrefix, 0) == 0) staging.push_back(it->path());
+  for (const auto& path : staging) RemoveTree(path);
   const auto stage = root / (kStagingPrefix + *version);
   if (::mkdir(stage.c_str(), 0755) != 0 || ::chmod(stage.c_str(), 0755) != 0)
     return failure("cannot create " + stage.string());
   const auto abandon = [&](std::string text) {
-    std::error_code ignored;
-    fs::remove_all(stage, ignored);
+    RemoveTree(stage);
     return failure(std::move(text));
   };
 
@@ -1123,8 +1138,7 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
   }
 
   if (!WriteMarker(stage / kPublisherRuntimeCompleteMarker)) return abandon("cannot record the runtime");
-  fs::remove_all(target, error);
-  if (error) return abandon("cannot replace " + target.string());
+  if (!RemoveTree(target)) return abandon("cannot replace " + target.string());
   fs::rename(stage, target, error);
   if (error) return abandon("cannot finish " + target.string());
   WriteInstallerCache(root, stamp, *version);
