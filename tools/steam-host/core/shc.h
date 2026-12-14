@@ -226,6 +226,26 @@ int ShcCegWaitDone(const ShcCegWait* wait);
 /* NULL on success (request_er == 1 and all expected jobs succeeded), otherwise a short failure reason string. */
 const char* ShcCegWaitOutcome(int request_er, const ShcCegWait* wait);
 
+/* Waiting until Valve's client takes a game's connection. Right after a sign-in the client refuses a game's
+ * ConnectToGlobalUser for a while (it refreshes every app's and package's info), and a Source game that asked in that
+ * window runs as if Steam were not running. The host tries a connection of its own every SHC_CONNECT_RETRY_MS and lets
+ * the game start once SHC_CONNECT_ACCEPTS_NEEDED tries in a row were taken, or at the deadline. Times are GetTickCount64
+ * milliseconds. */
+enum { SHC_CONNECT_RETRY_MS = 250, SHC_CONNECT_ACCEPTS_NEEDED = 2 };
+typedef struct {
+  uint64_t deadline;
+  uint64_t next_try;
+  uint32_t tries;
+  uint32_t refused;  /* tries the client refused */
+  uint32_t in_a_row; /* taken tries since the last refusal */
+} ShcConnectWait;
+void ShcConnectWaitInit(ShcConnectWait* wait, uint64_t now, uint64_t deadline);
+/* 1 when a try is due at `now`. */
+int ShcConnectWaitDue(const ShcConnectWait* wait, uint64_t now);
+void ShcConnectWaitRecord(ShcConnectWait* wait, uint64_t now, int taken);
+/* 1 once enough tries in a row were taken, -1 at the deadline without that, 0 while still waiting. */
+int ShcConnectWaitDone(const ShcConnectWait* wait, uint64_t now);
+
 #ifdef __cplusplus
 }
 #endif

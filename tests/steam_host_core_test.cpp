@@ -490,6 +490,37 @@ void TestNextProgram() {
   assert(ShcFileTimeToUnix(~0ULL) == static_cast<std::int64_t>(~0ULL / 10000000ULL) - 11644473600LL);
 }
 
+// #1507: right after a sign-in Valve's client refuses a game's connection for a while; the game starts only once the
+// client took the host's test connection twice in a row (a refusal in between starts the count again), or at the deadline.
+void TestConnectWait() {
+  ShcConnectWait wait;
+  ShcConnectWaitInit(&wait, 1000, 1000 + 15000);
+  assert(ShcConnectWaitDone(&wait, 1000) == 0 && ShcConnectWaitDue(&wait, 1000));
+  ShcConnectWaitRecord(&wait, 1000, 0);  // refused while the client refreshes its app info
+  assert(ShcConnectWaitDone(&wait, 1001) == 0 && !ShcConnectWaitDue(&wait, 1001));
+  assert(ShcConnectWaitDue(&wait, 1000 + SHC_CONNECT_RETRY_MS));
+  ShcConnectWaitRecord(&wait, 1250, 1);
+  assert(ShcConnectWaitDone(&wait, 1251) == 0);  // one taken try is not enough
+  ShcConnectWaitRecord(&wait, 1500, 0);           // refused again: the count starts over
+  ShcConnectWaitRecord(&wait, 1750, 1);
+  assert(ShcConnectWaitDone(&wait, 1751) == 0);
+  ShcConnectWaitRecord(&wait, 2000, 1);
+  assert(ShcConnectWaitDone(&wait, 2001) == 1 && !ShcConnectWaitDue(&wait, 99999));
+  assert(wait.tries == 5 && wait.refused == 2);
+
+  // A client that keeps refusing: the game starts at the deadline anyway.
+  ShcConnectWaitInit(&wait, 0, 1000);
+  for (std::uint64_t now = 0; now < 1000; now += SHC_CONNECT_RETRY_MS) {
+    assert(ShcConnectWaitDone(&wait, now) == 0 && ShcConnectWaitDue(&wait, now));
+    ShcConnectWaitRecord(&wait, now, 0);
+  }
+  assert(ShcConnectWaitDone(&wait, 1000) == -1 && !ShcConnectWaitDue(&wait, 1000));
+
+  // A deadline already passed (the host's overall wait ran out): no test.
+  ShcConnectWaitInit(&wait, 5000, 4000);
+  assert(ShcConnectWaitDone(&wait, 5000) == -1 && !ShcConnectWaitDue(&wait, 5000));
+}
+
 }  // namespace
 
 int main() {
@@ -505,5 +536,6 @@ int main() {
   TestAchievements();
   TestStatsReceivedUser();
   TestNextProgram();
+  TestConnectWait();
   return 0;
 }

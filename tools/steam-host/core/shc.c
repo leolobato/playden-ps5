@@ -519,3 +519,31 @@ const char* ShcCegWaitOutcome(int request_er, const ShcCegWait* wait) {
   if (wait->first_error != 0) return "Steam could not prepare game files";
   return 0;
 }
+
+void ShcConnectWaitInit(ShcConnectWait* wait, uint64_t now, uint64_t deadline) {
+  wait->deadline = deadline;
+  wait->next_try = now;
+  wait->tries = 0;
+  wait->refused = 0;
+  wait->in_a_row = 0;
+}
+
+int ShcConnectWaitDue(const ShcConnectWait* wait, uint64_t now) {
+  return ShcConnectWaitDone(wait, now) == 0 && now >= wait->next_try;
+}
+
+void ShcConnectWaitRecord(ShcConnectWait* wait, uint64_t now, int taken) {
+  ++wait->tries;
+  if (taken) {
+    ++wait->in_a_row;
+  } else {
+    ++wait->refused;
+    wait->in_a_row = 0;
+  }
+  wait->next_try = now + SHC_CONNECT_RETRY_MS;
+}
+
+int ShcConnectWaitDone(const ShcConnectWait* wait, uint64_t now) {
+  if (wait->in_a_row >= SHC_CONNECT_ACCEPTS_NEEDED) return 1;
+  return now >= wait->deadline ? -1 : 0;
+}

@@ -538,7 +538,11 @@ enum {
 
 /* Valve's public interfaces, by the Steamworks SDK's headers: their layout is fixed for each version name. */
 enum {
-  kClientGetFriends = 8,           /* ISteamClient (SteamClient017 to 023): GetISteamFriends(user, pipe, version) */
+  kClientCreateSteamPipe = 0,      /* ISteamClient (SteamClient017 to 023): CreateSteamPipe() -> pipe */
+  kClientReleaseSteamPipe = 1,     /* BReleaseSteamPipe(pipe) -> bool */
+  kClientConnectToGlobalUser = 2,  /* ConnectToGlobalUser(pipe) -> user, 0 when refused */
+  kClientReleaseUser = 4,          /* ReleaseUser(pipe, user) */
+  kClientGetFriends = 8,           /* GetISteamFriends(user, pipe, version) */
   kClientGetMatchmaking = 10,      /* GetISteamMatchmaking(user, pipe, version) */
   kGetPersonaName = 0,             /* SteamFriends017: GetPersonaName() -> the account's own UTF-8 name */
   kGetFriendPersonaName = 7,       /* SteamFriends017: GetFriendPersonaName(CSteamID) -> UTF-8 name */
@@ -579,6 +583,7 @@ static void* g_friends;        /* the client's own IClientFriends */
 static void* g_public_friends; /* ISteamFriends, SteamFriends017 */
 static void* g_matchmaking;    /* ISteamMatchmaking, SteamMatchMaking009 */
 static void* g_user_stats;     /* ISteamUserStats, STEAMUSERSTATS_INTERFACE_VERSION012 */
+static void* g_public_client;  /* ISteamClient, for the connection test before the game starts */
 static int g_pipe;
 static BOOL (*g_get_callback)(int, CallbackMessage*, int*);
 static void (*g_free_callback)(int);
@@ -614,6 +619,9 @@ static int WaitLoggedOn(uint64_t deadline) {
  * may never say so, so the wait is short. Returns the milliseconds it took, or -1. */
 enum {
   kOwnedWaitMs = 10000,     /* after the sign-in */
+  kConnectWaitMs = 15000,   /* after that, for the client to take the game's connection (WaitGameConnection) */
+  kConnectDeadlineMs = 40000, /* from the host's start: no new test after this, so a slow Steam call still ends well
+                               * inside the title's 60 s */
   kOwnedDeadlineMs = 50000, /* from the host's start: the title waits 60 s from starting the second process */
 };
 
@@ -1159,6 +1167,7 @@ static void OpenPublicInterfaces(CreateInterface create, void* engine, int user_
     Log("interfaces: Valve's client has no public client interface");
     return;
   }
+  g_public_client = client;
   if (lobbies || g_session.notice)
     g_public_friends = CALL3(client, kClientGetFriends, (intptr_t)user_handle, (intptr_t)g_pipe, "SteamFriends017");
   if (lobbies)
@@ -1223,6 +1232,64 @@ static void HostNetworkAdapters(void) {
   else
     LogValue("adapters: nsiproxy hosted for the client, status=", (uint64_t)(uint32_t)host_start(L"nsiproxy", 0));
   SetEnvironmentVariableW(L"WINE_NTOSKRNL_HOSTED", 0);
+}
+
+/* A connection like the one the game's Steam library makes as it starts (SteamAPI_Init: a pipe, then the account's
+ * user): 1 when Valve's client took it, 0 when it refused, -1 when there was no pipe. The test connection is released
+ * at once. */
+static int TryGameConnection(void) {
+  const int pipe = (int)(intptr_t)CALL0(g_public_client, kClientCreateSteamPipe);
+  int user;
+  if (!pipe) return -1;
+  user = (int)(intptr_t)CALL1(g_public_client, kClientConnectToGlobalUser, (intptr_t)pipe);
+  if (user) CALL2(g_public_client, kClientReleaseUser, (intptr_t)pipe, (intptr_t)user);
+  CALL1(g_public_client, kClientReleaseSteamPipe, (intptr_t)pipe);
+  return user != 0;
+}
+
+/* Right after a sign-in Valve's client refuses a game's connection for a while (it refreshes every app's and package's
+ * info first). A Source game that connects in that window (Left 4 Dead 2, Team Fortress 2: #1507) keeps running as if
+ * Steam were not there, then stops at "Steam is not running" or closes. So the game starts only once the client takes a
+ * connection like the game's, or at `deadline` (GetTickCount64). */
+static void WaitGameConnection(uint64_t deadline) {
+  ShcConnectWait wait;
+  const uint64_t start = GetTickCount64();
+  int done, no_pipe = 0;
+  if (!g_public_client) {
+    Log("connection: Valve's client has no public client interface; the game starts without the test");
+    return;
+  }
+  ShcConnectWaitInit(&wait, start, deadline);
+  while (!(done = ShcConnectWaitDone(&wait, GetTickCount64()))) {
+    Pump();
+    if (ShcConnectWaitDue(&wait, GetTickCount64())) {
+      const int taken = TryGameConnection();
+      Line line = {{0}, 0};
+      if (taken < 0) ++no_pipe;
+      Put(&line, "connection: test ");
+      Put(&line, taken > 0 ? "taken" : taken == 0 ? "refused" : "no pipe");
+      Put(&line, " at ms=");
+      PutNumber(&line, GetTickCount64() - g_started);
+      Emit(&line);
+      ShcConnectWaitRecord(&wait, GetTickCount64(), taken > 0);
+    }
+    SleepEx(20, 1);
+  }
+  {
+    Line line = {{0}, 0};
+    Put(&line, done > 0 ? "connection: the client takes the game's connection after ms="
+                        : "connection: the game starts without two tests in a row taken, after ms=");
+    PutNumber(&line, GetTickCount64() - start);
+    Put(&line, " tries=");
+    PutNumber(&line, wait.tries);
+    Put(&line, " refused=");
+    PutNumber(&line, wait.refused);
+    if (no_pipe) {
+      Put(&line, " no_pipe=");
+      PutNumber(&line, (uint64_t)no_pipe);
+    }
+    Emit(&line);
+  }
 }
 
 void WINAPI Entry(void) {
@@ -1351,6 +1418,11 @@ void WINAPI Entry(void) {
           "borrows it through family sharing); the game starts now and may run without Steam");
       Step("Steam: game not reported as owned");
     }
+  }
+  {
+    uint64_t deadline = GetTickCount64() + kConnectWaitMs;
+    if (deadline > started + kConnectDeadlineMs) deadline = started + kConnectDeadlineMs;
+    WaitGameConnection(deadline);
   }
   Ready("ok");
   Step("Steam: ready");

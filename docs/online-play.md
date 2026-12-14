@@ -132,8 +132,10 @@ the PS5 doesn't normally allow for games.
    helper's Wine runs without graphics.
 5. **Playden's Steam host signs in.** The Steam host is a small open-source program that runs in the helper. It
    starts Valve's Steam client, signs it in with your Steam sign-in, and writes the registry values a game reads to
-   find Steam. It waits until the Steam client knows your account owns the game, then says "ready". Valve's own
-   Steam program can't do this job: it is an updater and a user interface, and neither can work here.
+   find Steam. It waits until the Steam client knows your account owns the game and takes a connection like the
+   game's own (just after a sign-in the client refuses one for a few seconds, and a Source game that asks then runs
+   without Steam), then says "ready". If the client still refuses after 15 seconds, the game starts anyway. Valve's
+   own Steam program can't do this job: it is an updater and a user interface, and neither can work here.
 6. **The title releases the game.** If the Steam host fails, or 60 seconds pass, the game starts anyway, without
    Steam, and the PS5 shows "Steam didn't start: \<reason\>. Close the game and try again."
 7. **The game finds the Steam client.** The game's own Steam API finds the running Steam client, as it does on
