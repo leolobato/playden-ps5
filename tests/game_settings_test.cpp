@@ -1464,6 +1464,12 @@ int main(int argc, char** argv) {
     CHECK(BuildEffectiveSettings(hl2, nullptr, {{"environment", "PW_SECTIONS_FLEXIBLE=1"}}, debug_kit, &settings, &error));
     CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
     CHECK(profile.text.find("env = PW_SECTIONS_FLEXIBLE=1\n") != std::string::npos);
+    // The USB joystick is opt-in. Preserve both halves of the device ID, including the colon.
+    CHECK(profile.text.find("PW_USB_HID") == std::string::npos);
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {{"environment", "PW_USB_HID=1209:4F54"}}, debug_kit, &settings, &error));
+    CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
+    CHECK(profile.text.find("\n[debug]\nenv = PW_USB_HID=1209:4F54\n") != std::string::npos);
+    CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
   }
 
   // Environment variables need a runtime that reads [environment]; released ones refuse it.
