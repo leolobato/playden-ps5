@@ -546,10 +546,10 @@ PublisherSignInExchange ExchangePublisherSignIn(std::string_view paste, const Pu
                   "exchange step=paste reason=unreadable");
   }
 
-  // Step A: the token for a code, read from the redirect.
+  // Step A (2-step OAuth): the token for a code, read from the redirect. Skipped for 1-step GET header exchanges.
   std::string code;
   WipeText wipe_code{code};
-  {
+  if (exchange.token_header.empty()) {
     PublisherRefreshRequest request;
     request.url = exchange.auth_url;
     request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
@@ -573,7 +573,7 @@ PublisherSignInExchange ExchangePublisherSignIn(std::string_view paste, const Pu
                       (error ? " reason=refused" : " reason=no_code"));
   }
 
-  // Step B: the code for the tokens.
+  // Step B: the code (or header token) for the tokens.
   std::vector<std::pair<std::string, std::string>> kept;  // field -> JSON text
   struct WipeList {
     std::vector<std::pair<std::string, std::string>>& list;
@@ -586,15 +586,31 @@ PublisherSignInExchange ExchangePublisherSignIn(std::string_view paste, const Pu
   {
     PublisherRefreshRequest request;
     request.url = exchange.token_url;
-    request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
-    for (const auto& [param, value] : exchange.token_form) AppendFormParam(param, value, &request.body);
-    AppendFormParam("code", code, &request.body);
-    ZeroizeSecret(code);
+    if (!exchange.token_header.empty()) {
+      request.headers = exchange.token_headers;
+      request.headers.emplace_back(exchange.token_header, exchange.token_prefix + token);
+      ZeroizeSecret(token);
+      if (!exchange.token_json_body.empty()) {
+        const bool has_content_type = std::any_of(request.headers.begin(), request.headers.end(), [](const auto& h) {
+          return SameText(h.first, "content-type");
+        });
+        if (!has_content_type) request.headers.emplace_back("Content-Type", "application/json");
+        request.body = exchange.token_json_body;
+      }
+    } else {
+      request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
+      for (const auto& [param, value] : exchange.token_form) AppendFormParam(param, value, &request.body);
+      AppendFormParam("code", code, &request.body);
+      ZeroizeSecret(code);
+    }
     request.timeout_ms = kPublisherExchangeTokenTimeoutMs;
     WipedAnswer reply;
     Send(transport, request, &reply);
     if (!reply.answer.reached) return fail(unreachable, "exchange step=token status=none");
     const auto refused = name + " refused the sign-in. Open the " + name + " sign-in again and send it once more.";
+    if (reply.answer.status == 401)
+      return fail(name + " didn't accept the sign-in. Check your details and try again.",
+                  "exchange step=token status=401");
     if (reply.answer.status != 200) return fail(refused, "exchange step=token status=" + status(reply.answer));
     // The answer holds more than the sign-in keeps (an id token, for one): only the kept part must fit max_bytes.
     json::Limits limits;
@@ -725,6 +741,16 @@ PublisherRefreshOutcome RefreshPublisherAccount(const std::string& state_root, P
     }
     request.url = refresh.url;
     request.headers = refresh.headers;
+    for (const auto& hf : refresh.header_fields) {
+      const auto* value = FindField(blob, hf.field);
+      if (!value || !value->is_string() || !LongLivedValue(value->text())) {
+        for (auto& [k, v] : request.headers) ZeroizeSecret(v);
+        ZeroizeSecret(cookie);
+        ZeroizeSecret(form);
+        return finish(PublisherRefreshResult::kNotRefreshable, "the sign-in has no " + hf.field + " to renew it with");
+      }
+      request.headers.emplace_back(hf.header, hf.prefix + value->text());
+    }
     if (!cookie.empty()) request.headers.emplace_back("Cookie", std::move(cookie));
     ZeroizeSecret(cookie);
     if (!form.empty()) {
@@ -733,6 +759,12 @@ PublisherRefreshOutcome RefreshPublisherAccount(const std::string& state_root, P
       });
       if (!has_content_type) request.headers.emplace_back("Content-Type", "application/x-www-form-urlencoded");
       request.body = std::move(form);
+    } else if (!refresh.json_body.empty()) {
+      const bool has_content_type = std::any_of(request.headers.begin(), request.headers.end(), [](const auto& h) {
+        return SameText(h.first, "content-type");
+      });
+      if (!has_content_type) request.headers.emplace_back("Content-Type", "application/json");
+      request.body = refresh.json_body;
     }
     ZeroizeSecret(form);
   }

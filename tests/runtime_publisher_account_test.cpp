@@ -465,6 +465,129 @@ int main() {
     CHECK(Read(seen) == "204100\n");
   }
 
+  // 1-step GET header exchange (Ubisoft-style SSO id in a header -> session JSON).
+  {
+    PublisherAccountSpec hdr_spec;
+    hdr_spec.name = "Example";
+    hdr_spec.display_fields = {"nameOnPlatform"};
+    hdr_spec.stage_fields = {"ticket"};
+    hdr_spec.stage_extra_fields = {"sessionId"};
+    hdr_spec.stage_charset = StageCharset::kToken;
+    hdr_spec.stage_min = 10;
+    hdr_spec.stage_max = 256;
+    hdr_spec.max_bytes = 4096;
+    PublisherSignInExchangeSpec hx;
+    hx.token_field = "connectSsoId";
+    hx.token_url = "https://example.invalid/sso/refresh";
+    hx.token_header = "Ubi-SsoId";
+    hx.token_headers = {{"Ubi-AppId", "app-1"}, {"Accept", "application/json"}};
+    hx.fields = {"ticket", "sessionId", "nameOnPlatform"};
+    int calls = 0;
+    std::string seen_url, seen_body, seen_sso, seen_app;
+    auto transport = [&](const PublisherRefreshRequest& req) {
+      ++calls;
+      seen_url = req.url;
+      seen_body = req.body;
+      for (const auto& [k, v] : req.headers) {
+        if (k == "Ubi-SsoId") seen_sso = v;
+        if (k == "Ubi-AppId") seen_app = v;
+      }
+      PublisherRefreshAnswer ans;
+      ans.reached = true;
+      ans.status = 200;
+      ans.body = R"({"ticket":"ticket_value_123456","sessionId":"sess-uuid-9999","nameOnPlatform":"Eivor"})";
+      return ans;
+    };
+    const auto out = ExchangePublisherSignIn(R"({"connectSsoId":"sso-token-abcdef123456"})", hx, hdr_spec, transport);
+    CHECK(out.ok && calls == 1 && seen_url == hx.token_url && seen_body.empty() &&
+          seen_sso == "sso-token-abcdef123456" && seen_app == "app-1");
+    std::string display;
+    CHECK(AcceptPublisherCredential(state, Publisher::kUbisoft, out.blob, hdr_spec, 1760022200, &display, &reason));
+    CHECK(display == "Eivor");
+    std::string staged;
+    CHECK(PublisherStageValue(state, Publisher::kUbisoft, hdr_spec, &staged, &reason));
+    CHECK(staged == "ticket_value_123456\nsess-uuid-9999");
+    CHECK(SignOutPublisherAccount(state, Publisher::kUbisoft, &reason));
+  }
+
+  // 1-step POST JSON header exchange (token_prefix + token_json_body) + header_fields/json_body refresh.
+  {
+    PublisherAccountSpec hdr_spec;
+    hdr_spec.name = "Example";
+    hdr_spec.display_fields = {"nameOnPlatform"};
+    hdr_spec.stage_fields = {"ticket"};
+    hdr_spec.stage_extra_fields = {"sessionId"};
+    hdr_spec.stage_charset = StageCharset::kToken;
+    hdr_spec.stage_min = 10;
+    hdr_spec.stage_max = 256;
+    hdr_spec.max_bytes = 4096;
+
+    PublisherSignInExchangeSpec px;
+    px.token_field = "basicAuth";
+    px.token_url = "https://example.invalid/v3/profiles/sessions";
+    px.token_header = "Authorization";
+    px.token_prefix = "Basic ";
+    px.token_headers = {{"X-App-Id", "app-1"}, {"Accept", "application/json"}};
+    px.token_json_body = R"({"rememberMe":true})";
+    px.fields = {"ticket", "sessionId", "rememberMeTicket", "nameOnPlatform"};
+
+    std::string seen_auth, seen_ct, seen_body;
+    auto transport = [&](const PublisherRefreshRequest& req) {
+      seen_body = req.body;
+      seen_auth.clear();
+      seen_ct.clear();
+      for (const auto& [k, v] : req.headers) {
+        if (k == "Authorization") seen_auth = v;
+        if (k == "Content-Type") seen_ct = v;
+      }
+      PublisherRefreshAnswer ans;
+      ans.reached = true;
+      ans.status = 200;
+      ans.body = R"({"ticket":"ticket_initial_12345","sessionId":"sess-1","rememberMeTicket":"rm_tok_1","nameOnPlatform":"Eivor"})";
+      return ans;
+    };
+    const auto out = ExchangePublisherSignIn(R"({"basicAuth":"dXNlcjpwYXNzd29yZDEyMzQ="})", px, hdr_spec, transport);
+    CHECK(out.ok && seen_auth == "Basic dXNlcjpwYXNzd29yZDEyMzQ=" && seen_ct == "application/json" &&
+          seen_body == R"({"rememberMe":true})");
+    std::string display;
+    CHECK(AcceptPublisherCredential(state, Publisher::kUbisoft, out.blob, hdr_spec, 1760022200, &display, &reason));
+    CHECK(display == "Eivor");
+
+    // Refresh using header_fields + json_body.
+    PublisherRefreshSpec ref;
+    ref.url = "https://example.invalid/v3/profiles/sessions";
+    ref.headers = {{"X-App-Id", "app-1"}};
+    ref.header_fields = {{"Authorization", "rememberMeTicket", "rm_v1 t="}};
+    ref.json_body = R"({"rememberMe":true})";
+    ref.fields = {"ticket", "sessionId", "rememberMeTicket"};
+    ref.expired_statuses = {401, 403};
+    ref.every_hours = 2;
+    ref.before_launch_minutes = 90;
+
+    auto refresh_transport = [&](const PublisherRefreshRequest& req) {
+      seen_body = req.body;
+      seen_auth.clear();
+      seen_ct.clear();
+      for (const auto& [k, v] : req.headers) {
+        if (k == "Authorization") seen_auth = v;
+        if (k == "Content-Type") seen_ct = v;
+      }
+      PublisherRefreshAnswer ans;
+      ans.reached = true;
+      ans.status = 200;
+      ans.body = R"({"ticket":"ticket_renewed_67890","sessionId":"sess-2","rememberMeTicket":"rm_tok_2"})";
+      return ans;
+    };
+    const auto refreshed =
+        RefreshPublisherAccount(state, Publisher::kUbisoft, hdr_spec, ref, refresh_transport, 1760029400);
+    CHECK(refreshed.result == PublisherRefreshResult::kRefreshed && seen_auth == "rm_v1 t=rm_tok_1" &&
+          seen_ct == "application/json" && seen_body == R"({"rememberMe":true})");
+    std::string staged;
+    CHECK(PublisherStageValue(state, Publisher::kUbisoft, hdr_spec, &staged, &reason));
+    CHECK(staged == "ticket_renewed_67890\nsess-2");
+    CHECK(SignOutPublisherAccount(state, Publisher::kUbisoft, &reason));
+  }
+
   fs::remove_all(root);
   return 0;
 }

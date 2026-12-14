@@ -125,13 +125,21 @@ struct PublisherHelperSpec {
   std::string identity;
 };
 
+struct PublisherHeaderField {
+  std::string header;  // HTTP header name (not Cookie, Host or Content-Length)
+  std::string field;   // sign-in blob field: "Name" or "Object.Name"
+  std::string prefix;  // optional literal prefix before the field value (e.g. "Bearer ")
+};
+
 // How Playden renews a sign-in before it runs out: one HTTPS GET (or POST with an
-// application/x-www-form-urlencoded body when `form` or `form_fields` is set) whose answer
-// replaces some of the sign-in's fields. Names refer to the credential blob: "Field" or
-// "Object.Field" (one level).
+// application/x-www-form-urlencoded body when `form` or `form_fields` is set, or a JSON
+// body when `json_body` is set) whose answer replaces some of the sign-in's fields.
+// Names refer to the credential blob: "Field" or "Object.Field" (one level).
 struct PublisherRefreshSpec {
   std::string url;                                           // https://, no spaces or control characters
   std::vector<std::pair<std::string, std::string>> headers;  // sent as is (not Cookie, Host or Content-Length)
+  // Headers built from sign-in blob fields: "<prefix><blob[field]>".
+  std::vector<PublisherHeaderField> header_fields;
   // Cookie name -> blob field: sent from the sign-in, and the answer must set each of them again
   // (Set-Cookie); the new values are stored back in the same fields.
   std::vector<std::pair<std::string, std::string>> cookies;
@@ -139,6 +147,8 @@ struct PublisherRefreshSpec {
   // sign-in blob fields. Non-empty sends a POST with application/x-www-form-urlencoded body.
   std::vector<std::pair<std::string, std::string>> form;
   std::vector<std::pair<std::string, std::string>> form_fields;
+  // Optional literal JSON body for POST (application/json); cannot be combined with form/form_fields.
+  std::string json_body;
   std::vector<std::string> fields;      // answer fields copied into the sign-in; a stage field is among them
   std::string ok_field;                 // a boolean the answer must hold true; "" = none
   std::vector<long> expired_statuses;   // HTTP statuses that mean the sign-in is gone
@@ -164,11 +174,17 @@ struct PublisherSignInDisplaySpec {
 };
 
 struct PublisherSignInExchangeSpec {
-  std::string token_field;  // the pasted page's token field, and the step A form parameter it is sent as
-  std::string auth_url;     // https://
+  std::string token_field;  // the pasted page's token field, and the step A form parameter (or token_header value)
+  std::string auth_url;     // https:// (empty for a 1-step GET header exchange when token_header is set)
   std::vector<std::pair<std::string, std::string>> auth_form;
   std::string token_url;    // https://
   std::vector<std::pair<std::string, std::string>> token_form;
+  // Optional 1-step header exchange (no auth_url/auth_form/token_form): GET (or POST when token_json_body is
+  // set) token_url with token_headers plus "<token_header>: <token_prefix><pasted token>".
+  std::string token_header;
+  std::string token_prefix;
+  std::vector<std::pair<std::string, std::string>> token_headers;
+  std::string token_json_body;
   std::vector<std::string> fields;  // step B answer fields kept: a stage field and a stage extra field among them
   std::optional<PublisherSignInDisplaySpec> display;
 };

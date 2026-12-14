@@ -482,8 +482,9 @@ bool ParseRefresh(const Value& root, const PublisherAccountSpec& account, std::o
   const Value* object = nullptr;
   if (!Object(root, "refresh", false, &object, "", reason)) return false;
   if (!object) return true;
-  static const std::set<std::string_view> kKeys = {"url", "headers", "cookies", "form", "form_fields", "fields",
-                                                   "ok_field", "expired_statuses", "every_hours",
+  static const std::set<std::string_view> kKeys = {"url",         "headers",       "header_fields", "cookies",
+                                                   "form",        "form_fields",   "json_body",     "fields",
+                                                   "ok_field",    "expired_statuses", "every_hours",
                                                    "before_launch_minutes"};
   for (const auto& entry : object->object())
     if (!kKeys.count(entry.first)) return Fail(reason, "refresh." + entry.first + " is not a refresh setting");
@@ -493,6 +494,7 @@ bool ParseRefresh(const Value& root, const PublisherAccountSpec& account, std::o
       spec.url.find(' ') != std::string::npos)
     return Fail(reason, "refresh.url must be an https:// address without spaces");
 
+  std::set<std::string> header_keys;
   const Value* headers = nullptr;
   if (!Object(*object, "headers", false, &headers, "refresh.", reason)) return false;
   if (headers) {
@@ -503,7 +505,38 @@ bool ParseRefresh(const Value& root, const PublisherAccountSpec& account, std::o
         return Fail(reason, "refresh.headers can't hold " + name);
       if (!value.is_string() || value.text().size() > 1024 || HasControl(value.text()))
         return Fail(reason, "refresh.headers." + name + " must be a single line");
+      header_keys.insert(lower);
       spec.headers.emplace_back(name, value.text());
+    }
+  }
+
+  const Value* header_fields = nullptr;
+  if (!Object(*object, "header_fields", false, &header_fields, "refresh.", reason)) return false;
+  if (header_fields) {
+    if (header_fields->object().size() > kMaxFieldNames)
+      return Fail(reason, "refresh.header_fields holds more than 16 headers");
+    for (const auto& [name, value] : header_fields->object()) {
+      const auto lower = Lower(name);
+      if (!TokenName(name) || lower == "cookie" || lower == "host" || lower == "content-length")
+        return Fail(reason, "refresh.header_fields can't hold " + name);
+      if (header_keys.count(lower))
+        return Fail(reason, "refresh.header_fields duplicates refresh.headers." + name);
+      const std::string hf_at = "refresh.header_fields." + name + ".";
+      if (!value.is_object() || !UniqueKeys(value))
+        return Fail(reason, "refresh.header_fields." + name + " must be an object");
+      for (const auto& kv : value.object())
+        if (kv.first != "field" && kv.first != "prefix") return Fail(reason, "unknown key " + hf_at + kv.first);
+      PublisherHeaderField hf;
+      hf.header = name;
+      if (!String(value, "field", true, &hf.field, hf_at, reason) ||
+          !String(value, "prefix", false, &hf.prefix, hf_at, reason))
+        return false;
+      if (!BlobField(hf.field))
+        return Fail(reason, hf_at + "field must name a sign-in field (Name or Object.Name)");
+      if (hf.prefix.size() > 128 || HasControl(hf.prefix))
+        return Fail(reason, hf_at + "prefix must be a single line of up to 128 bytes");
+      header_keys.insert(lower);
+      spec.header_fields.push_back(std::move(hf));
     }
   }
 
@@ -546,6 +579,14 @@ bool ParseRefresh(const Value& root, const PublisherAccountSpec& account, std::o
         return Fail(reason, "refresh.form_fields." + name + " must name a sign-in field (Name or Object.Name)");
       spec.form_fields.emplace_back(name, field.text());
     }
+  }
+
+  if (!String(*object, "json_body", false, &spec.json_body, "refresh.", reason)) return false;
+  if (object->Find("json_body")) {
+    if (spec.json_body.empty() || spec.json_body.size() > 1024 || HasControl(spec.json_body))
+      return Fail(reason, "refresh.json_body must be a non-empty single line of up to 1024 bytes");
+    if (!spec.form.empty() || !spec.form_fields.empty())
+      return Fail(reason, "refresh.json_body can't be combined with form or form_fields");
   }
 
   if (!Names(*object, "fields", 1, &spec.fields, "refresh.", reason)) return false;
@@ -666,27 +707,62 @@ bool ParseSignIn(const Value& root, const PublisherAccountSpec& account, Publish
   if (!Object(*signin, "exchange", false, &object, "signin.", reason)) return false;
   if (!object) return true;
   const std::string at = "signin.exchange.";
-  static const std::set<std::string_view> kKeys = {"token_field", "auth_url", "auth_form", "token_url",
-                                                   "token_form", "fields", "display"};
+  static const std::set<std::string_view> kKeys = {"token_field",    "auth_url",        "auth_form",
+                                                   "token_url",      "token_form",      "token_header",
+                                                   "token_prefix",   "token_headers",   "token_json_body",
+                                                   "fields",         "display"};
   for (const auto& entry : object->object())
     if (!kKeys.count(entry.first)) return Fail(reason, "unknown key " + at + entry.first);
   PublisherSignInExchangeSpec spec;
   if (!String(*object, "token_field", true, &spec.token_field, at, reason)) return false;
   if (spec.token_field.find('.') != std::string::npos || !BlobField(spec.token_field))
     return Fail(reason, at + "token_field must name a top-level field");
-  if (!String(*object, "auth_url", true, &spec.auth_url, at, reason) ||
-      !String(*object, "token_url", true, &spec.token_url, at, reason))
-    return false;
-  if (!HttpsUrl(spec.auth_url) || !HttpsUrl(spec.token_url))
-    return Fail(reason, at + "auth_url and token_url must be https:// addresses without spaces");
-  if (!FormPairs(*object, "auth_form", at, &spec.auth_form, reason) ||
-      !FormPairs(*object, "token_form", at, &spec.token_form, reason))
-    return false;
-  // Playden adds these two itself.
-  for (const auto& [name, value] : spec.auth_form)
-    if (name == spec.token_field) return Fail(reason, at + "auth_form can't hold " + name);
-  for (const auto& [name, value] : spec.token_form)
-    if (name == "code") return Fail(reason, at + "token_form can't hold code");
+  if (!String(*object, "token_url", true, &spec.token_url, at, reason)) return false;
+  if (!HttpsUrl(spec.token_url))
+    return Fail(reason, at + "token_url must be an https:// address without spaces");
+  if (!String(*object, "token_header", false, &spec.token_header, at, reason)) return false;
+  if (!spec.token_header.empty()) {
+    const auto lower_hdr = Lower(spec.token_header);
+    if (!TokenName(spec.token_header) || lower_hdr == "cookie" || lower_hdr == "host" || lower_hdr == "content-length")
+      return Fail(reason, at + "token_header can't hold " + spec.token_header);
+    if (object->Find("auth_url") || object->Find("auth_form") || object->Find("token_form"))
+      return Fail(reason, at + "token_header can't be combined with auth_url, auth_form or token_form");
+    const Value* headers = nullptr;
+    if (!Object(*object, "token_headers", false, &headers, at, reason)) return false;
+    if (headers) {
+      if (headers->object().size() > kMaxFieldNames) return Fail(reason, at + "token_headers holds more than 16 headers");
+      for (const auto& [name, value] : headers->object()) {
+        const auto lower = Lower(name);
+        if (!TokenName(name) || lower == "cookie" || lower == "host" || lower == "content-length" ||
+            lower == lower_hdr)
+          return Fail(reason, at + "token_headers can't hold " + name);
+        if (!value.is_string() || value.text().size() > 1024 || HasControl(value.text()))
+          return Fail(reason, at + "token_headers." + name + " must be a single line");
+        spec.token_headers.emplace_back(name, value.text());
+      }
+    }
+    if (!String(*object, "token_prefix", false, &spec.token_prefix, at, reason)) return false;
+    if (spec.token_prefix.size() > 128 || HasControl(spec.token_prefix))
+      return Fail(reason, at + "token_prefix must be a single line of up to 128 bytes");
+    if (!String(*object, "token_json_body", false, &spec.token_json_body, at, reason)) return false;
+    if (object->Find("token_json_body") &&
+        (spec.token_json_body.empty() || spec.token_json_body.size() > 1024 || HasControl(spec.token_json_body)))
+      return Fail(reason, at + "token_json_body must be a non-empty single line of up to 1024 bytes");
+  } else {
+    if (object->Find("token_headers") || object->Find("token_prefix") || object->Find("token_json_body"))
+      return Fail(reason, at + "token_headers, token_prefix and token_json_body need token_header");
+    if (!String(*object, "auth_url", true, &spec.auth_url, at, reason)) return false;
+    if (!HttpsUrl(spec.auth_url))
+      return Fail(reason, at + "auth_url and token_url must be https:// addresses without spaces");
+    if (!FormPairs(*object, "auth_form", at, &spec.auth_form, reason) ||
+        !FormPairs(*object, "token_form", at, &spec.token_form, reason))
+      return false;
+    // Playden adds these two itself.
+    for (const auto& [name, value] : spec.auth_form)
+      if (name == spec.token_field) return Fail(reason, at + "auth_form can't hold " + name);
+    for (const auto& [name, value] : spec.token_form)
+      if (name == "code") return Fail(reason, at + "token_form can't hold code");
+  }
   if (!Names(*object, "fields", 1, &spec.fields, at, reason)) return false;
   for (const auto& field : spec.fields)
     if (field.find('.') != std::string::npos || !BlobField(field))

@@ -718,6 +718,73 @@ int main() {
     CHECK(ExpandPublisherStageIni(served, *title, "", &lines, &reason));
   }
 
+  // 1-step GET header exchange (signin.exchange with token_header, no auth_url/auth_form/token_form).
+  {
+    const std::string header_exchange = R"json({
+      "version": 1,
+      "account": {
+        "name": "Example",
+        "display_fields": ["name"],
+        "stage_fields": ["ticket"],
+        "stage_extra_fields": ["sessionId"],
+        "stage_pattern": { "charset": "token", "min": 10, "max": 256 },
+        "max_bytes": 4096
+      },
+      "signin": {
+        "page": "signin.html",
+        "exchange": {
+          "token_field": "ssoId",
+          "token_url": "https://example.invalid/sso/refresh",
+          "token_header": "X-Sso-Id",
+          "token_headers": { "X-App-Id": "app-1", "Accept": "application/json" },
+          "fields": ["ticket", "sessionId", "name"]
+        }
+      },
+      "titles": { "100": { "arch": "x64", "args": "" } },
+      "files": [{ "source": "a.dll", "target": "a.dll" }],
+      "credential_file": "tok.txt"
+    })json";
+    PublisherStageManifest hx;
+    CHECK(ParsePublisherStageManifest(header_exchange, &hx, &reason));
+    CHECK(hx.signin_exchange && hx.signin_exchange->token_header == "X-Sso-Id" &&
+          hx.signin_exchange->auth_url.empty() && hx.signin_exchange->token_headers.size() == 2);
+    // Rejects mixing token_header with auth_url or duplicating token_header in token_headers.
+    CHECK(!Parses(Replace(header_exchange, R"("token_header": "X-Sso-Id",)",
+                          R"("token_header": "X-Sso-Id", "auth_url": "https://example.invalid/auth",)"), &reason));
+    CHECK(!Parses(Replace(header_exchange, R"("X-App-Id": "app-1",)", R"("x-sso-id": "dup",)"), &reason));
+    CHECK(!Parses(Replace(header_exchange, R"("token_header": "X-Sso-Id",)", ""), &reason));
+
+    // 1-step POST JSON header exchange (token_prefix + token_json_body) and header_fields + json_body refresh.
+    const std::string post_exchange = Replace(
+        Replace(header_exchange, R"("token_header": "X-Sso-Id",)",
+                R"("token_header": "Authorization", "token_prefix": "Basic ", "token_json_body": "{\"rememberMe\":true}",)"),
+        R"("titles":)",
+        R"("refresh": {
+          "url": "https://example.invalid/sessions",
+          "headers": { "X-App-Id": "app-1" },
+          "header_fields": { "Authorization": { "field": "rememberMeTicket", "prefix": "rm_v1 t=" } },
+          "json_body": "{\"rememberMe\":true}",
+          "fields": ["ticket", "sessionId", "rememberMeTicket"],
+          "expired_statuses": [401, 403],
+          "every_hours": 2,
+          "before_launch_minutes": 90
+        }, "titles":)");
+    PublisherStageManifest px;
+    CHECK(ParsePublisherStageManifest(post_exchange, &px, &reason));
+    CHECK(px.signin_exchange && px.signin_exchange->token_prefix == "Basic " &&
+          px.signin_exchange->token_json_body == R"({"rememberMe":true})");
+    CHECK(px.refresh && px.refresh->header_fields.size() == 1 &&
+          px.refresh->header_fields[0].header == "Authorization" &&
+          px.refresh->header_fields[0].field == "rememberMeTicket" &&
+          px.refresh->header_fields[0].prefix == "rm_v1 t=" &&
+          px.refresh->json_body == R"({"rememberMe":true})");
+    // Rejects duplicate header between refresh.headers and refresh.header_fields, and mixing json_body with form.
+    CHECK(!Parses(Replace(post_exchange, R"("X-App-Id": "app-1")", R"("authorization": "dup")"), &reason));
+    CHECK(!Parses(Replace(post_exchange, R"("json_body": "{\"rememberMe\":true}",)",
+                          R"("form": { "a": "b" }, "json_body": "{\"rememberMe\":true}",)"), &reason));
+    CHECK(!Parses(Replace(post_exchange, R"("token_header": "Authorization", )", ""), &reason));
+  }
+
   // From a folder: a regular file, links not followed.
   const auto root = fs::temp_directory_path() / ("playden-manifest-" + std::to_string(::getpid()));
   fs::remove_all(root);
