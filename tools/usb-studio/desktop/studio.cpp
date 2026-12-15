@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "package.h"
+#include "panel.h"
 #include <QtWidgets>
 #include "discovery.h"
 #ifdef Q_OS_MACOS
@@ -16,8 +17,11 @@ struct Device {
 };
 class Studio : public QWidget {
     QComboBox devices, history;
-    QLabel status, identity, metrics, packageCount, origin;
-    QPlainTextEdit reports, descriptor, controls;
+    QLabel status, identity, metrics, packageCount, origin, passthrough, coverage, chosen, reportNote;
+    QPlainTextEdit reports, descriptor;
+    Panel panel;
+    Highlight highlight;
+    QList<QByteArray> shown; // reports in the list, oldest first
     QPushButton scan{"Refresh"}, record{"Record input"}, stop{"Stop"}, open{"Open package"},
         save{"Create diagnostic package"}, diff{"Compare"}, remove{"Remove"};
     QProgressBar progress;
@@ -25,7 +29,8 @@ class Studio : public QWidget {
     QList<Device> available;
     Bundle sessions;
     QThread* reader = nullptr;
-    std::atomic<bool> cancel{false};
+    QTabWidget* tabs = nullptr;
+    std::atomic<bool> cancel{false}, snapshotPending{false};
     bool dirty = false;
     void message(QString s) { QMessageBox::information(this, "USB Studio", s); }
     void refresh() {
@@ -81,9 +86,9 @@ class Studio : public QWidget {
             metrics.setText("Record up to 60 seconds of input or open an existing file.");
             origin.clear();
             reports.clear();
-            controls.clear();
             descriptor.clear();
             packageCount.clear();
+            showControls(nullptr, {});
             buttons();
             return;
         }
@@ -97,15 +102,61 @@ class Studio : public QWidget {
                                     .arg(s.source)
                                     .arg(s.descriptor.size())
                                     .arg(QString::fromLatin1(s.descriptor.toHex(' ')), s.status));
+        auto c = controls(s);
+        showControls(c.observer, c.directInput);
+        setPassthrough(s, c.passthrough);
         reportList(s);
         buttons();
     }
+    // A new control layout, with nothing chosen.
+    void showControls(std::shared_ptr<const hid::Observer> o, hid::DirectInput map) {
+        panel.setControls(o, std::move(map));
+        passthrough.clear();
+        chosen.setText(o ? "Click a control for its report bits, usage and DirectInput member."
+                         : QString());
+        highlight = {};
+        reportNote.clear();
+        snapshot(o);
+    }
+    void setPassthrough(const Session& s, const hid::Passthrough& p) {
+        passthrough.setText(passthroughText(s, p));
+        QStringList open;
+        for (auto& rule : p.notChecked)
+            open.append("• " + QString::fromStdString(rule));
+        passthrough.setToolTip(open.isEmpty() ? QString()
+                                              : "Not checked on this computer:\n" + open.join("\n"));
+    }
+    void snapshot(std::shared_ptr<const hid::Observer> o) {
+        coverage.setText(o ? QString::fromStdString(hid::coverageText(o->coverage())) : QString());
+    }
+    // Mark the chosen control's bytes in every listed report of its report ID.
+    void mark() {
+        QList<QTextEdit::ExtraSelection> marks;
+        QTextCharFormat format;
+        format.setBackground(QColor("#2b6359"));
+        format.setForeground(QColor("#ffffff"));
+        auto block = reports.document()->firstBlock().next();
+        for (int i = 0; highlight.any && i < shown.size() && block.isValid();
+             i++, block = block.next()) {
+            auto& bytes = shown[i];
+            if (highlight.report >= 0 && (bytes.isEmpty() || quint8(bytes[0]) != highlight.report))
+                continue;
+            int start = block.text().lastIndexOf("     ") + 5;
+            for (int b = highlight.first; b <= highlight.last && b < qMin(64, int(bytes.size())); b++) {
+                QTextCursor c(block);
+                c.setPosition(block.position() + start + 3 * b);
+                c.setPosition(block.position() + start + 3 * b + 2, QTextCursor::KeepAnchor);
+                marks.append({c, format});
+            }
+        }
+        reports.setExtraSelections(marks);
+    }
     void reportList(const Session& s, int offset = 0) {
-        controls.setPlainText(s.frames.isEmpty() ? "No input yet."
-                                                 : preview(s.descriptor, s.frames.last().bytes));
         QString text = "    #       Time (ms)    Bytes     Input (first 64 bytes)\n";
+        shown.clear();
         for (int i = qMax(0, int(s.frames.size()) - 100); i < s.frames.size(); i++) {
             auto& f = s.frames[i];
+            shown.append(f.bytes);
             text += QString("%1     %2     %3     %4\n")
                         .arg(offset + i + 1, 5)
                         .arg(f.us / 1000., 10, 'f', 3)
@@ -113,6 +164,7 @@ class Studio : public QWidget {
                         .arg(QString::fromLatin1(f.bytes.left(64).toHex(' ')));
         }
         reports.setPlainText(text);
+        mark();
         reports.verticalScrollBar()->setValue(reports.verticalScrollBar()->maximum());
     }
     void select(int n) {
@@ -140,6 +192,7 @@ class Studio : public QWidget {
                                   QMessageBox::Cancel) != QMessageBox::Yes)
             return;
         cancel = false;
+        snapshotPending = false;
         progress.setValue(0);
         status.setText("Opening device…");
         auto data = std::make_shared<Session>(d.meta);
@@ -173,9 +226,23 @@ class Studio : public QWidget {
                 s.source = "OS-provided";
 #endif
             }
+            // The panel follows every report here; the UI only receives snapshots.
+            auto l = hid::parse(reinterpret_cast<const uint8_t*>(s.descriptor.constData()),
+                                size_t(s.descriptor.size()));
+            auto map = hid::directInput(l);
+            auto live = std::make_shared<hid::Observer>(std::move(l));
+            auto pass = hid::passthrough(reinterpret_cast<const uint8_t*>(s.descriptor.constData()),
+                                         size_t(s.descriptor.size()));
+            QMetaObject::invokeMethod(
+                this,
+                [this, snap = std::make_shared<const hid::Observer>(*live), map, pass, meta = s] {
+                    showControls(snap, map);
+                    setPassthrough(meta, pass);
+                },
+                Qt::QueuedConnection);
             QElapsedTimer clock;
             clock.start();
-            qint64 next = 0;
+            qint64 next = 0, nextPanel = 0;
             s.status = "Time limit";
             while (clock.elapsed() < 60000) {
                 if (cancel) {
@@ -200,6 +267,21 @@ class Studio : public QWidget {
                 if (n && !s.add(us, QByteArray(reinterpret_cast<char*>(buf), n))) {
                     s.status = "Capture limit reached";
                     break;
+                }
+                if (n)
+                    live->feed(buf, size_t(n));
+                // At most one snapshot waits for the UI, so a slow repaint never
+                // queues work behind the reader.
+                if (n && us >= nextPanel && !snapshotPending.exchange(true)) {
+                    nextPanel = us + 16000;
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this, snap = std::make_shared<const hid::Observer>(*live)] {
+                            snapshotPending = false;
+                            panel.setSnapshot(snap);
+                            snapshot(snap);
+                        },
+                        Qt::QueuedConnection);
                 }
                 if (us >= next) {
                     next = us + 125000;
@@ -238,7 +320,7 @@ class Studio : public QWidget {
         identity.setText(d.meta.identity());
         metrics.clear();
         reports.clear();
-        controls.clear();
+        showControls(nullptr, {});
         descriptor.clear();
         packageCount.clear();
         origin.setText("Recording locally");
@@ -339,10 +421,17 @@ class Studio : public QWidget {
     }
 
   public:
+    // For screenshots: show a tab and choose a control, then grab the window.
+    void present(int tab, int field) {
+        if (tab >= 0 && tab < tabs->count())
+            tabs->setCurrentIndex(tab);
+        if (field >= 0)
+            panel.choose(field);
+    }
     Studio() {
         setWindowTitle("Playden USB Studio");
-        resize(880, 640);
-        setMinimumSize(720, 520);
+        resize(960, 860);
+        setMinimumSize(720, 600);
         setStyleSheet(R"(
             QWidget {background:#121c2c;color:#e9f1fb;font-size:14px}
             QComboBox,QPushButton {background:#25364e;border:1px solid #3c516a;padding:8px 12px;border-radius:6px}
@@ -398,17 +487,49 @@ class Studio : public QWidget {
         identity.setObjectName("accent");
         save.setObjectName("primary");
         record.setObjectName("primary");
-        auto tabs = new QTabWidget;
-        tabs->addTab(&controls, "Latest input");
-        tabs->addTab(&reports, "Input reports");
+        tabs = new QTabWidget;
+        auto live = new QWidget;
+        auto liveLayout = new QVBoxLayout(live);
+        liveLayout->setContentsMargins(0, 8, 0, 0);
+        auto scroll = new QScrollArea;
+        scroll->setWidget(&panel);
+        scroll->setWidgetResizable(true);
+        scroll->setFrameShape(QFrame::NoFrame);
+        for (auto* w : {&passthrough, &coverage})
+            liveLayout->addWidget(w);
+        liveLayout->addWidget(scroll, 1);
+        liveLayout->addWidget(&chosen);
+        auto list = new QWidget;
+        auto listLayout = new QVBoxLayout(list);
+        listLayout->setContentsMargins(0, 8, 0, 0);
+        listLayout->addWidget(&reportNote);
+        listLayout->addWidget(&reports, 1);
+        tabs->addTab(live, "Latest input");
+        tabs->addTab(list, "Input reports");
         tabs->addTab(&descriptor, "Descriptor and diagnostics");
-        for (auto* view : {&reports, &descriptor, &controls})
+        for (auto* view : {&reports, &descriptor})
             view->setReadOnly(true);
-        controls.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
         reports.setFont(QFontDatabase::systemFont(QFontDatabase::FixedFont));
-        controls.setPlaceholderText(
-            "Move each control during recording to see the latest values here.");
         reports.setLineWrapMode(QPlainTextEdit::NoWrap);
+        for (auto* l : {&passthrough, &coverage, &chosen, &reportNote}) {
+            l->setTextFormat(Qt::PlainText);
+            l->setWordWrap(true);
+        }
+        coverage.setObjectName("accent");
+        chosen.setStyleSheet("color:#acbdd2");
+        reportNote.setStyleSheet("color:#acbdd2");
+        panel.selected = [this](QString text, Highlight h) {
+            chosen.setText(text);
+            highlight = h;
+            reportNote.setText(
+                h.any ? QString("Highlighted: %1 bytes %2 to %3 of the chosen control.")
+                            .arg(h.report < 0 ? QString("every report,")
+                                              : QString("report %1,").arg(h.report))
+                            .arg(h.first)
+                            .arg(h.last)
+                      : QString());
+            mark();
+        };
         root->addWidget(tabs, 1);
         root->addWidget(&status);
         row({&packageCount, &save});
@@ -431,7 +552,7 @@ class Studio : public QWidget {
         display();
         refresh();
         auto args = QCoreApplication::arguments();
-        if (args.size() == 2 && (args[1].endsWith(".playdenhid") || args[1].endsWith(".pusb")))
+        if (args.size() >= 2 && (args[1].endsWith(".playdenhid") || args[1].endsWith(".pusb")))
             loadFile(false, args[1]);
     }
     ~Studio() override {
@@ -452,8 +573,23 @@ int main(int argc, char** argv) {
     {
         Studio window;
         window.show();
-        if (app.arguments().contains("--smoke-test"))
+        auto args = app.arguments();
+        auto option = [&](const char* name) {
+            int i = args.indexOf(name);
+            return i > 0 && i + 1 < args.size() ? args[i + 1] : QString();
+        };
+        if (args.contains("--smoke-test"))
             QTimer::singleShot(100, &app, &QCoreApplication::quit);
+        if (auto out = option("--capture"); !out.isEmpty()) {
+            if (auto size = option("--size").split('x'); size.size() == 2)
+                window.resize(size[0].toInt(), size[1].toInt());
+            window.present(option("--tab").isEmpty() ? 0 : option("--tab").toInt(),
+                           option("--select").isEmpty() ? -1 : option("--select").toInt());
+            QTimer::singleShot(400, &app, [&window, out] {
+                window.grab().save(out);
+                QCoreApplication::quit();
+            });
+        }
         rc = app.exec();
     }
     hid_exit();

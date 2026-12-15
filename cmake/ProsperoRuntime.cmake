@@ -60,6 +60,14 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(usb_studio_test "${CMAKE_SOURCE_DIR}/tests/usb_studio_test.cpp")
     target_compile_features(usb_studio_test PRIVATE cxx_std_17)
     add_test(NAME usb_studio COMMAND usb_studio_test)
+    # USB Studio's descriptor parser, DirectInput map and passthrough check, compared with
+    # the pinned prospero-win pw_usb_hid.c. A rule change there fails this test.
+    add_executable(usb_studio_hid_test "${CMAKE_SOURCE_DIR}/tests/usb_studio_hid_test.cpp"
+        "${CMAKE_SOURCE_DIR}/tests/usb_studio_pw_contract.c")
+    target_compile_features(usb_studio_hid_test PRIVATE cxx_std_17)
+    target_include_directories(usb_studio_hid_test PRIVATE "${PLAYDEN_PROSPERO_SOURCE_DIR}")
+    target_link_libraries(usb_studio_hid_test PRIVATE Threads::Threads)
+    add_test(NAME usb_studio_hid COMMAND usb_studio_hid_test)
 
     add_executable(runtime_publication_contract_test
         "${CMAKE_SOURCE_DIR}/tests/runtime_publication_contract_test.cpp")

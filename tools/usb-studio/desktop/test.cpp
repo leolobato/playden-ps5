@@ -55,6 +55,10 @@ int main(int argc, char** argv) {
               opened.first().descriptor.size() == 56);
         QString reason;
         CHECK(fixture(opened.first(), reason).size() == 9198);
+        // The HID Lab Radio sweep moves every axis end to end and every button.
+        auto c = controls(opened.first());
+        CHECK(hid::coverageText(c.observer->coverage()) == "Seen 24 of 24 buttons, 8 of 8 axes");
+        CHECK(c.observer->fields[24].low == 0 && c.observer->fields[24].high == 2047);
     }
     Session s;
     s.vid = 0xcafe;
@@ -87,12 +91,32 @@ int main(int argc, char** argv) {
     QByteArray sample(19, 0);
     sample[2] = char(128);
     sample[4] = 4;
-    auto values = preview(s.descriptor, sample);
-    CHECK(values.contains("24 buttons") && values.contains("Held  24") && values.contains("1024") &&
-          values.contains("Dial"));
+    Session one = s;
+    one.frames = {Frame{0, sample}};
+    auto held = controls(one);
+    CHECK(held.observer->fields.size() == 32 && held.observer->fields[23].value == 1 &&
+          held.observer->fields[0].value == 0 && held.observer->fields[24].value == 1024);
+    CHECK(held.passthrough.result == hid::Passthrough::Unchecked);
+    CHECK(passthroughText(one, held.passthrough).startsWith("The report descriptor meets"));
     QString why;
     auto bin = fixture(s, why);
     CHECK(bin.size() == 12 + 56 + 415 * 22 && bin[4] == 0 && bin.mid(12, 56) == s.descriptor);
+    {
+        // Coverage from the Flipper replay fixture: decode HLB1 events back into reports.
+        HlbLayout replay{};
+        auto* raw = reinterpret_cast<const uint8_t*>(bin.constData());
+        CHECK(hlb_descriptor(raw + HlbHeader, raw[5], &replay));
+        hid::Observer o(hid::parse(raw + HlbHeader, raw[5]));
+        int at = HlbHeader + raw[5], events = 0;
+        while (at + 3 <= bin.size()) {
+            unsigned len = raw[at + 2];
+            CHECK(hlb_packet(&replay, raw + at + 3, len));
+            o.feed(raw + at + 3, len);
+            at += 3 + len;
+            events++;
+        }
+        CHECK(events == 415 && hid::coverageText(o.coverage()) == "Seen 21 of 24 buttons, 8 of 8 axes");
+    }
     auto b = pack({s});
     if (argc == 3) {
         QFile out(argv[2]);
@@ -101,8 +125,28 @@ int main(int argc, char** argv) {
     Bundle result;
     CHECK(unpack(b, result) && result.size() == 1 && fixture(result.first(), why) == bin);
     CHECK(compare(s, result.first()).contains("Identical"));
+    CHECK(compare(s, result.first()).contains("This capture:   Seen 21 of 24 buttons, 8 of 8 axes"));
+    // Version 1.1 adds the control map; it carries no paths, names or serials.
+    CHECK(b.contains("\"schema\": \"playdenhid/1.1\"") && b.contains("interfaces/0/controls.json"));
+    CHECK(b.contains("\"directInputFormat\": \"DIJOYSTATE2, as Wine 11.17 maps it\""));
+    CHECK(b.contains("\"directInput\": \"rglSlider[0]\"") && b.contains("\"result\": \"descriptor-only\""));
+    {
+        // A package made by Studio 2.0 opens, and its control map is recomputed.
+        QFile old(STUDIO_TESTDATA "/studio-2.0.playdenhid");
+        Bundle opened;
+        CHECK(old.open(QIODevice::ReadOnly) && unpack(old.readAll(), opened) && opened.size() == 1);
+        CHECK(opened.first().frames.size() == 7);
+        auto c = controls(opened.first());
+        CHECK(hid::coverageText(c.observer->coverage()) == "Seen 2 of 24 buttons, 2 of 8 axes");
+        CHECK(c.observer->fields[30].high == 1800);
+        auto again = pack(opened);
+        Bundle reopened;
+        CHECK(again.contains("interfaces/0/controls.json") && unpack(again, reopened) &&
+              reopened.first().frames.size() == 7);
+        CHECK(compare(opened.first(), s).contains("Moved only in the other capture: Button 2"));
+    }
     auto newer = b;
-    auto manifest = newer.indexOf("\"studio\": \"2.0\"");
+    auto manifest = newer.indexOf("\"studio\": \"2.1\"");
     CHECK(manifest >= 0);
     newer[manifest + 11] = '3';
     auto name = newer.indexOf("manifest.json");
@@ -149,7 +193,8 @@ int main(int argc, char** argv) {
     CHECK(fixture(padded, why).isEmpty());
     auto expanded = s;
     expanded.descriptor.replace(0, 2, QByteArray::fromHex("060100"));
-    CHECK(preview(expanded.descriptor, sample).contains("1024"));
+    one.descriptor = expanded.descriptor;
+    CHECK(controls(one).observer->fields[24].value == 1024);
     expanded.descriptor.insert(expanded.descriptor.size() - 2,
                                QByteArray::fromHex("0930750895019102"));
     auto reduced = fixture(expanded, why);

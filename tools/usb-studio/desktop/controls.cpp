@@ -1,101 +1,183 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "package.h"
-#include "fixture.h"
 namespace usb {
-// Preview only variable fields with unambiguous desktop usages. Never rewrite reports.
-static qint64 signExtend(quint32 value, unsigned bits) {
-    return (value & (quint32(1) << (bits - 1))) ? qint64(value) - (qint64(1) << bits) : value;
+static QString str(const std::string& s) { return QString::fromStdString(s); }
+hid::Layout layout(const Session& s) {
+    return hid::parse(reinterpret_cast<const uint8_t*>(s.descriptor.constData()),
+                      size_t(s.descriptor.size()));
 }
-QString preview(const QByteArray& descriptor, const QByteArray& report) {
-    HlbLayout layout{};
-    auto* p = reinterpret_cast<const uint8_t*>(descriptor.constData());
-    auto* b = reinterpret_cast<const uint8_t*>(report.constData());
-    if (!hlb_descriptor(p, descriptor.size(), &layout) || !hlb_packet(&layout, b, report.size()) ||
-        (descriptor.size() == 21 && p[0] == 6 && p[1] == 0 && p[2] == 255))
-        return "See Input reports for raw data. This layout has no control preview.";
-    unsigned width = 0, count = 0, id = 0, page = 0, offset = layout.id[0] ? 8 : 0, first = 0;
-    qint64 low = 0, high = 0;
-    QList<unsigned> usages;
-    QStringList axes, pressed;
-    int buttons = 0;
-    for (int i = 0; i < descriptor.size();) {
-        unsigned tag = p[i++], len = tag & 3;
-        if (len == 3)
-            len = 4;
-        quint32 v = 0;
-        for (unsigned j = 0; j < len; j++)
-            v |= quint32(p[i++]) << (8 * j);
-        switch (tag & 0xfc) {
-        case 0x04:
-            page = v;
-            break;
-        case 0x08:
-            usages.append(v);
-            break;
-        case 0x18:
-            first = v;
-            break;
-        case 0x28:
-            if (first)
-                for (unsigned j = first; j <= v; j++)
-                    usages.append(j);
-            break;
-        case 0x14:
-            low = signExtend(v, len * 8);
-            break;
-        case 0x24:
-            high = low < 0 ? signExtend(v, len * 8) : v;
-            break;
-        case 0x74:
-            width = v;
-            break;
-        case 0x94:
-            count = v;
-            break;
-        case 0x84:
-            id = v;
-            break;
-        case 0x80:
-            if (!id || id == b[0]) {
-                for (unsigned j = 0; j < count; j++, offset += width) {
-                    if ((v & 3) != 2 || usages.isEmpty())
-                        continue;
-                    auto usage = usages[qMin(int(j), int(usages.size()) - 1)];
-                    quint32 bits = 0;
-                    for (unsigned k = 0; k < width; k++) {
-                        unsigned pos = offset + k;
-                        if (pos >= report.size() * 8)
-                            return "Incomplete report";
-                        bits |= quint32((b[pos / 8] >> (pos % 8)) & 1) << k;
-                    }
-                    auto value = low < 0 ? signExtend(bits, width) : qint64(bits);
-                    if (page == 9) {
-                        buttons++;
-                        if (value)
-                            pressed.append(QString::number(usage));
-                    } else if (page == 1 && usage >= 48 && usage <= 57) {
-                        static const char* labels[] = {"X",  "Y",      "Z",    "Rx",    "Ry",
-                                                       "Rz", "Slider", "Dial", "Wheel", "Hat"};
-                        axes.append(QString("%1 %2    [%3 … %4]")
-                                        .arg(labels[usage - 48], -9)
-                                        .arg(value, 8)
-                                        .arg(low)
-                                        .arg(high));
-                    }
-                }
-            }
-            [[fallthrough]];
-        case 0xa0:
-        case 0xc0:
-            usages.clear();
-            first = 0;
-            break;
-        }
+Controls controls(const Session& s) {
+    Controls c;
+    auto l = layout(s);
+    c.directInput = hid::directInput(l);
+    c.passthrough = hid::passthrough(reinterpret_cast<const uint8_t*>(s.descriptor.constData()),
+                                     size_t(s.descriptor.size()));
+    auto o = std::make_shared<hid::Observer>(std::move(l));
+    for (auto& f : s.frames)
+        o->feed(reinterpret_cast<const uint8_t*>(f.bytes.constData()), size_t(f.bytes.size()));
+    c.observer = std::move(o);
+    return c;
+}
+QString passthroughText(const Session& s, const hid::Passthrough& p) {
+    if (s.descriptor.isEmpty())
+        return "USB passthrough check: needs the report descriptor, which this capture doesn't "
+               "have.";
+    QString text;
+    if (p.result == hid::Passthrough::Skip)
+        text = "Playden's USB passthrough would skip this device: " + str(p.rule) + ".";
+    else {
+        text = p.result == hid::Passthrough::Pass
+                   ? QString("Playden's USB passthrough would pass this device through.")
+                   : QString("The report descriptor meets Playden's USB passthrough rules. The "
+                             "USB interface and endpoint can't be checked here (largest report "
+                             "%1 bytes).")
+                         .arg(p.largestReport);
+        text += " Games that read only XInput don't see a passed-through device.";
     }
-    if (buttons)
-        axes.prepend(QString("%1 buttons    Held  %2\n")
-                         .arg(buttons)
-                         .arg(pressed.isEmpty() ? "none" : pressed.join(", ")));
-    return axes.isEmpty() ? "See Input reports for raw data." : axes.join("\n");
+    if (s.source == "reconstructed")
+        text += " Windows rebuilt this descriptor, so the device's own may differ.";
+    return text;
+}
+static QString range(qint64 low, qint64 high) {
+    return low == high ? QString::number(low) : QString("%1 to %2").arg(low).arg(high);
+}
+QString details(const hid::Observer& o, const hid::DirectInput& map, int index) {
+    auto& l = *o.layout;
+    auto& f = l.inputs.at(index);
+    auto& st = o.fields.at(index);
+    unsigned first = f.bit + (l.numbered ? 8 : 0);
+    unsigned last = first + f.size - 1;
+    auto where = f.size == 1             ? QString("bit %1 of byte %2").arg(first % 8).arg(first / 8)
+                 : first / 8 == last / 8 ? QString("bits %1 to %2 of byte %3")
+                                               .arg(first % 8)
+                                               .arg(last % 8)
+                                               .arg(first / 8)
+                                         : QString("bits %1 to %2, bytes %3 to %4")
+                                               .arg(first)
+                                               .arg(last)
+                                               .arg(first / 8)
+                                               .arg(last / 8);
+    QString name = f.kind == hid::Kind::Array
+                       ? QString("Array of %1 to %2")
+                             .arg(str(hid::usageName(f.page, f.usage)),
+                                  str(hid::usageName(f.page, f.usageMax)))
+                       : str(hid::usageName(f.page, f.usage));
+    auto text = QString("%1   ·   %2   ·   %3   ·   %4   ·   usage %5:%6   ·   logical %7")
+                    .arg(name, hid::kindName(f.kind))
+                    .arg(l.numbered ? QString("report %1").arg(f.report) : QString("unnumbered report"))
+                    .arg(where)
+                    .arg(str(hid::hex4(f.page)), str(hid::hex4(f.usage)))
+                    .arg(range(f.min, f.max));
+    text += st.any ? QString("   ·   seen %1, %2 changes").arg(range(st.low, st.high)).arg(st.changes)
+                   : QString("   ·   not in any report yet");
+    auto target = hid::directInput(map, l, f);
+    if (!target.empty())
+        text += "   ·   DirectInput " + str(target);
+    return text;
+}
+QJsonObject controlMap(const Session& s, const Controls& c) {
+    auto& o = *c.observer;
+    auto& l = *o.layout;
+    auto p = c.passthrough;
+    QJsonObject pass{{"result", s.descriptor.isEmpty()                     ? "unknown"
+                                : p.result == hid::Passthrough::Skip      ? "skip"
+                                : p.result == hid::Passthrough::Pass      ? "pass"
+                                                                          : "descriptor-only"},
+                     {"rule", str(p.rule)},
+                     {"largestInputReport", int(p.largestReport)},
+                     {"mirrors", "prospero-win wine/ps5/input/pw_usb_hid.c c7b67d92"}};
+    QJsonArray notChecked;
+    for (auto& r : p.notChecked)
+        notChecked.append(str(r));
+    pass["notChecked"] = notChecked;
+    QJsonArray list;
+    for (size_t i = 0; i < l.inputs.size(); i++) {
+        auto& f = l.inputs[i];
+        auto& st = o.fields[i];
+        QJsonObject e{{"reportId", f.report},
+                      {"bitOffset", qint64(f.bit)},
+                      {"bitSize", qint64(f.size)},
+                      {"usagePage", f.page},
+                      {"usage", f.usage},
+                      {"name", str(hid::usageName(f.page, f.usage))},
+                      {"logicalMin", qint64(f.min)},
+                      {"logicalMax", qint64(f.max)},
+                      {"kind", hid::kindName(f.kind)},
+                      {"changes", qint64(st.changes)},
+                      {"seen", st.seen()},
+                      {"directInput", str(hid::directInput(c.directInput, l, f))}};
+        if (st.any) {
+            e["observedMin"] = qint64(st.low);
+            e["observedMax"] = qint64(st.high);
+        }
+        if (f.relative())
+            e["relative"] = true;
+        if (f.nullState())
+            e["nullState"] = true;
+        if (f.kind == hid::Kind::Array) {
+            e["usageMax"] = f.usageMax;
+            QJsonArray pressed;
+            for (auto& b : o.arrayButtons)
+                if (b.item == f.item && b.stat.high > 0 && f.slot == 0)
+                    pressed.append(b.usage);
+            e["usagesSeen"] = pressed;
+        }
+        if (f.kind == hid::Kind::Hat) {
+            QJsonArray directions;
+            for (int d = 0; d < 8; d++)
+                if (o.hats[i] & (1 << d))
+                    directions.append(d * 45);
+            e["directionsSeen"] = directions;
+        }
+        list.append(e);
+    }
+    auto others = [&](const std::vector<hid::Field>& fields) {
+        QJsonArray a;
+        for (auto& f : fields)
+            if (f.kind != hid::Kind::Padding)
+                a.append(QJsonObject{{"reportId", f.report},
+                                     {"bitOffset", qint64(f.bit)},
+                                     {"bitSize", qint64(f.size)},
+                                     {"usagePage", f.page},
+                                     {"usage", f.usage}});
+        return a;
+    };
+    QJsonArray vendor;
+    for (auto& [key, bytes] : o.bytes) {
+        if (!o.byteGrid(key))
+            continue;
+        QJsonArray cells;
+        for (int i = 0; i < int(bytes.size()); i++) {
+            auto& b = bytes[i].stat;
+            if (b.any)
+                cells.append(QJsonObject{{"offset", i},
+                                         {"observedMin", qint64(b.low)},
+                                         {"observedMax", qint64(b.high)},
+                                         {"changes", qint64(b.changes)}});
+        }
+        vendor.append(QJsonObject{{"reportId", key < 0 ? QJsonValue() : QJsonValue(key)},
+                                  {"bytes", cells}});
+    }
+    auto cov = o.coverage();
+    QJsonObject wine{{"stateReport", c.directInput.stateReport},
+                     {"truncated", c.directInput.truncated}};
+    return {{"schema", "playdenhid-controls/1"},
+            {"descriptor", s.descriptor.isEmpty() ? "unavailable"
+                           : !l.ok                ? "unreadable: " + str(l.error)
+                                                  : "parsed"},
+            {"descriptorWarning", str(l.ok ? l.error : "")},
+            {"numberedReports", l.numbered},
+            {"bitOffsets", "counted after the report ID byte"},
+            {"directInputFormat", "DIJOYSTATE2, as Wine 11.17 maps it"},
+            {"passthrough", pass},
+            {"directInputDevice", wine},
+            {"coverage", QJsonObject{{"buttons", QJsonArray{int(cov.buttonsSeen), int(cov.buttons)}},
+                                     {"axes", QJsonArray{int(cov.axesSeen), int(cov.axes)}},
+                                     {"hatDirections",
+                                      QJsonArray{int(cov.hatSeen), int(cov.hatDirections)}}}},
+            {"controls", list},
+            {"outputs", others(l.outputs)},
+            {"features", others(l.features)},
+            {"vendor_bytes", vendor}};
 }
 } // namespace usb

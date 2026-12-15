@@ -256,6 +256,7 @@ QByteArray pack(const Bundle& sessions) {
             files[root + "windows.pusb"] = s.legacy;
         files[root + "reports.bin"] = records;
         files[root + "timing.json"] = json(timing(s));
+        files[root + "controls.json"] = json(controlMap(s, controls(s)));
         index.append(QJsonObject{{"path", QString::fromLatin1(root)},
                                  {"vid", s.vid},
                                  {"pid", s.pid},
@@ -268,15 +269,16 @@ QByteArray pack(const Bundle& sessions) {
                                  {"status", s.status},
                                  {"replay", replay}});
         total += records.size() + bin.size() + s.legacy.size() + s.descriptor.size() +
-                 files.value(root + "timing.json").size();
+                 files.value(root + "timing.json").size() +
+                 files.value(root + "controls.json").size();
         if (total > MaxFile)
             return {};
     }
     QJsonObject hashes;
     for (auto it = files.begin(); it != files.end(); ++it)
         hashes.insert(QString::fromLatin1(it.key()), sha(it.value()));
-    files["manifest.json"] = json({{"schema", "playdenhid/1"},
-                                   {"studio", "2.0"},
+    files["manifest.json"] = json({{"schema", "playdenhid/1.1"},
+                                   {"studio", "2.1"},
                                    {"interfaces", index},
                                    {"sha256", hashes},
                                    {"deviceDescriptor", "unavailable"},
@@ -330,7 +332,10 @@ bool unpack(const QByteArray& b, Bundle& sessions) {
         return false;
     auto manifest = QJsonDocument::fromJson(f.value("manifest.json")).object();
     auto list = manifest["interfaces"].toArray();
-    if (list.isEmpty() || list.size() > MaxSessions || manifest["schema"] != "playdenhid/1")
+    // 1.1 adds controls.json. Studio recomputes it, so its contents are never trusted.
+    auto schema = manifest["schema"].toString();
+    if (list.isEmpty() || list.size() > MaxSessions ||
+        (schema != "playdenhid/1" && schema != "playdenhid/1.1"))
         return false;
     auto hashes = manifest["sha256"].toObject();
     if (hashes.size() != f.size() - 1)
@@ -349,6 +354,8 @@ bool unpack(const QByteArray& b, Bundle& sessions) {
         for (auto name :
              {"reports.bin", "report.bin", "timing.json", "windows.pusb", "replay.hidlab"})
             allowed.insert(root + name);
+        if (schema != "playdenhid/1")
+            allowed.insert(root + "controls.json");
         for (auto name : {"vid", "pid", "version", "usagePage", "usage"}) {
             auto v = m[name].toInt(-1);
             if (v < 0 || v > 65535)
@@ -406,6 +413,47 @@ bool unpack(const QByteArray& b, Bundle& sessions) {
     sessions = std::move(result);
     return true;
 }
+// Coverage of both captures, and the controls only one of them moved.
+static QString coverage(const Session& a, const Session& b) {
+    auto ca = controls(a), cb = controls(b);
+    auto& oa = *ca.observer;
+    auto& ob = *cb.observer;
+    QString r = QString("\nThis capture:   %1\nOther capture:  %2")
+                    .arg(QString::fromStdString(hid::coverageText(oa.coverage())),
+                         QString::fromStdString(hid::coverageText(ob.coverage())));
+    if (a.descriptor != b.descriptor || oa.fields.size() != ob.fields.size())
+        return r;
+    QStringList onlyA, onlyB;
+    auto note = [&](const QString& name, bool a, bool b) {
+        if (a && !b)
+            onlyA.append(name);
+        else if (b && !a)
+            onlyB.append(name);
+    };
+    for (size_t i = 0; i < oa.fields.size(); i++) {
+        auto& f = oa.layout->inputs[i];
+        auto name = QString::fromStdString(hid::usageName(f.page, f.usage));
+        if (f.kind == hid::Kind::Button || f.kind == hid::Kind::Axis)
+            note(name, oa.fields[i].seen(), ob.fields[i].seen());
+        else if (f.kind == hid::Kind::Hat)
+            for (int d = 0; d < 8; d++)
+                note(QString("%1 %2°").arg(name).arg(d * 45), oa.hats[i] & (1 << d),
+                     ob.hats[i] & (1 << d));
+    }
+    for (size_t i = 0; i < oa.arrayButtons.size() && i < ob.arrayButtons.size(); i++)
+        note(QString::fromStdString(hid::usageName(9, oa.arrayButtons[i].usage)),
+             oa.arrayButtons[i].stat.high > 0, ob.arrayButtons[i].stat.high > 0);
+    auto list = [](QStringList names) {
+        if (names.size() > 12)
+            names = names.mid(0, 12) << "…";
+        return names.join(", ");
+    };
+    if (!onlyA.isEmpty())
+        r += "\nMoved only in this capture: " + list(onlyA);
+    if (!onlyB.isEmpty())
+        r += "\nMoved only in the other capture: " + list(onlyB);
+    return r;
+}
 QString compare(const Session& a, const Session& b) {
     if (a.vid != b.vid || a.pid != b.pid || a.page != b.page || a.usage != b.usage)
         return "Identity or usage differs. Check device mode.";
@@ -415,10 +463,12 @@ QString compare(const Session& a, const Session& b) {
                 : a.descriptor == b.descriptor                   ? "Descriptors equal"
                                                                  : "Descriptors differ";
     r += QString("\nReports %1 / %2\n").arg(a.frames.size()).arg(b.frames.size());
-    for (int i = 0; i < qMin(a.frames.size(), b.frames.size()); i++)
-        if (a.frames[i].bytes != b.frames[i].bytes)
-            return r + QString("First byte difference at report %1").arg(i + 1);
-    return r + (a.frames.size() == b.frames.size() ? "Identical observed input sequence"
-                                                   : "One sequence ends early");
+    int i = 0, n = qMin(a.frames.size(), b.frames.size());
+    while (i < n && a.frames[i].bytes == b.frames[i].bytes)
+        i++;
+    r += i < n ? QString("First byte difference at report %1").arg(i + 1)
+         : a.frames.size() == b.frames.size() ? QString("Identical observed input sequence")
+                                              : QString("One sequence ends early");
+    return r + coverage(a, b);
 }
 } // namespace usb
