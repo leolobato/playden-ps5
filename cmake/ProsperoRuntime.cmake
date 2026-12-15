@@ -57,6 +57,10 @@ target_include_directories(playden_runtime_publication_contract PUBLIC
 target_compile_features(playden_runtime_publication_contract PUBLIC cxx_std_17 PRIVATE c_std_11)
 
 if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
+    add_executable(usb_studio_test "${CMAKE_SOURCE_DIR}/tests/usb_studio_test.cpp")
+    target_compile_features(usb_studio_test PRIVATE cxx_std_17)
+    add_test(NAME usb_studio COMMAND usb_studio_test)
+
     add_executable(runtime_publication_contract_test
         "${CMAKE_SOURCE_DIR}/tests/runtime_publication_contract_test.cpp")
     target_link_libraries(runtime_publication_contract_test PRIVATE playden_runtime_publication_contract)
