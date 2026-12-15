@@ -232,7 +232,7 @@ class Studio : public QWidget {
             auto map = hid::directInput(l);
             auto live = std::make_shared<hid::Observer>(std::move(l));
             auto pass = hid::passthrough(reinterpret_cast<const uint8_t*>(s.descriptor.constData()),
-                                         size_t(s.descriptor.size()));
+                                         size_t(s.descriptor.size()), 0, s.vid, s.pid);
             QMetaObject::invokeMethod(
                 this,
                 [this, snap = std::make_shared<const hid::Observer>(*live), map, pass, meta = s] {

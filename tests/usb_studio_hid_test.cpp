@@ -30,8 +30,8 @@ static Bytes operator+(Bytes a, const Bytes& b) {
     return a;
 }
 static hid::Layout parse(const Bytes& b) { return hid::parse(b.data(), b.size()); }
-static hid::Passthrough check(const Bytes& b, unsigned packet = 0) {
-    return hid::passthrough(b.data(), b.size(), packet);
+static hid::Passthrough check(const Bytes& b, unsigned packet = 0, uint16_t vid = 0, uint16_t pid = 0) {
+    return hid::passthrough(b.data(), b.size(), packet, vid, pid);
 }
 static const hid::Field* field(const hid::Layout& l, uint16_t page, uint16_t usage) {
     for (auto& f : l.inputs)
@@ -303,7 +303,7 @@ int main() {
         {"id zero", hex("05010904a1018500 0930150026ff00750895018102c0"), 64, "Report ID outside 1 to 255"},
         {"id after input", hex("05010904a1010930150026ff007508950181028502 09318102c0"), 64, "Report ID after input without a report ID"},
         {"push", hex("05010904a101a4b40930150026ff00750895018102c0"), 64, "Uses Push or Pop"},
-        {"outside", hex("05010904a101c0 0930150026ff00750895018102"), 64, "Input item outside a collection"},
+        {"outside", hex("05010904a101c0 0930150026ff00750895018102"), 64, "Top-level application is not a joystick or game pad"},
         {"size zero", hex("05010904a1010930150026ff00750095018102c0"), 64, "Input field size outside 1 to 32 bits"},
         {"size 33", hex("05010904a1010930150026ff00752195018102c0"), 64, "Input field size outside 1 to 32 bits"},
         {"too long", hex("05010904a1010930150026ff007508960104 8102c0"), 1024, "Input report longer than 1024 bytes"},
@@ -312,6 +312,33 @@ int main() {
         {"stray end", hex("c0") + joystick, 64, "End Collection without a collection"},
         {"oversized", Bytes(4097, 0), 64, "Report descriptor longer than 4096 bytes"},
         // 8192 payload bits plus the ID byte: 1025 bytes, more than any endpoint carries.
+        // Rules from prospero-win 48a8b0a1: controller usages only, plain data fields.
+        {"pointer collection", hex("05010905a1010901a10009300931150026ff00750895028102c0c0"), 64, nullptr},
+        {"padding", hex("05010905a1010930150026ff007508950181027508950181 03c0"), 64, nullptr},
+        {"extended usage", hex("05010905a1010b30000100150026ff00750895018102c0"), 64, nullptr},
+        {"simulation and game pages", hex("05010905a101050209bb050509371500 26ff0075089502 8102c0"), 64, nullptr},
+        {"consumer usage", hex("05010905a101050c09e9150025017501950181027507810 3c0"), 64,
+         "Uses a usage on page 0x000C, which isn't a controller page"},
+        {"keyboard page", hex("05010905a1010507090415002501750195018102750781 03c0"), 64,
+         "Uses a usage on page 0x0007, which isn't a controller page"},
+        {"extended consumer", hex("05010905a1010be9000c00150025017501950181027507 8103c0"), 64,
+         "Uses a usage on page 0x000C, which isn't a controller page"},
+        {"system control", hex("05010905a1010980150025017501950181027507 8103c0"), 64,
+         "Uses Generic Desktop usage 0x0080, which isn't a controller control"},
+        {"pointer input", hex("05010905a1010901150025017508950181 02c0"), 64, "An input field uses the Pointer usage"},
+        {"nested pad", hex("05010905a101a1000905150025017508950181 02c0c0"), 64, "Nests a joystick or game pad usage"},
+        {"no usage", hex("05010905a101150026ff00750895018102c0"), 64, "An input field has no controller usage"},
+        {"array", hex("05010905a1010509190129081501250875089501 8100c0"), 64, "An input field is an array"},
+        {"nested application", hex("05010905a101a1010930150026ff00750895018102c0c0"), 64,
+         "Nested collection is not physical or logical"},
+        {"report collection", hex("05010905a101a1030930150026ff00750895018102c0c0"), 64,
+         "Nested collection is not physical or logical"},
+        {"open range", hex("05010905a1010509190115002501750195088102c0"), 64, "Usage range Playden can't follow"},
+        {"axes to dpad range", hex("05010905a10119302990150025017501950181027507 8103c0"), 64,
+         "Usage range Playden can't follow"},
+        {"wide page", hex("05010905a1010700000100 0930150026ff00750895018102c0"), 64, "Usage page above 0xFFFF"},
+        {"designator", hex("05010905a10139000930150026ff00750895018102c0"), 64,
+         "Uses item 0x39, which Playden doesn't accept"},
         {"numbered 1025", hex("05010904a10185010930150026ff007508960004 8102c0"), 1024,
          "Report 1 needs 1025 bytes, more than the endpoint's 1024-byte packets"},
     };
@@ -334,7 +361,13 @@ int main() {
             CHECK((unknown.result == hid::Passthrough::Skip) == (c.rule != nullptr));
     }
     auto open = check(radio);
-    CHECK(open.result == hid::Passthrough::Unchecked && open.largestReport == 19 && open.notChecked.size() == 4);
+    CHECK(open.result == hid::Passthrough::Unchecked && open.largestReport == 19 && open.notChecked.size() == 5);
+    // Device rules pw_usb_hid_open_all() and reserved() apply before the descriptor.
+    auto sony = check(radio, 64, 0x054c, 0x0ce6);
+    CHECK(sony.result == hid::Passthrough::Skip && sony.rule == "Sony devices are left to the PS5");
+    auto exempt = check(edgetx, 19, 0x1209, 0x4f54);
+    CHECK(exempt.result == hid::Passthrough::Unchecked && exempt.notChecked.size() == 2);
+    CHECK(check(edgetx, 19, 0x1209, 0x0001).notChecked.size() == 3);
     CHECK(check(Bytes()).result == hid::Passthrough::Skip);
     std::puts("usb_studio_hid: ok");
     return 0;

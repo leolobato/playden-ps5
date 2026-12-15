@@ -302,11 +302,11 @@ inline Layout parse(const uint8_t* p, size_t n) {
 // Would Playden pass this device through?
 //
 // Mirrors prospero-win wine/ps5/input/pw_usb_hid.c at the pin in
-// dependencies.lock.json (c7b67d92): reports() for the report descriptor and
-// find_interface() / pw_usb_hid_open() for the USB descriptors. Keep every rule in
-// this one function. The Playden host test usb_studio_hid (tests/usb_studio_hid_test.cpp
+// dependencies.lock.json (48a8b0a1): reports() for the report descriptor, and
+// pw_usb_hid_open_all(), find_interface() and reserved() for the device. Keep every
+// rule in this one function. The Playden host test usb_studio_hid (tests/usb_studio_hid_test.cpp
 // with tests/usb_studio_pw_contract.c) compiles the pinned pw_usb_hid.c and compares
-// verdicts, so it fails when prospero-win changes a rule.
+// verdicts, so it fails when prospero-win changes a descriptor rule.
 // ---------------------------------------------------------------------------
 enum { PwPacketMax = 1024, PwDescriptorMax = 4096 };
 struct Passthrough {
@@ -315,22 +315,37 @@ struct Passthrough {
     std::vector<std::string> notChecked; // rules the desktop could not run
     unsigned largestReport = 0;          // bytes, including any report ID
 };
+inline std::string hex4(unsigned v) {
+    char b[8];
+    std::snprintf(b, sizeof b, "%04X", v & 0xffff);
+    return b;
+}
+// Devices reserved() lets through even though the PS5 attached its own driver.
+inline bool pwDriverExempt(uint16_t vid, uint16_t pid) {
+    return (vid == 0x1209 && pid == 0x4f54) ||
+           (vid == 0xcafe && (pid == 0x4c10 || pid == 0x4c15 || pid == 0x4c20));
+}
 // packetSize: the interrupt IN endpoint's wMaxPacketSize, or 0 when unknown.
-inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetSize = 0) {
+// vid: 0 when the device is unknown (an imported capture without its IDs).
+inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetSize = 0,
+                               uint16_t vid = 0, uint16_t pid = 0) {
     Passthrough r;
     auto skip = [&](std::string why) {
         r.result = Passthrough::Skip;
         r.rule = std::move(why);
         return r;
     };
+    if (vid == 0x054c)
+        return skip("Sony devices are left to the PS5");
     if (!length)
         return skip("No report descriptor");
     if (length > PwDescriptorMax)
         return skip("Report descriptor longer than 4096 bytes");
     if (packetSize > PwPacketMax)
         return skip("Endpoint packets larger than 1024 bytes");
-    uint32_t page = 0, usage = 0, size = 0, count = 0, id = 0;
+    uint32_t page = 0, usage = 0, size = 0, count = 0, id = 0, minimum = 0;
     unsigned depth = 0, apps = 0, inputs = 0;
+    bool range = false, control = false, pointer = false;
     std::vector<uint32_t> bits(256, 0);
     for (size_t i = 0; i < length;) {
         unsigned tag = d[i++], n = tag & 3;
@@ -344,25 +359,61 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
         for (unsigned j = 0; j < n; j++)
             v |= uint32_t(d[i++]) << (8 * j);
         switch (tag & 0xfc) {
-        case 0x04: page = v; break;
+        case 0x04:
+            if (v > 0xffff)
+                return skip("Usage page above 0xFFFF");
+            page = v;
+            break;
         case 0x08:
+        case 0x18:
+        case 0x28: {
+            unsigned group = n == 4 ? v >> 16 : page, code = v & 0xffff;
             if (!depth) {
                 if (usage)
                     return skip("Two top-level usages before a collection");
-                if (v > 0xffff || page != 1)
+                if (group != 1 || (tag & 0xfc) != 0x08)
                     return skip("Top-level usage is not on the Generic Desktop page");
-                usage = v;
+                if (code != 4 && code != 5)
+                    return skip("Top-level application is not a joystick or game pad");
+                usage = code;
+            }
+            // Only controller controls: a game pad application could otherwise carry
+            // keys, consumer controls or system usages.
+            if (group == 1) {
+                if (code != 1 && code != 4 && code != 5 && !(code >= 0x30 && code <= 0x3e) &&
+                    !(code >= 0x90 && code <= 0x93))
+                    return skip("Uses Generic Desktop usage 0x" + hex4(code) + ", which isn't a controller control");
+            } else if (group != 2 && group != 4 && group != 5 && group != 9)
+                return skip("Uses a usage on page 0x" + hex4(group) + ", which isn't a controller page");
+            if (depth && group == 1 && code < 0x30) {
+                if (code != 1)
+                    return skip("Nests a joystick or game pad usage");
+                pointer = true;
+            } else
+                control = true;
+            if ((tag & 0xfc) == 0x18) {
+                if (range || (group == 1 && code < 0x30))
+                    return skip("Usage range Playden can't follow");
+                minimum = (group << 16) | code;
+                range = true;
+            } else if ((tag & 0xfc) == 0x28) {
+                if (!range || (minimum >> 16) != group || code < (minimum & 0xffff) ||
+                    (group == 1 && (minimum & 0xffff) <= 0x3e && code >= 0x90))
+                    return skip("Usage range Playden can't follow");
+                range = false;
             }
             break;
+        }
         case 0xa0:
             if (!depth) {
                 if (apps++)
                     return skip("More than one top-level collection");
                 if (v != 1)
                     return skip("Top-level collection is not an application");
-                if (usage != 4 && usage != 5)
+                if (!usage)
                     return skip("Top-level application is not a joystick or game pad");
-            }
+            } else if (v != 0 && v != 2)
+                return skip("Nested collection is not physical or logical");
             depth++;
             break;
         case 0xc0:
@@ -379,9 +430,22 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
                 return skip("Report ID after input without a report ID");
             id = v;
             break;
+        case 0x14: case 0x24: case 0x34: case 0x44: case 0x54: case 0x64:
+        case 0x90: case 0xb0: break; // ranges, units, output and feature
         case 0xa4:
         case 0xb4: return skip("Uses Push or Pop");
+        default: {
+            char text[8];
+            std::snprintf(text, sizeof(text), "0x%02X", tag);
+            return skip(std::string("Uses item ") + text + ", which Playden doesn't accept");
+        }
         case 0x80:
+            if (pointer)
+                return skip("An input field uses the Pointer usage");
+            if (!(v & 1) && !control)
+                return skip("An input field has no controller usage");
+            if (!(v & 1) && !(v & 2))
+                return skip("An input field is an array");
             if (!depth)
                 return skip("Input item outside a collection");
             if (!size || size > 32)
@@ -392,8 +456,12 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
             inputs++;
             break;
         }
-        if (!(tag & 0x0c))
-            usage = 0; // main items consume local usages
+        if (!(tag & 0x0c)) { // main items consume local usages
+            if (range)
+                return skip("Usage range Playden can't follow");
+            control = pointer = false;
+            usage = 0;
+        }
     }
     if (depth)
         return skip("A collection is not closed");
@@ -412,16 +480,19 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
                         (packetSize ? std::to_string(packetSize) + "-byte" : std::string("largest")) +
                         " packets");
     }
-    // find_interface() and pw_usb_hid_open() read these from the USB descriptors,
-    // which the desktop HID APIs don't expose.
-    r.notChecked = {"one USB configuration",
-                    "HID interface, alternate setting 0, no boot subclass or protocol",
+    // The desktop HID APIs don't expose the USB descriptors pw_usb_hid_open_all() and
+    // find_interface() read, nor whether the PS5 attaches its own driver.
+    r.notChecked = {"device class 0, HID or miscellaneous, with one configuration",
+                    "exactly one HID interface, alternate setting 0, no boot subclass or protocol",
                     "interrupt IN endpoint with 1 to 1024-byte packets"};
     if (packetSize)
         r.notChecked.pop_back();
     else
         r.notChecked.push_back("every report fits one endpoint packet (largest is " +
                                std::to_string(r.largestReport) + " bytes)");
+    if (!pwDriverExempt(vid, pid))
+        r.notChecked.push_back("the PS5 has no driver of its own on it (Playden skips driver-backed "
+                               "devices other than EdgeTX radios, 1209:4F54)");
     r.result = r.notChecked.empty() ? Passthrough::Pass : Passthrough::Unchecked;
     return r;
 }
@@ -612,11 +683,6 @@ inline std::string arrayTarget(const DirectInput& map, int item, int index) {
 // ---------------------------------------------------------------------------
 // Names for standard usages. Never device-specific, never typed by the player.
 // ---------------------------------------------------------------------------
-inline std::string hex4(unsigned v) {
-    char b[8];
-    std::snprintf(b, sizeof b, "%04X", v & 0xffff);
-    return b;
-}
 inline std::string usageName(uint16_t page, uint16_t usage) {
     if (page == 9)
         return "Button " + std::to_string(usage);

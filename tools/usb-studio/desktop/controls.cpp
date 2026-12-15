@@ -11,7 +11,7 @@ Controls controls(const Session& s) {
     auto l = layout(s);
     c.directInput = hid::directInput(l);
     c.passthrough = hid::passthrough(reinterpret_cast<const uint8_t*>(s.descriptor.constData()),
-                                     size_t(s.descriptor.size()));
+                                     size_t(s.descriptor.size()), 0, s.vid, s.pid);
     auto o = std::make_shared<hid::Observer>(std::move(l));
     for (auto& f : s.frames)
         o->feed(reinterpret_cast<const uint8_t*>(f.bytes.constData()), size_t(f.bytes.size()));
@@ -28,8 +28,8 @@ QString passthroughText(const Session& s, const hid::Passthrough& p) {
     else {
         text = p.result == hid::Passthrough::Pass
                    ? QString("Playden's USB passthrough would pass this device through.")
-                   : QString("The report descriptor meets Playden's USB passthrough rules. The "
-                             "USB interface and endpoint can't be checked here (largest report "
+                   : QString("The report descriptor meets Playden's USB passthrough rules. "
+                             "Some device rules can only be checked on the PS5 (largest report "
                              "%1 bytes).")
                          .arg(p.largestReport);
         text += " Games that read only XInput don't see a passed-through device.";
@@ -85,7 +85,7 @@ QJsonObject controlMap(const Session& s, const Controls& c) {
                                                                           : "descriptor-only"},
                      {"rule", str(p.rule)},
                      {"largestInputReport", int(p.largestReport)},
-                     {"mirrors", "prospero-win wine/ps5/input/pw_usb_hid.c c7b67d92"}};
+                     {"mirrors", "prospero-win wine/ps5/input/pw_usb_hid.c 48a8b0a1"}};
     QJsonArray notChecked;
     for (auto& r : p.notChecked)
         notChecked.append(str(r));
