@@ -1,90 +1,106 @@
 # Playden USB Studio
 
-This standalone x64 Windows diagnostic shows the HID input a Windows application can read.
-Use it on a PC to document a device or under Wine to check an existing HID bridge.
-The diagnostic cannot enable USB passthrough, see another program’s reads or confirm game compatibility.
+USB Studio records input from a selected USB HID controller on macOS, Windows or Linux.
+You can send **one .playdenhid file** to a maintainer. Normal play on PS5 does not depend
+on running this program.
 
-## Collect a report
+## Record a device
 
-1. Plug in the device and select its intended mode. Launch **Playden-USB-Studio.exe** as a normal user.
-2. Select a collection by product name and usage. Press **Refresh** after reconnecting.
-   If several entries look identical, disconnect the other devices first. The list number can change.
-3. Choose **Capture** and confirm. Leave the controls idle briefly, exercise each one,
-   hold and release combinations, then return to neutral. Choose **Stop** within 30 seconds.
-4. Choose **Save summary**. Include the device model, mode, firmware if known, Windows or
-   runtime kit version, and what you did when reporting a problem. Repeat for other relevant collections.
+1. Plug the device directly into the computer in the mode you use for the game.
+   For an original PC reference, run the native build for that computer.
+2. Select **Refresh**, choose the controller and click **Record input**. If several identical
+   receivers appear, disconnect the others first.
+3. Leave the controls idle briefly. Move each axis through its full range, press and release
+   each button, try combinations and return to neutral. Click **Stop** within 60 seconds.
+   Captures also end on disconnect. The report counter includes repeated values.
+4. To include another interface or mode, record it separately in the same window.
+   Inspect each entry in the capture list. **Remove** excludes an entry from the package.
+5. Click **Create diagnostic package**. Save the file and send that single file along with
+   a description of the device, firmware, mode and symptom.
 
-The summary includes public identifiers, input capabilities, observation counts, timing and errors.
-It omits product strings, paths, serials and input history. Nothing uploads automatically.
-**Save trace** creates a separate sensitive file. Inspect it before sharing. Capture can
-continue while another app has focus. Avoid typing or using other functions of the receiver.
-Vendor reports can include private data, even when the device identifies as a controller.
+Everything stays local until you share it. The file contains all listed captures, raw report
+bytes and available report descriptors. It omits USB serial fields, strings and local paths.
+Vendor-defined bytes may still reveal sensitive information. Avoid typing or using other
+functions on the same receiver during capture. Review the report data before sharing.
 
-## What the results mean
+Studio lists USB gamepad, joystick, multi-axis, simulation, sport and game usages.
+Vendor collections are hidden unless you opt in under Advanced. Studio excludes vendor paths
+when the same VID/PID advertises a keyboard, mouse or other protected collection.
+Paths that also advertise system input are excluded. Recording uses HIDAPI in shared mode
+on macOS and the hidraw backend on Linux. If access fails, check the selected mode and OS
+permissions. Do not grant blanket access to all input devices.
 
-- The picker enumerates Raw Input HID collections for joysticks, gamepads, multi-axis controllers,
-  simulation, sport, game and vendor usage pages. Windows may expose devices on other transports too.
-  Keyboard, mouse and consumer control collections are excluded. The list is broader than PS5 support.
-- **HID ReadFile** counts shared, overlapped reads. **Raw Input** counts the individual reports
-  from the selected handle, including batches. Each is a separate observation of input.
-  Never add the two counts together. An inaccessible stream can have an error while the other works.
-- **DirectInput** requires a matching device path. The app records the initial joystick state
-  and subsequent changes. A held button can generate many HID reports and one state change.
-  A missing path match is inconclusive. The app never falls back to the first VID/PID match.
-- Gaps use local observation times. Windows can batch events and resizing the window can delay
-  processing. A long gap alone cannot establish dropped USB transfers or end-to-end delay.
-- The tool sends no output or feature reports. A device needing initialization may remain silent.
-  The reported layout uses Windows capabilities. The original USB descriptor is unavailable here.
+## Inspect a package
 
-## Compare repeatable captures
+Open a saved package with **Open package**. The latest input preview decodes simple joystick
+and gamepad fields. The reports tab displays the last 100 events, up to 64 bytes each.
+The full file preserves the captured data, including the OS version. **Compare** checks payloads in sequence order.
+A different start time or hand gesture can produce differences without any packet loss.
+The timestamps measure delivery to Studio. They cannot establish end-to-end USB latency.
 
-Use **Compare files** with two full traces from the same mode and deterministic input sequence.
-For a PS5 comparison the runtime kit must already expose the device to Wine. Run the same executable
-in the relevant bottle. Integrated Playden setup and automatic transfer are separate work.
+For Windows-specific Raw Input, ReadFile and DirectInput tests in Wine, keep the separate
+[small Win32 diagnostic](WINDOWS-PROBE.md). Studio can import its PUSB1 files. It retains
+the original recording, prefers ReadFile over Raw Input and removes the Windows zero prefix
+on unnumbered reports. CrossOver can expose a translated device layout.
 
-Studio compares ordered buffers within each API, including Windows framing and repeated values.
-It reports the first observable difference, which can occur after an actual loss among repeated packets.
-A different layout, framing, DirectInput axis order or capture start point deserves inspection.
-Compare manual gestures qualitatively. The trace is an observation at the API boundary.
-It cannot serve as a complete clone of a USB device.
+## Format and physical replay
 
-For scripts, redirect stdout and wait for the GUI executable to exit.
+A .playdenhid file is a stored ZIP. Version 1 uses fixed paths, uncompressed entries and a SHA-256 manifest.
+Do not repackage it. The manifest includes interface metadata, provenance, SHA-256 digests
+and reasons for unavailable data. Checksums detect corruption and do not authenticate a sender.
+Each interfaces/N/ directory contains the following files where available.
 
-```bat
-start /wait "" Playden-USB-Studio.exe --compare reference.pusb observed.pusb > comparison.txt
-```
+| Entry | Contents |
+| --- | --- |
+| reports.bin | Repeated little-endian uint32 microsecond offset, uint16 byte count and HID input bytes |
+| timing.json | Count, duration, p99 and maximum observed gap |
+| report.bin | Report descriptor supplied by macOS or Linux, or reconstructed on Windows |
+| windows.pusb | Original file for legacy imports only |
+| replay.hidlab | Validated input-only fixture for HID Lab 0.2 |
 
-Exit 0 means at least one stream matched with no observed differences. Other streams can still be
-inconclusive. Exit 1 indicates a layout or sequence difference, 2 an invalid file or argument,
-and 3 no comparable stream. Compare files only from trusted sources.
+The desktop HID backend does not expose complete USB device or configuration descriptors.
+Unavailable data stays explicit. A package can reproduce observed input, without recreating a
+vendor driver, device authentication, arbitrary feature transactions or audio. A controller
+may require additional investigation. Up to eight captures fit in a 32 MiB package.
+Each capture is limited to 100,000 events, 8 MiB of decoded data and 8 KiB per event.
 
-### PUSB1 format
-
-ASCII, single spaces, LF line endings. The header contains the magic, Wine flag, VID/PID/page/usage,
-layout, DirectInput objects, elapsed microseconds, limit and removal flags, three error codes and
-event count. The identifiers and capability fields are hexadecimal. A dash means unavailable.
-Layout starts with input/output/feature byte lengths and button/value cap counts. Comma-separated
-input entries carry report ID, usage page, usage bounds and link collection. Value entries add bit
-width, count, logical bounds and absolute flag. DirectInput entries give offsets and usages for
-available axes and hats. Each event line contains elapsed microseconds, API index (0 ReadFile,
-1 Raw Input, 2 DIJOYSTATE2) and uppercase hexadecimal bytes. Limits are 8 KiB per event, 100,000
-events, 8 MiB total decoded data and 20 MiB per file. A capture reaching capacity is inconclusive.
-
-## Build and verify
-
-Use MinGW-w64 with C++17 and a SHA-256 command on macOS or Linux. Run from the repository root.
+Maintainers can extract a single replay file without installing a second desktop tool.
 
 ```sh
-tools/usb-studio/build.sh
-cmake --build --preset homebrew-host --target usb_studio_test
-ctest --preset homebrew-host -R '^usb_studio$' --output-on-failure
+unzip -p sample.playdenhid interfaces/0/replay.hidlab > sample.hidlab
 ```
 
-The host preset must already be configured. Building the Windows executable alone requires no PS5 SDK.
-The release files are in `build/usb-studio/`. Attach the executable and its SHA-256 file together.
-The script produces an unsigned binary. Recompute the digest after any separate signing step.
+Copy it to SD Card/apps_data/hid_lab/ and select **Imported devices** on the Flipper.
+Check the filename, then press OK to attach. After Configured, press OK to replay once.
+The lab identity is CAFE:4C20. A synthetic vendor replay preserves fixed-length bytes only.
+It cannot prove that the original controller will enumerate. A reconstructed fixture can omit
+output and feature items or a physical pointer usage. For Windows numbered reports, Studio
+trims only verified zero padding beyond a known report length in replay. Legacy imports
+without descriptors retain any padding. The package keeps the original observations. Unsupported or variable layouts
+remain available for offline analysis even when the package has no Flipper fixture.
 
-Run `Playden-USB-Studio.exe --smoke-test` to initialize the controls, enumerate devices and check
-the codec without starting a capture. Before distribution, exercise a real device on Windows,
-test unplug during capture, confirm an unrelated collection is excluded and compare a known sequence
-with one missing report. Check the same build under the target version of the runtime kit separately.
+HLB1 uses a 12-byte header with magic, layout provenance byte (0 captured, 1 reconstructed,
+2 synthetic), descriptor length byte, little-endian uint16 count and little-endian CRC32 over
+the first eight bytes and body. The body starts with the descriptor, followed by little-endian
+uint16 elapsed milliseconds, byte count and payload for each event. The Flipper parser shares
+desktop/fixture.h with hid-lab/flipper/fixture.h. Keep the two copies identical.
+The limits are 255 descriptor bytes, 16 input IDs, 64 bytes per packet and 30,000 events.
+
+## Build the desktop app
+
+Use CMake 3.22+, a C++17 compiler and Qt 6.4+ Widgets. Linux also needs pkg-config and libudev
+development headers. Windows needs a compiler matching the Qt distribution. The standalone
+build fetches hash-pinned HIDAPI 0.15.0. No console SDK is needed.
+
+```sh
+cmake -S tools/usb-studio -B build/studio -DCMAKE_BUILD_TYPE=Release
+cmake --build build/studio --config Release
+ctest --test-dir build/studio -C Release --output-on-failure
+```
+
+Set CMAKE_PREFIX_PATH to the Qt installation if needed. For an optional end-to-end import
+test, configure with -DSTUDIO_RADIO_PACKAGE=/absolute/path/to/radio.playdenhid using the
+415-report Radio recording. The smoke test enumerates devices without starting a recording.
+Use macdeployqt or windeployqt with the matching Qt version before distributing a build.
+The Linux executable requires the matching Qt runtime and udev. Keep Qt dynamically linked
+and include dependency notices with redistributable builds.

@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+#include <QtCore>
+
+namespace usb {
+constexpr int MaxFile = 32 * 1024 * 1024, MaxRecords = 100000, MaxSessions = 8, MaxInput = 8192;
+struct Frame {
+    quint32 us;
+    QByteArray bytes;
+};
+struct Session {
+    quint16 vid = 0, pid = 0, page = 0, usage = 0, version = 0;
+    int interfaceNumber = -1;
+    QString platform, source = "unavailable", status;
+    QByteArray descriptor, legacy;
+    QList<Frame> frames;
+    qsizetype bytes = 0;
+    bool add(quint32 us, QByteArray payload);
+    QString identity() const;
+    QString stats() const;
+};
+using Bundle = QList<Session>;
+bool eligible(quint16 page, quint16 usage, bool vendor = false);
+// macOS also lists an unnamed physical collection on the gamepad path.
+inline bool blocksPath(quint16 page, quint16 usage, bool vendor = false) {
+    return !(page == 1 && usage == 0) && !eligible(page, usage, vendor);
+}
+QByteArray fixture(const Session&, QString& reason);
+QByteArray pack(const Bundle&);
+bool unpack(const QByteArray&, Bundle&);
+QString preview(const QByteArray& descriptor, const QByteArray& report);
+QString compare(const Session&, const Session&);
+} // namespace usb
