@@ -242,6 +242,17 @@ std::vector<SettingDefinition> BuildCatalogue() {
                           "For games that show PlayStation buttons. Games that only read Xbox controllers see none."},
                          {"keyboard", "Keyboard and mouse mapping", "Buttons send keys and mouse clicks."}},
                         "xinput"));
+  {
+    auto usb = Choice("usb_controllers", "USB controllers",
+                      "Connect USB joysticks before starting the game. Restart after reconnecting. "
+                      "Games that only read Xbox controllers (XInput) won’t see these devices.",
+                      "", G::kControls,
+                      {{"off", "Off", "Leave USB controllers with the PS5."},
+                       {"on", "On", "Read up to four compatible devices. PS5 pads and some third-party gamepads are skipped."}},
+                      "off", 1, ApplyMode::kGameClosed);
+    usb.since = "0.14.0";
+    list.push_back(std::move(usb));
+  }
   // What each DualSense input sends (runtime/controller_layout.h): the runtime kit's input-map lines joined by ';'.
   // While one is set and the runtime kit reads it, it replaces the preset, the buttons and the pointer stick; Touchpad
   // hold still swaps to its menu controls and back.
@@ -820,6 +831,8 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
   if (id == "subpage_fixes" && !kit.subpage_fixes)
     return kit.subpage_fixes_needs_update ? kAppliesAfterKitUpdate
                                           : "Needs a newer runtime kit with the memory fault fixes.";
+  if (id == "usb_controllers" && !kit.usb_hid)
+    return kit.usb_hid_needs_update ? kAppliesAfterKitUpdate : "Needs a newer runtime kit.";
   if (id == "syscall_dispatch" && !kit.syscall_dispatch)
     return kit.syscall_dispatch_needs_update ? kAppliesAfterKitUpdate : "Needs a newer runtime kit.";
   if (id == "network_adapters") {
@@ -1298,6 +1311,22 @@ std::string EnvironmentRefusal(std::string_view name) {
 
 }  // namespace
 
+static bool ValidUsbSelection(std::string_view text) {
+  if (text == "auto") return true;
+  std::set<std::string> seen;
+  for (;;) {
+    const auto pair = text.substr(0, 9);
+    if (pair.size() != 9 || pair[4] != ':' ||
+        pair.substr(0, 4).find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos ||
+        pair.substr(5).find_first_not_of("0123456789abcdefABCDEF") != std::string_view::npos ||
+        !seen.insert(EnvironmentNameUpper(pair)).second || seen.size() > 4)
+      return false;
+    if (text.size() == 9) return true;
+    if (text[9] != ',') return false;
+    text.remove_prefix(10);
+  }
+}
+
 bool ValidateSettingValue(const GameRecipe& recipe, std::string_view id, std::string_view value, std::string* reason) {
   const auto fail = [&](std::string why) {
     if (reason) *reason = std::move(why);
@@ -1358,6 +1387,8 @@ bool ValidateSettingValue(const GameRecipe& recipe, std::string_view id, std::st
           !IsProsperoHudDebugEnvEntry(name, item) && !IsBottleEnvironmentEntry(name, item) &&
           !IsWindowsEnvironmentEntry(name, item))
         return fail(EnvironmentRefusal(name));
+      if (EnvironmentNameUpper(name) == "PW_USB_HID" && (name != "PW_USB_HID" || !ValidUsbSelection(item)))
+        return fail("Use PW_USB_HID=auto or up to four different VID:PID pairs separated by commas.");
       // Windows compares variable names without case.
       if (!names.insert(EnvironmentNameUpper(name)).second) return fail(std::string(name) + " appears twice");
       if (++count > kProsperoMaxEnvironmentEntries) return fail("at most 8 variables");
@@ -1458,6 +1489,73 @@ bool XnaOnOpenGl(const GameRecipe& recipe, const std::string& graphics) {
 }
 }  // namespace
 
+// Use the publication rules when checking a USB choice before saving it.
+static bool ProfileEnvironment(const EffectiveSettings& settings, bool denuvo, bool owns_hud,
+                               std::string& environment_entries, std::string& lines, std::string* reason) {
+  const auto fail = [&](const std::string& why) {
+    if (reason) *reason = why;
+    return false;
+  };
+  const auto& environment = settings.values.at("environment");
+  if (environment.available) {
+    std::string why;
+    if (!WithPixelShaderEnvironment(environment.value, settings.pixel_shader_waves, settings.profile_version == 2,
+                                    settings.environment_as_debug_env, &environment_entries, &why))
+      return fail(why);
+  }
+  const auto& usb = OptionalValue(settings, "usb_controllers");
+  if (!usb.available) environment_entries = WithoutUsbHid(environment_entries);
+  // Memory fault fixes On: PW_SUBPAGE_FIXES=1 first in [debug] env, so the entry cap never drops it. The row is
+  // unavailable when Environment variables set the name, which then go as typed.
+  const auto& subpage_fixes = OptionalValue(settings, "subpage_fixes");
+  if (subpage_fixes.available && subpage_fixes.value == "on" && settings.debug_env_lines)
+    environment_entries = "PW_SUBPAGE_FIXES=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
+  // DRM system calls On, or Automatic for a game known to use Denuvo (ProfileTarget::denuvo): PW_SYSCALL_DISPATCH=1 first in [debug]
+  // env the same way.
+  const auto& syscall_dispatch = OptionalValue(settings, "syscall_dispatch");
+  if (syscall_dispatch.available && settings.debug_env_lines &&
+      (syscall_dispatch.value == "on" || (syscall_dispatch.value == "auto" && denuvo)))
+    environment_entries = "PW_SYSCALL_DISPATCH=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
+  if (usb.available && usb.value == "on")
+    environment_entries = "PW_USB_HID=auto" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
+  const bool uses_usb = EnvironmentSetsName(environment_entries, "PW_USB_HID");
+
+  if (!environment_entries.empty() && settings.debug_env_lines) {
+    // [debug] env = NAME=value, one line per variable; names the runtime does not take are left out, and so are
+    // names that go to [environment] on a kit that reads it.
+
+    std::size_t start = 0, count = 0;
+    const auto& entries = environment_entries;
+    while (start <= entries.size()) {
+      const auto end = std::min(entries.find(';', start), entries.size());
+      std::string entry = entries.substr(start, end - start);
+      start = end + 1;
+      const auto equals = entry.find('=');
+      if (equals == std::string::npos) continue;
+      std::string name = entry.substr(0, equals), item = entry.substr(equals + 1);
+      while (!name.empty() && name.front() == ' ') name.erase(0, 1);
+      while (!name.empty() && name.back() == ' ') name.pop_back();
+      while (!item.empty() && item.front() == ' ') item.erase(0, 1);
+      while (!item.empty() && item.back() == ' ') item.pop_back();
+      if (!settings.environment_as_debug_env && IsProsperoEnvironmentEntry(name, item)) continue;
+      if (name == "DXVK_FRAME_RATE" && FrameLimitOwnsCap(settings)) continue;
+      // DXVK's and Mesa's own HUDs, for debugging: only where the runtime kit's overlay keeps show_fps false.
+      const bool backend_hud = settings.display_hud && IsProsperoHudDebugEnvEntry(name, item);
+      if (!IsProsperoDebugEnvEntry(name, item) && !backend_hud) continue;
+      // The title refuses a profile that sets the driver's own variables while [display] sets them.
+      if (owns_hud && (name.rfind("PW_FRAMEGEN", 0) == 0 || name == "PW_HUD"))
+        continue;
+      if (count == kProsperoMaxDebugEnvEntries) {
+        if (uses_usb) return fail("USB controllers need a free debug environment entry. Remove an environment variable.");
+        continue;
+      }
+      lines += "env = " + name + "=" + item + "\n";
+      ++count;
+    }
+  }
+  return true;
+}
+
 bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* preset,
                             const std::map<std::string, std::string>& overrides, const KitCapabilities& kit,
                             EffectiveSettings* settings, SettingsError* error) {
@@ -1512,7 +1610,7 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   out.graphics = out.values["graphics"].value;
   out.display_hud = kit.display_hud && (out.graphics == "dxvk" || out.graphics == "opengl");
   out.environment_as_debug_env = !kit.environment && kit.opengl_zink;
-  out.debug_env_lines = kit.opengl_zink;
+  out.debug_env_lines = kit.opengl_zink || kit.usb_hid;
   out.environment_section = kit.environment;
   out.profile_version = kit.profile_version_2 ? 2 : 1;
   out.long_profile = kit.launch_arguments_4096;
@@ -1851,6 +1949,12 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
       return fail("environment", std::string(name) + (needs_update ? " needs the game's runtime kit update"
                                                                     : " needs a newer runtime kit"));
     };
+    if (names("PW_USB_HID")) {
+      auto& usb = out.values.at("usb_controllers");
+      if (ChosenValue(usb) == "on") return fail("usb_controllers", "Remove PW_USB_HID before turning on USB controllers.");
+      usb.shown = "on";
+      if (usb.available) usb.reason = "Environment variables set PW_USB_HID. Choose this row to turn it off.";
+    }
     if (names("WINE_LARGE_ADDRESS_AWARE") && !kit.large_address_aware)
       return refuse("WINE_LARGE_ADDRESS_AWARE", kit.large_address_aware_needs_update);
     if (names("PW_NSIPROXY_DISABLE") && !kit.nsiproxy_switch)
@@ -1953,6 +2057,17 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
       return fail("dll_overrides", "library overrides are too long to add AMD GPU Services");
   }
 
+  const auto& usb = out.values.at("usb_controllers");
+  if (usb.available && (usb.value == "on" || !usb.shown.empty())) {
+    const auto& overlay = out.values.at("performance_overlay");
+    const auto& framegen = OptionalValue(out, "framegen");
+    const bool owns_hud = (framegen.available && framegen.value != "off") ||
+                          (overlay.available && overlay.value == "on" && (out.display_hud || out.vkd3d_proton));
+    std::string entries, lines, why;
+    // Automatic dispatch can become necessary after executable selection or a store refresh.
+    // Reserve its entry while saving. Publication only emits it for a Denuvo launch.
+    if (!ProfileEnvironment(out, true, owns_hud, entries, lines, &why)) return fail("usb_controllers", why);
+  }
   *settings = std::move(out);
   return true;
 }
@@ -2259,59 +2374,14 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
   if (value("logging") == "input") text += std::string("\n[debug]\nwinedebug = ") + kInputWinedebug + "\n";
 
   const auto& environment = settings.values.at("environment");
-  // The player's variables, with the one Pixel shaders sets (none for the driver's default).
-  std::string environment_entries;
-  if (environment.available) {
-    std::string why;
-    if (!WithPixelShaderEnvironment(environment.value, settings.pixel_shader_waves, settings.profile_version == 2,
-                                    settings.environment_as_debug_env, &environment_entries, &why))
-      return fail(why);
-  }
-  // Memory fault fixes On: PW_SUBPAGE_FIXES=1 first in [debug] env, so the entry cap never drops it. The row is
-  // unavailable when Environment variables set the name, which then go as typed.
-  const auto& subpage_fixes = OptionalValue(settings, "subpage_fixes");
-  if (subpage_fixes.available && subpage_fixes.value == "on" && settings.debug_env_lines)
-    environment_entries = "PW_SUBPAGE_FIXES=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
-  // DRM system calls On, or Automatic for a game known to use Denuvo (ProfileTarget::denuvo): PW_SYSCALL_DISPATCH=1 first in [debug]
-  // env the same way.
-  const auto& syscall_dispatch = OptionalValue(settings, "syscall_dispatch");
-  if (syscall_dispatch.available && settings.debug_env_lines &&
-      (syscall_dispatch.value == "on" || (syscall_dispatch.value == "auto" && target.denuvo)))
-    environment_entries = "PW_SYSCALL_DISPATCH=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
-  bool debug_env = false;
-  if (!environment_entries.empty() && settings.debug_env_lines) {
-    // [debug] env = NAME=value, one line per variable; names the runtime does not take are left out, and so are
-    // names that go to [environment] on a kit that reads it.
-    std::string lines;
-    std::size_t start = 0, count = 0;
-    const auto& entries = environment_entries;
-    while (start <= entries.size()) {
-      const auto end = std::min(entries.find(';', start), entries.size());
-      std::string entry = entries.substr(start, end - start);
-      start = end + 1;
-      const auto equals = entry.find('=');
-      if (equals == std::string::npos) continue;
-      std::string name = entry.substr(0, equals), item = entry.substr(equals + 1);
-      while (!name.empty() && name.front() == ' ') name.erase(0, 1);
-      while (!name.empty() && name.back() == ' ') name.pop_back();
-      while (!item.empty() && item.front() == ' ') item.erase(0, 1);
-      while (!item.empty() && item.back() == ' ') item.pop_back();
-      if (!settings.environment_as_debug_env && IsProsperoEnvironmentEntry(name, item)) continue;
-      if (name == "DXVK_FRAME_RATE" && FrameLimitOwnsCap(settings)) continue;
-      // DXVK's and Mesa's own HUDs, for debugging: only where the runtime kit's overlay keeps show_fps false.
-      const bool backend_hud = settings.display_hud && IsProsperoHudDebugEnvEntry(name, item);
-      if ((!IsProsperoDebugEnvEntry(name, item) && !backend_hud) || count == kProsperoMaxDebugEnvEntries) continue;
-      // The title refuses a profile that sets the driver's own variables while [display] sets them.
-      if ((display_framegen || fps_counter || kit_hud) && (name.rfind("PW_FRAMEGEN", 0) == 0 || name == "PW_HUD"))
-        continue;
-      lines += "env = " + name + "=" + item + "\n";
-      ++count;
-    }
-    if (!lines.empty()) {
-      const bool open = text.find("\n[debug]\n") != std::string::npos;
-      text += (open ? "" : "\n[debug]\n") + lines;
-      debug_env = true;
-    }
+  std::string environment_entries, debug_lines, environment_error;
+  if (!ProfileEnvironment(settings, target.denuvo, display_framegen || fps_counter || kit_hud,
+                          environment_entries, debug_lines, &environment_error))
+    return fail(environment_error);
+  const bool debug_env = !debug_lines.empty();
+  if (debug_env) {
+    const bool open = text.find("\n[debug]\n") != std::string::npos;
+    text += (open ? "" : "\n[debug]\n") + debug_lines;
   }
   // CPU cores: WINE_CPU_TOPOLOGY in [environment], unless Environment variables set it already.
   const auto& cores = OptionalValue(settings, "cpu_topology");
@@ -5531,6 +5601,7 @@ KitCapabilities KitCapabilitiesFromManifest(const std::vector<std::string>& capa
   kit.launch_arguments_4096 = has(kKitLaunchArguments4096);
   kit.large_address_aware = has(kKitLargeAddressAware);
   kit.nsiproxy_switch = has(kKitNsiproxySwitch);
+  kit.usb_hid = has(kKitUsbHid);
   kit.syscall_dispatch = has(kKitSyscallDispatch);
   kit.environment_file_budgets = has(kKitEnvironmentFileBudgets);
   kit.registry = bottle_access;
@@ -5640,6 +5711,10 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
   if (lacks({0, 33}) && kit.subpage_fixes) {
     kit.subpage_fixes = false;
     kit.subpage_fixes_needs_update = true;
+  }
+  if (lacks({0, 46}) && kit.usb_hid) {
+    kit.usb_hid = false;
+    kit.usb_hid_needs_update = true;
   }
   // Kit 0.41 is the first with syscall-dispatch (Wine 1053).
   if (lacks({0, 41}) && kit.syscall_dispatch) {
@@ -5794,6 +5869,43 @@ void CarryLayoutMode(const EffectiveSettings& settings, std::map<std::string, st
 
 }  // namespace
 
+std::string UsbHidSelection(std::string_view entries) {
+  return EnvironmentValueOf(entries, "PW_USB_HID");
+}
+
+std::string WithoutUsbHid(std::string_view entries) {
+  std::string kept;
+  const auto original = entries;
+  bool removed = false;
+  while (!entries.empty()) {
+    const auto end = entries.find(';');
+    auto entry = entries.substr(0, end);
+    auto name = entry.substr(0, entry.find('='));
+    while (!name.empty() && name.front() == ' ') name.remove_prefix(1);
+    while (!name.empty() && name.back() == ' ') name.remove_suffix(1);
+    if (EnvironmentNameUpper(name) == "PW_USB_HID") {
+      removed = true;
+    } else if (!entry.empty()) {
+      if (!kept.empty()) kept += ';';
+      kept += entry;
+    }
+    if (end == std::string_view::npos) break;
+    entries.remove_prefix(end + 1);
+  }
+  return removed ? kept : std::string(original);
+}
+
+static void RemoveLocalUsb(GameRecipe& shared) {
+  shared.locked.erase("usb_controllers");
+  auto env = shared.defaults.find("environment");
+  if (env == shared.defaults.end() || !EnvironmentSetsName(env->second, "PW_USB_HID")) return;
+  env->second = WithoutUsbHid(env->second);
+  if (env->second.empty()) {
+    shared.locked.erase("environment");
+    shared.defaults.erase(env);
+  }
+}
+
 CommunityRecipe BuildCommunityRecipe(const GameRecipe& recipe, const EffectiveSettings& settings, const GameRef& game,
                                      std::string game_name, std::string made_on) {
   CommunityRecipe out;
@@ -5843,6 +5955,7 @@ CommunityRecipe BuildCommunityRecipe(const GameRecipe& recipe, const EffectiveSe
   shared.registry = recipe.registry;
   shared.ini = recipe.ini;
   shared.requirements = recipe.requirements;
+  RemoveLocalUsb(shared);
   out.status = "untested";
   return out;
 }
@@ -5853,8 +5966,8 @@ bool IsProgramRow(std::string_view id) {
 }
 
 bool IsPersonalSettingRow(std::string_view id) {
-  return id == "extra_arguments" || id == "start_check" || id == "logging" || id == "performance_overlay" ||
-         id == "overlay_detail" || id == "steam_sign_in" || id == "game_invites" || id == "locale";
+  return id == "usb_controllers" || id == "extra_arguments" || id == "start_check" || id == "logging" ||
+         id == "performance_overlay" || id == "overlay_detail" || id == "steam_sign_in" || id == "game_invites" || id == "locale";
 }
 
 CommunityRecipe BuildSettingsOnlyRecipe(const CommunityRecipe& base, const EffectiveSettings& before,
@@ -5895,6 +6008,7 @@ CommunityRecipe BuildSettingsOnlyRecipe(const CommunityRecipe& base, const Effec
     shared.defaults[definition.id] = ChosenValue(found_after->second);
   }
   CarryLayoutMode(after, &shared.defaults);
+  RemoveLocalUsb(shared);
   out.status = "untested";
   return out;
 }

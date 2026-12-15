@@ -179,7 +179,7 @@ int main(int argc, char** argv) {
         "steam_features", "steam_sign_in", "game_invites", "epic_sign_in", "ubisoft_connect", "ea_app",
         "resolution", "refresh", "frame_limit", "framegen", "vsync", "performance_overlay", "overlay_detail", "scaling",
         "window_view",
-        "controller", "controller_layout", "controller_preset", "touchpad_hold", "touchpad_hold_layout",
+        "controller", "usb_controllers", "controller_layout", "controller_preset", "touchpad_hold", "touchpad_hold_layout",
         "touchpad_hold_controller",
         "pointer_stick", "pointer_speed", "rumble",
         "volume", "microphone",
@@ -1468,6 +1468,10 @@ int main(int argc, char** argv) {
     CHECK(profile.text.find("PW_USB_HID") == std::string::npos);
     CHECK(BuildEffectiveSettings(hl2, nullptr, {{"environment", "PW_USB_HID=1209:4F54"}}, debug_kit, &settings, &error));
     CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
+    CHECK(profile.text.find("PW_USB_HID") == std::string::npos);
+    debug_kit.usb_hid = true;
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {{"environment", "PW_USB_HID=1209:4F54"}}, debug_kit, &settings, &error));
+    CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
     CHECK(profile.text.find("\n[debug]\nenv = PW_USB_HID=1209:4F54\n") != std::string::npos);
     CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
   }
@@ -1954,6 +1958,58 @@ int main(int argc, char** argv) {
         CHECK(profile.text.find("PW_SUBPAGE_FIXES") == std::string::npos);
         CHECK(!KitForTitleRuntime(fixes, false, KitVersion{0, 32}).subpage_fixes);
         CHECK(KitForTitleRuntime(fixes, false, KitVersion{0, 33}).subpage_fixes);
+      }
+      {
+        const auto usb = KitCapabilitiesFromManifest({kKitEnvironment, kKitOpenGLZink, "usb-hid"}, true);
+        const auto older = KitCapabilitiesFromManifest({kKitEnvironment, kKitOpenGLZink}, true);
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {}, usb, &settings, &error));
+        CHECK(settings.values.at("usb_controllers").value == "off");
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("PW_USB_HID") == std::string::npos);
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"usb_controllers", "on"}}, older, &settings, &error));
+        CHECK(!settings.values.at("usb_controllers").available);
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"usb_controllers", "on"}},
+                                     KitForTitleRuntime(usb, false, KitVersion{0, 45}), &settings, &error));
+        CHECK(settings.values.at("usb_controllers").waits_for_update);
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("PW_USB_HID") == std::string::npos);
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"usb_controllers", "on"}}, usb, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("env = PW_USB_HID=auto\n") != std::string::npos);
+        auto ref = playden::GameRef::Steam(220);
+        CHECK(!BuildCommunityRecipe(pe64, settings, ref, "Controller").recipe.defaults.count("usb_controllers"));
+        const std::string filter = "PW_USB_HID=1209:4F54,CAFE:4c10,0001:0002,abcd:9876";
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"environment", "DXVK_TEST=1; " + filter}}, usb, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("env = " + filter + "\n") != std::string::npos);
+        CHECK(TitleTakes(profile.text));
+        CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
+        const auto share = BuildCommunityRecipe(pe64, settings, ref, "Controller");
+        CHECK(share.recipe.defaults.at("environment") == "DXVK_TEST=1");
+        CHECK(!BuildEffectiveSettings(pe64, nullptr, {{"usb_controllers", "on"}, {"environment", filter}},
+                                      usb, &settings, &error));
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"environment", filter}},
+                                     KitForTitleRuntime(usb, false, KitVersion{0, 45}), &settings, &error));
+        CHECK(settings.values.at("environment").value == filter);
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason));
+        CHECK(profile.text.find("PW_USB_HID") == std::string::npos);
+        const auto debug_only = KitCapabilitiesFromManifest({kKitOpenGLZink, "usb-hid"}, true);
+        CHECK(!BuildEffectiveSettings(pe64, nullptr, {{"usb_controllers", "on"},
+                                      {"environment", "DXVK_A=1;DXVK_B=2;DXVK_C=3;DXVK_D=4;DXVK_E=5"}},
+                                      debug_only, &settings, &error));
+        CHECK(error.setting_id == "usb_controllers");
+        auto automatic = debug_only;
+        automatic.syscall_dispatch = true;
+        // The default Wave32 already consumes one debug entry.
+        const std::string three = "DXVK_A=1;DXVK_B=2;DXVK_C=3";
+        CHECK(!BuildEffectiveSettings(pe64, nullptr, {{"usb_controllers", "on"}, {"syscall_dispatch", "auto"},
+                                      {"environment", three}}, automatic, &settings, &error));
+        CHECK(error.setting_id == "usb_controllers");
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"usb_controllers", "on"}, {"syscall_dispatch", "off"},
+                                     {"environment", three}}, automatic, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, target, &profile, &reason) && TitleTakes(profile.text));
+        for (auto bad : {"auto,", "1209:4f54,1209:4F54", "xinput:auto", "054c", "0000:abcd,"})
+          CHECK(!ValidateSettingValue(pe64, "environment", std::string("PW_USB_HID=") + bad, &reason));
       }
       // DRM system calls: PW_SYSCALL_DISPATCH=1 in [debug] env, where the title's Wine reads it (prospero-win 1053), for
       // On, and for Automatic on a game whose Steam page names Denuvo. Anything else writes nothing: the dispatch costs

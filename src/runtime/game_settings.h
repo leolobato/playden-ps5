@@ -171,6 +171,9 @@ struct KitCapabilities {
   // variable, so the row waits for its update like subpage_fixes.
   bool syscall_dispatch = false;
   bool syscall_dispatch_needs_update = false;
+  // Input-only USB controllers through Winebus.
+  bool usb_hid = false;
+  bool usb_hid_needs_update = false;
   // [input] map = 1 and a controller layout's lines (kKitInputMap): the Controller layout row. Counts only for a title
   // that runs this kit's runtime, like display_120hz.
   bool input_map = false;
@@ -1068,6 +1071,9 @@ bool IsProgramRow(std::string_view id);
 // Steam account), and Language and region (the player's language; System locale is the game's need). A recipe fixes
 // the game.
 bool IsPersonalSettingRow(std::string_view id);
+std::string UsbHidSelection(std::string_view entries);
+// Remove the local USB selector without affecting other environment variables.
+std::string WithoutUsbHid(std::string_view entries);
 // A community recipe as the recipe of one installed game: recipe.app_id its runtime number, recipe.game the game.
 void BindCommunityRecipe(CommunityRecipe* community, const GameId& game, std::uint32_t runtime_number);
 // A settings-only recipe (IsSettingsOnlyRecipe) is written without the fields Playden fills in, as format_version 2.
@@ -1149,6 +1155,7 @@ inline constexpr const char* kKitNsiproxySwitch = "nsiproxy-switch";
 // The title's Wine opts into kstuff-ng's syscall dispatch only when [debug] env sets PW_SYSCALL_DISPATCH=1 (prospero-win
 // patch 1053). Older titles of kits 0.38 to 0.40 dispatch for every game, and older ones for none.
 inline constexpr const char* kKitSyscallDispatch = "syscall-dispatch";
+inline constexpr const char* kKitUsbHid = "usb-hid";
 // The title takes WINE_PS5_PARK_FILES and WINE_PS5_CACHED_FILES in [environment]: the in-process server's open-file
 // budgets. Older titles refuse them.
 inline constexpr const char* kKitEnvironmentFileBudgets = "environment-file-budgets";

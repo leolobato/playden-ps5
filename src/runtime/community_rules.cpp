@@ -294,6 +294,7 @@ std::vector<std::string> CommunityRecipeRefusals(const CommunityRecipe& communit
       refuse(std::string(where) + " names " + name + ": name each library, without a wildcard.");
   }
 
+  if (Default(recipe, "usb_controllers")) refuse("USB controllers are a local setting.");
   // Environment: any variable the Environment variables row takes (its own check refuses the rest), since one may be
   // what makes a game work. The ones a setting carries are shared as that setting.
   if (const auto* environment = Default(recipe, "environment"))
@@ -302,6 +303,8 @@ std::vector<std::string> CommunityRecipeRefusals(const CommunityRecipe& communit
       // setting waits for its update, while the raw variable would make every setting of the game refused.
       if (name == "WINE_LARGE_ADDRESS_AWARE")
         refuse("Environment variable WINE_LARGE_ADDRESS_AWARE: share the Address space setting instead.");
+      else if (name == "PW_USB_HID")
+        refuse("PW_USB_HID is a local USB controller selection.");
       else if (name == "PW_NSIPROXY_DISABLE")
         refuse("Environment variable PW_NSIPROXY_DISABLE: share the Network adapters setting instead.");
 

@@ -2817,7 +2817,7 @@ private:
     bool can_change_game_settings();
     // What Reset leaves of a game's changes: an imported game's own program.
     std::map<std::string, std::string> reset_overrides(GameId id) const;
-    void set_game_setting(const std::string& id, const std::string& value);
+    bool set_game_setting(const std::string& id, const std::string& value);
     void announce_settings_saved();
     // The game's Game settings and maintenance can change it: in live mode, its title is prepared.
     [[nodiscard]] bool game_prepared(GameId id) const;

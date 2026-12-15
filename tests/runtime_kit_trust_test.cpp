@@ -48,6 +48,7 @@ int main(int argc, char** argv) {
   CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitAmdAgs) == 1);
   // A kit whose Wine dispatches raw syscalls only when asked (DRM system calls row): otherwise the row never turns on.
   CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitSyscallDispatch) == 1);
+  CHECK(std::count(config.known_capabilities.begin(), config.known_capabilities.end(), kKitUsbHid) == 1);
   CHECK(std::is_sorted(config.known_capabilities.begin(), config.known_capabilities.end()));
 
   const std::filesystem::path root = argv[2];

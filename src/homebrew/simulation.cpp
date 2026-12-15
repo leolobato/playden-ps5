@@ -1020,7 +1020,7 @@ std::string action_label(const std::string& key) {
         {"my-preset-rename", "Rename…"}, {"my-preset-update", "Update from this game"}, {"my-preset-delete", "Delete…"},
         {"my-preset-delete-confirm", "Delete"}, {"clear-shader-cache", "Clear shader cache"},
         {"section-compatibility", "Compatibility"}, {"section-advanced", "Advanced"}, {"heading-game", "Game"},
-        {"heading-display", "Display"}, {"heading-controls", "Controls"}, {"heading-templates-mine", "My templates \u00b7 made by you"}, {"heading-templates-builtin", "Built-in templates \u00b7 from Playden"}, {"heading-until-kit-update", "Until the runtime kit update"}, {"controller-reset-confirm", "Reset"}, {"heading-sound", "Sound"},
+        {"heading-display", "Display"}, {"heading-controls", "Controls"}, {"heading-templates-mine", "My templates \u00b7 made by you"}, {"heading-templates-builtin", "Built-in templates \u00b7 from Playden"}, {"heading-until-kit-update", "Until the runtime kit update"}, {"clear-usb-filter", "Turn off"}, {"controller-reset-confirm", "Reset"}, {"heading-sound", "Sound"},
         {"heading-graphics", "Graphics"}, {"heading-steam", "Steam"}, {"heading-windows", "Windows"}, {"heading-sort", "Sort"}, {"heading-filter", "Filter"}, {"heading-store", "Store"},
         {"heading-compat", "Compatibility"}, {"compat-filter-any", "Any"}, {"compat-filter-works", "Works"},
         {"compat-filter-partial", "Partial"}, {"compat-filter-broken", "Broken"}, {"compat-filter-refused", "Refused"},
@@ -9942,8 +9942,7 @@ void Simulation::rebuild_view() {
                 else if (definition->kind == rt::SettingKind::kText) item.value = value.value.empty() ? "Empty" : value.value;
                 // A choice that waits for the kit update shows as chosen; the subtitle says when it applies.
                 // A disabled row another row decides (Reported feature level from Environment variables) shows that value.
-                else item.value = choice_label(*definition, !value.available && !value.shown.empty() ? value.shown
-                                                                                                     : rt::ChosenValue(value));
+                else item.value = choice_label(*definition, value.shown.empty() ? rt::ChosenValue(value) : value.shown);
                 item.badge = value.unlocked ? "Changed anyway" : value.locked ? "Required by this game"
                     : definition->apply == rt::ApplyMode::kGameClosed ? "Game must be closed"
                     : definition->apply == rt::ApplyMode::kPreparesBottle ? "Prepares bottle" : "";
@@ -9953,7 +9952,7 @@ void Simulation::rebuild_view() {
                 // A row the kit's runtime takes can be chosen before the title's update (it applies then).
                 item.enabled = (value.available || value.waits_for_update) && id != "architecture";
                 item.modified = value.source == rt::ValueSource::kUser || value.unlocked;
-                if (value.unlocked) item.subtitle = value.reason;
+                if (value.unlocked || (id == "usb_controllers" && !value.shown.empty())) item.subtitle = value.reason;
                 if (id == "architecture") item.subtitle = "Follows the program you choose.";
                 if (id == "steam_features" && value.value == "online") {
                     if (const auto* launcher = launcher_publisher(settings_game)) item.subtitle = PublisherOnlineWarning(launcher->short_name);
@@ -12893,7 +12892,7 @@ void Simulation::commit_editor() {
         state_.notices.erase(std::remove_if(state_.notices.begin(), state_.notices.end(),
                                             [](const Notice& notice) { return notice.id == "setting-validation"; }),
                              state_.notices.end());
-        set_game_setting(editing_setting_id_, value);
+        if (!set_game_setting(editing_setting_id_, value)) return;
         editing_setting_id_.clear();
         editing_append_ = false;
         state_.editor.active = false;
@@ -15611,6 +15610,13 @@ void Simulation::activate() {
         refresh_game_settings();
     } else if (action_name == "controller-panel") {
         open_modal({"controller-panel", "Controller", "controller-panel", controller_panel_actions(), 0, false});
+    } else if (action_name == "clear-usb-filter") {
+        rt::EffectiveSettings values;
+        if (EffectiveSettingsFor(state_.navigation.selected_game_id, &values))
+            set_game_setting("environment", rt::WithoutUsbHid(values.values.at("environment").value));
+        close_modal();
+        refresh_game_settings();
+        save_profile();
     } else if (action_name == "controller-reset-confirm") {
         close_modal();
         reset_controller_settings();
@@ -15643,7 +15649,7 @@ void Simulation::activate() {
                 open_modal(std::move(help));
                 return;
             }
-            set_game_setting(id, launch ? recipe.launch_entries[index].id : definition->choices[index].value);
+            if (!set_game_setting(id, launch ? recipe.launch_entries[index].id : definition->choices[index].value)) return;
             // Off or Switch to Mouse: no template to swap to any more.
             if (id == "touchpad_hold") clear_held_layout();
         }
@@ -18540,6 +18546,21 @@ std::pair<int, std::string> Simulation::ImportRecipe(GameId id, const std::strin
         // The recipe replaces the game's settings: as Reset leaves them, and the program the game was added with goes
         // when the recipe names its own.
         overrides = reset_overrides(id);
+        if (const auto usb = before_overrides.find("usb_controllers"); usb != before_overrides.end())
+            overrides[usb->first] = usb->second;
+        if (const auto env = before_overrides.find("environment"); env != before_overrides.end()) {
+            const auto local = rt::UsbHidSelection(env->second);
+            if (!local.empty()) {
+                const auto& defaults = object->recipe.defaults;
+                auto merged = defaults.count("environment") ? defaults.at("environment") : std::string();
+                if (!merged.empty()) merged += ';';
+                merged += "PW_USB_HID=" + local;
+                std::string reason;
+                if (!rt::ValidateSettingValue(object->recipe, "environment", merged, &reason))
+                    return {422, "The recipe leaves no room for your USB controller selection."};
+                overrides["environment"] = std::move(merged);
+            }
+        }
         if (!object->executable.empty() || object->recipe.defaults.count("program")) overrides.erase("program");
     }
     if (current == base && overrides == before_overrides) return {200, name + " already uses this recipe."};
@@ -19247,6 +19268,7 @@ std::vector<std::string> Simulation::controller_panel_actions() const {
     add("controller_layout");
     add("touchpad_hold");
     add("rumble");
+    add("usb_controllers");
     if (!kit_for(game).input_map) {
         rt::EffectiveSettings values;
         if (EffectiveSettingsFor(game, &values)) {
@@ -19817,6 +19839,10 @@ void Simulation::open_setting(const std::string& id) {
     if ((!value.available && !value.waits_for_update) || id == "architecture" ||
         (definition->apply == rt::ApplyMode::kGameClosed && !settings_closed(state_.navigation.selected_game_id))) {
         // Disabled rows stay focusable so their reason can be read; Cross does nothing.
+    } else if (id == "usb_controllers" && !value.shown.empty()) {
+        ModalEntry confirmation{"confirmation", "Turn off USB controllers?", action_name, {"cancel", "clear-usb-filter"}, 0, false};
+        confirmation.body = "This removes PW_USB_HID from Environment variables for this game. Other variables stay in place.";
+        open_modal(std::move(confirmation));
     } else if (value.locked && !value.unlocked) {
         ModalEntry confirmation{"confirmation", "Change anyway?", action_name, {"cancel", "unlock-setting"}, 0, false, "", id};
         confirmation.body = "This game's recipe requires " + definition->label + ". If you change it, the game may not start. "
@@ -22292,8 +22318,8 @@ bool Simulation::can_change_game_settings() {
     return false;
 }
 
-void Simulation::set_game_setting(const std::string& id, const std::string& value) {
-    if (!can_change_game_settings()) return;
+bool Simulation::set_game_setting(const std::string& id, const std::string& value) {
+    if (!can_change_game_settings()) return false;
     const auto game = state_.navigation.selected_game_id;
     auto& record = state_.game_settings[game];
     if (start_choice(id) || id == "launch_option") rechosen_after_refusal_.insert(game);
@@ -22303,6 +22329,19 @@ void Simulation::set_game_setting(const std::string& id, const std::string& valu
     overrides.erase(id);
     rt::EffectiveSettings base;
     rt::SettingsError error;
+    if (id == "environment" || id == "usb_controllers" || kit_.usb_hid) {
+        auto candidate = overrides;
+        candidate[id] = value;
+        const auto valid = [&](const rt::KitCapabilities& kit) {
+            return rt::BuildEffectiveSettings(RecipeFor(game), preset_for(game), candidate, kit, &base, &error) ||
+                   (error.setting_id != "usb_controllers" && !(id == "environment" && error.setting_id == id));
+        };
+        const auto title = kit_for(game);
+        if (!valid(title) || (title.usb_hid_needs_update && !valid(kit_))) {
+            show_setting_validation(rt::FindSetting(id)->label, error.message);
+            return false;
+        }
+    }
     // Choosing the inherited value removes the override, so the row is no longer "changed".
     const bool inherited = rt::BuildEffectiveSettings(RecipeFor(game), preset_for(game), overrides, kit_for(game), &base, &error)
         && rt::ChosenValue(base.values.at(id)) == value;
@@ -22310,6 +22349,7 @@ void Simulation::set_game_setting(const std::string& id, const std::string& valu
     else record.overrides[id] = value;
     ++record.revision;
     if (id == "refresh") follow_refresh_rate(game);
+    return true;
 }
 
 // Frame limit follows Refresh rate: a cap of 120 or 40 the player chose that the new rate can't pace goes back to Off,

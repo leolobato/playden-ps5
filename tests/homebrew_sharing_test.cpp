@@ -1949,6 +1949,14 @@ void folder_recipe(const std::filesystem::path& base) {
     check(!question_open() && !model.FolderRecipeWaiting(game) && !model.RecipeBaseFor(game), "Circle uses nothing");
     check(model.action("details:274520") && !question_open(), "and the question doesn't come back");
 
+    auto records = model.state().game_settings;
+    records[game].overrides["environment"] = "PW_USB_HID=1209:4F54";
+    records[kGame].overrides["usb_controllers"] = "on";
+    std::string save_error;
+    check(rt::SaveGameSettingsFile((base / "game-settings.json").string(), records, &save_error), "local USB choices saved");
+    model.SetGameSettingsFile(base / "game-settings.json");
+    model.SetKitCapabilities(rt::KitCapabilitiesFromManifest({"dxvk", "display-120hz", "environment", "usb-hid"}, true));
+
     // The same folder added again: the game has settings, which the recipe would replace.
     model.OfferFolderRecipe(game, kept.revision);
     check(question_open() && contains(model.state().navigation.modals.back().body, "Using it replaces the game's current settings"),
@@ -1960,6 +1968,8 @@ void folder_recipe(const std::filesystem::path& base) {
     // The recipe names its program: the one the game was added with no longer overrides it.
     check(!model.state().game_settings.at(game).overrides.count("program"), "the recipe's program is used");
     check(model.RecipeFallbackFor(game).empty(), "and the game runs with the recipe");
+    check(rt::UsbHidSelection(model.state().game_settings.at(game).overrides.at("environment")) == "1209:4F54",
+          "a folder import preserves the local model filter");
     check(std::any_of(model.state().notices.begin(), model.state().notices.end(), [](const auto& notice) {
               return notice.id == "recipe-imported" && contains(notice.detail, "from playden/recipe.json in its folder");
           }),
@@ -1974,6 +1984,7 @@ void folder_recipe(const std::filesystem::path& base) {
     check(model.ImportRecipe(kGame, other_kept.revision, Simulation::RecipeSource::GameFolder).first == 200,
           "from the game's folder the key doesn't have to match");
     check(model.RecipeBaseFor(kGame) && model.RecipeBaseFor(kGame)->revision == other_kept.revision, "Darkwood uses it");
+    check(model.state().game_settings.at(kGame).overrides.at("usb_controllers") == "on", "USB consent stays local");
 
     // Refused when it is used: a notice says why, and the game keeps its settings.
     const auto before = model.state().game_settings.at(game);

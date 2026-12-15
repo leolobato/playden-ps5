@@ -494,6 +494,14 @@ void Share() {
   CHECK(BuildEffectiveSettings(filled.recipe, nullptr, changed, kit, &after, &error));
   library = BuildSettingsOnlyRecipe(base, before, after, playden::GameRef::Steam(274520), "Darkwood");
   CHECK(library.recipe.defaults.at("steam_library_path") == "playden");
+  {
+    auto stale = base;
+    stale.recipe.defaults["usb_controllers"] = "on";
+    stale.recipe.defaults["environment"] = "PW_USB_HID=auto;DXVK_A=1";
+    const auto local = BuildSettingsOnlyRecipe(stale, before, before, playden::GameRef::Steam(274520), "Darkwood");
+    CHECK(!local.recipe.defaults.count("usb_controllers"));
+    CHECK(local.recipe.defaults.at("environment") == "DXVK_A=1");
+  }
   // Microphone: its default (On) stays out of a share, even with a runtime that reads it; Off is shared.
   kit.audio_microphone = true;
   CHECK(BuildEffectiveSettings(filled.recipe, nullptr, {}, kit, &before, &error));

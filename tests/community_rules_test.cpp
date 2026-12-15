@@ -129,6 +129,12 @@ void Rules(const std::string& fixtures) {
   CHECK(good.recipe.app_id == 0 && good.recipe.game == playden::GameId{});
   CHECK(good.tested_kit == "0.12" && good.min_kit.empty() && good.contributors.empty());
   CHECK(CommunityRecipeRefusals(good, ci).empty());
+  auto usb = good;
+  usb.recipe.defaults["usb_controllers"] = "on";
+  CHECK(Mentions(CommunityRecipeRefusals(usb, ci), "local setting"));
+  usb.recipe.defaults.erase("usb_controllers");
+  usb.recipe.defaults["environment"] = "DXVK_TEST=1; PW_USB_HID = auto";
+  CHECK(Mentions(CommunityRecipeRefusals(usb, ci), "local USB"));
   const auto flags = CommunityRecipeFlags(good);
   CHECK(Mentions(flags, "program: Darkwood.exe") && Mentions(flags, "arguments: -force-d3d11 {resolution}") &&
         Mentions(flags, "library overrides: d3d8,d3d9,d3d10core,d3d11,dxgi=n") && !Mentions(flags, "registry"));

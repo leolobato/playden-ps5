@@ -397,7 +397,7 @@ void load_settings_data(playden::homebrew::Simulation& simulation, const std::fi
 // Rows that live in Game settings › Controller, the panel the Controls row opens.
 bool controller_panel_key(const std::string& key) {
     static const std::set<std::string> keys = {"setting-controller", "setting-controller_layout", "setting-controller_preset",
-                                               "setting-touchpad_hold", "setting-rumble", "setting-pointer_stick",
+                                               "setting-touchpad_hold", "setting-rumble", "setting-usb_controllers", "setting-pointer_stick",
                                                "setting-pointer_speed", "button-mapping", "heading-until-kit-update"};
     return keys.count(key) != 0;
 }
@@ -604,7 +604,7 @@ void t08b_settings_sheet_rules(const std::filesystem::path& fixtures, const std:
         const auto& panel = simulation.state().navigation.modals.back();
         check(panel.id == "controller-panel" &&
                   panel.action_keys == std::vector<std::string>{"setting-controller", "setting-controller_layout",
-                                                                "setting-touchpad_hold", "setting-rumble",
+                                                                "setting-touchpad_hold", "setting-rumble", "setting-usb_controllers",
                                                                 "setting-controller_preset", "button-mapping",
                                                                 "setting-pointer_stick", "setting-pointer_speed", "divider",
                                                                 "cancel"},
@@ -698,7 +698,27 @@ void t08b_settings_sheet_rules(const std::filesystem::path& fixtures, const std:
     // dxvk.conf rows appear when the kit reads dxvk.conf.
     rt::KitCapabilities kit;
     kit.dxvk_config = true;
+    kit.usb_hid = true;
+    kit.environment = true;
     simulation.SetKitCapabilities(kit);
+    activate(simulation, "setting-usb_controllers");
+    activate(simulation, "choice-1");
+    check(simulation.state().game_settings.at(SteamId(900001)).overrides.at("usb_controllers") == "on",
+          "T08b USB controllers opt in locally");
+    activate(simulation, "setting-usb_controllers");
+    activate(simulation, "choice-0");
+    check(!simulation.state().game_settings.at(SteamId(900001)).overrides.count("usb_controllers"),
+          "T08b Off restores the inherited USB default");
+    simulation.action("circle");
+    if (!find_row(simulation, "setting-environment")) activate(simulation, "section-advanced");
+    activate(simulation, "setting-environment");
+    simulation.text("DXVK_A=1;PW_USB_HID=1209:4F54");
+    simulation.action("done");
+    activate(simulation, "setting-usb_controllers");
+    activate(simulation, "clear-usb-filter");
+    check(simulation.state().game_settings.at(SteamId(900001)).overrides.at("environment") == "DXVK_A=1",
+          "T08b confirming Off clears just the local filter");
+    simulation.action("circle");
     check(find_row(simulation, "setting-frame_limit") && find_row(simulation, "setting-frame_limit")->enabled,
           "T08b frame limit appears once the kit supports it");
     // Button mapping: inherit shows the recipe binding; a common key and a typed key save.
