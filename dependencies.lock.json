@@ -180,7 +180,7 @@
     }
   },
   "prospero_win": {
-    "revision": "991fd80371f98fdfb847c785ff43123205f37a98",
+    "revision": "1502d1bbfe0081a823f4e802a3005c0bc7a5e739",
     "url": "https://github.com/leolobato/prospero-win.git",
     "default_source": "third_party/prospero-win",
     "published": false,
@@ -188,7 +188,7 @@
     "retained_runtime_artifact_revision": "bceed2d-kit-h-r1",
     "upstream_url": "https://github.com/mpereiraesaa/prospero-win.git",
     "branch": "main",
-    "note": "Up to 30455ad (the input map, Wine up to 1060: Denuvo games, code-signing roots, D3DX11 views, Syscall User Dispatch, [launcher] after, dialog boxes over games, shared runtime folders, large fixed reservations, hardware watchpoints for Steam CEG, the DXVK archive pin, video decoding without Direct3D 11, crash reporters left out of the exec chain): see this file's git history; those are in runtime kit 0.45. 96362cf9 adds left/right keyboard modifiers and USB HID (Wine 1061). c7b67d92 queues input independently (1062). 48a8b0a1 supports up to four USB HID controllers via auto or model filter (1063, usb-hid). 11721f43 opens a controller named in PW_USB_HID even with the system driver on it, and 991fd803 does the same for auto: the system reports a driver on every HID device, so PlayStation-style pads stay out by their vendor-defined descriptor fields, the Sony vendor ID and refused claims. These changes need the next runtime kit."
+    "note": "Up to 30455ad (the input map, Wine up to 1060: Denuvo games, code-signing roots, D3DX11 views, Syscall User Dispatch, [launcher] after, dialog boxes over games, shared runtime folders, large fixed reservations, hardware watchpoints for Steam CEG, the DXVK archive pin, video decoding without Direct3D 11, crash reporters left out of the exec chain): see this file's git history; those are in runtime kit 0.45. 96362cf9 adds left/right keyboard modifiers and USB HID (Wine 1061). c7b67d92 queues input independently (1062). 48a8b0a1 supports up to four USB HID controllers via auto or model filter (1063, usb-hid). 11721f43 opens a controller named in PW_USB_HID even with the system driver on it, and 991fd803 does the same for auto: the system reports a driver on every HID device, so PlayStation-style pads stay out by their vendor-defined descriptor fields, the Sony vendor ID and refused claims. 1502d1bb makes the game wait at start for each forwarded USB controller (1064), so a game that looks once finds it."
   },
   "prospero_bottle_preparation": {
     "hl2-fresh-v16": {
@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.45, installed as playden-kit. Kit 0.44 with Wine and the any-title shell of prospero-win 30455ad. Wine 0486 lets a game's video decoders decode to system memory with PW_MEDIA_NO_D3D11=1 (ignored once the process made a Direct3D 12 device), so Unreal D3D11 games play their movies instead of green frames (#1494; i386 and x86_64 winegstreamer.dll). Wine 1060 leaves crash reporters (UnityCrashHandler64/32.exe, CrashReportClient.exe, crashpad_handler.exe) out of the exec chain, so a Unity game no longer waits at its first screen for its crash handler (compat #267; ntdll.prx). The title shell also reads [launcher] chain_hops, which this kit doesn't list as a capability: Playden would give every Epic game one hop. RADV (PS5_Mesa f9de4cb) and DXVK (v2.6.2-fence-fix.2) are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "8536d216373d662f7f1187bf60f1d83088fccbcb337ee0843f575404d4a2f045",
-    "files_sha256": "3d4d408c9cf5c6ff2aad0cc0b6ed22e3297b41f084a1ffc0425f4974c866d714",
+    "status": "Kit 0.46, installed as playden-kit. Kit 0.45 with Wine and the any-title shell of prospero-win 1502d1b. Wine 1061-1064 pass up to four USB HID game controllers (joysticks, flight sticks, wheels, RC radios in joystick mode) to a game as HID devices when its profile sets PW_USB_HID=auto or names them by VID:PID, and leave Sony devices, layouts with vendor-defined fields and interfaces the system won't release to the PS5, and the game waits at start until they are ready (#32; capability usb-hid; ntoskrnl.exe and winebus.sys/.prx). Wine 1061 also tells left and right Ctrl, Shift and Alt apart on a keyboard. RADV (PS5_Mesa f9de4cb) and DXVK (v2.6.2-fence-fix.2) are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "724653f10272a9eb5cacb0920b6cb018c83c8ce571329d27d7feb4344d0cd0ce",
+    "files_sha256": "1a3758e9e125301fbf0f2eafb4e1ddf641f9b0e5a0109c8138f3796373d993ec",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -278,6 +278,7 @@
       "title-notify",
       "title-shared-runtime",
       "touchpad-switch",
+      "usb-hid",
       "vkd3d-proton",
       "windows-locale",
       "wine-amd-ags",
@@ -287,9 +288,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "30455adfea6e948aee80cd827dfce2f9dc055bc6",
-    "runtime_artifact_revision": "30455ad-kit-0.45",
-    "runtime_inventory_source": "Kit 0.45: staged by kits/kit-0.45/stage.py in the kit archive: kit 0.44 with the modules that differ in a release cross build of 30455ad with RADV from PS5_Mesa f9de4cb and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-045-1): ntdll.prx and the i386/x86_64 winegstreamer.dll; PE modules compared with kit 0.44's own cross build of d456e98 (wine-ps5-044-1). The any-title shell is a clean build of 30455ad with kit 0.44's Lapy helper; template bottle, Wine Mono, Zink files and the built-in recipe are kit 0.44's.",
+    "wrapper_revision": "1502d1bbfe0081a823f4e802a3005c0bc7a5e739",
+    "runtime_artifact_revision": "1502d1b-kit-0.46",
+    "runtime_inventory_source": "Kit 0.46: staged by kits/kit-0.46/stage.py in the kit archive: kit 0.45 with the modules that differ in a release cross build of 1502d1b with RADV from PS5_Mesa f9de4cb and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-046-4): the i386/x86_64 ntoskrnl.exe and winebus.sys and x86_64 winebus.prx; PE modules compared with kit 0.45's own cross build of 30455ad (wine-ps5-045-1). The any-title shell is a clean build of 1502d1b with kit 0.45's Lapy helper; template bottle, Wine Mono, Zink files and the built-in recipe are kit 0.45's.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
