@@ -302,8 +302,8 @@ inline Layout parse(const uint8_t* p, size_t n) {
 // Would Playden pass this device through?
 //
 // Mirrors prospero-win wine/ps5/input/pw_usb_hid.c at the pin in
-// dependencies.lock.json (48a8b0a1): reports() for the report descriptor, and
-// pw_usb_hid_open_all(), find_interface() and reserved() for the device. Keep every
+// dependencies.lock.json (991fd803): reports() for the report descriptor, and
+// pw_usb_hid_open_all() and find_interface() for the device. Keep every
 // rule in this one function. The Playden host test usb_studio_hid (tests/usb_studio_hid_test.cpp
 // with tests/usb_studio_pw_contract.c) compiles the pinned pw_usb_hid.c and compares
 // verdicts, so it fails when prospero-win changes a descriptor rule.
@@ -319,11 +319,6 @@ inline std::string hex4(unsigned v) {
     char b[8];
     std::snprintf(b, sizeof b, "%04X", v & 0xffff);
     return b;
-}
-// Devices reserved() lets through even though the PS5 attached its own driver.
-inline bool pwDriverExempt(uint16_t vid, uint16_t pid) {
-    return (vid == 0x1209 && pid == 0x4f54) ||
-           (vid == 0xcafe && (pid == 0x4c10 || pid == 0x4c15 || pid == 0x4c20));
 }
 // packetSize: the interrupt IN endpoint's wMaxPacketSize, or 0 when unknown.
 // vid: 0 when the device is unknown (an imported capture without its IDs).
@@ -481,7 +476,7 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
                         " packets");
     }
     // The desktop HID APIs don't expose the USB descriptors pw_usb_hid_open_all() and
-    // find_interface() read, nor whether the PS5 attaches its own driver.
+    // find_interface() read.
     r.notChecked = {"device class 0, HID or miscellaneous, with one configuration",
                     "exactly one HID interface, alternate setting 0, no boot subclass or protocol",
                     "interrupt IN endpoint with 1 to 1024-byte packets"};
@@ -490,9 +485,6 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
     else
         r.notChecked.push_back("every report fits one endpoint packet (largest is " +
                                std::to_string(r.largestReport) + " bytes)");
-    if (!pwDriverExempt(vid, pid))
-        r.notChecked.push_back("the PS5 has no driver of its own on it (Playden skips driver-backed "
-                               "devices other than EdgeTX radios, 1209:4F54)");
     r.result = r.notChecked.empty() ? Passthrough::Pass : Passthrough::Unchecked;
     return r;
 }

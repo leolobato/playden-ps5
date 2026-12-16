@@ -361,13 +361,13 @@ int main() {
             CHECK((unknown.result == hid::Passthrough::Skip) == (c.rule != nullptr));
     }
     auto open = check(radio);
-    CHECK(open.result == hid::Passthrough::Unchecked && open.largestReport == 19 && open.notChecked.size() == 5);
+    CHECK(open.result == hid::Passthrough::Unchecked && open.largestReport == 19 && open.notChecked.size() == 4);
     // Device rules pw_usb_hid_open_all() and reserved() apply before the descriptor.
     auto sony = check(radio, 64, 0x054c, 0x0ce6);
     CHECK(sony.result == hid::Passthrough::Skip && sony.rule == "Sony devices are left to the PS5");
-    auto exempt = check(edgetx, 19, 0x1209, 0x4f54);
-    CHECK(exempt.result == hid::Passthrough::Unchecked && exempt.notChecked.size() == 2);
-    CHECK(check(edgetx, 19, 0x1209, 0x0001).notChecked.size() == 3);
+    // The PS5 reports its own driver on every HID device, so it decides nothing.
+    CHECK(check(edgetx, 19, 0x1209, 0x4f54).notChecked.size() == 2);
+    CHECK(check(edgetx, 19, 0x1209, 0x0001).notChecked.size() == 2);
     CHECK(check(Bytes()).result == hid::Passthrough::Skip);
     std::puts("usb_studio_hid: ok");
     return 0;

@@ -33,6 +33,11 @@ QString passthroughText(const Session& s, const hid::Passthrough& p) {
                              "%1 bytes).")
                          .arg(p.largestReport);
         text += " Games that read only XInput don't see a passed-through device.";
+        if (s.vid)
+            text += QString(" To use only this device, add PW_USB_HID=%1:%2 to the game's Environment "
+                            "variables in Playden.")
+                        .arg(QString("%1").arg(s.vid, 4, 16, QChar('0')).toUpper(),
+                             QString("%1").arg(s.pid, 4, 16, QChar('0')).toUpper());
     }
     if (s.source == "reconstructed")
         text += " Windows rebuilt this descriptor, so the device's own may differ.";
@@ -85,7 +90,7 @@ QJsonObject controlMap(const Session& s, const Controls& c) {
                                                                           : "descriptor-only"},
                      {"rule", str(p.rule)},
                      {"largestInputReport", int(p.largestReport)},
-                     {"mirrors", "prospero-win wine/ps5/input/pw_usb_hid.c 48a8b0a1"}};
+                     {"mirrors", "prospero-win wine/ps5/input/pw_usb_hid.c 991fd803"}};
     QJsonArray notChecked;
     for (auto& r : p.notChecked)
         notChecked.append(str(r));
