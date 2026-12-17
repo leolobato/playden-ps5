@@ -58,6 +58,12 @@ struct GameProbe {
   // <stem>_Data folder, relative to the install root, as spelled on disk.
   std::string unity_program;
   bool unreal5 = false;  // Unreal Engine 5 (its Shipping program names Nanite's settings)
+  // An Unreal 5 project cooked with Shader Model 5's shaders and none of Shader Model 6's (UnrealShaderFormats). Direct3D
+  // 11 draws with those, and so may Direct3D 12, but only if the project allows it: one that doesn't stops on -dx12
+  // ("Unable to launch with RHI 'D3D12' since the project is not configured to support it": Drunken Goddess Reflux,
+  // #1526), and one that does may leave Direct3D 11 out (Mark of the Deep plays on -dx12). The packages don't say which,
+  // so the game picks. False when the packages can't tell.
+  bool unreal_sm5_only = false;
   bool watcom = false;   // a 32-bit program linked by Watcom, whose runtime reloads FS
   // The program imports a Qt web view (Qt5WebKit, QtWebEngine): with nothing it draws itself, a launcher showing a
   // web page in front of the game (Aspyr's, which starts the game as a child process).
@@ -66,6 +72,15 @@ struct GameProbe {
   // Forward+ and Mobile, and when the pack can't be read.
   bool godot_compatibility = false;
 };
+
+// The Direct3D shader formats an Unreal project was cooked for, "PCD3D_SM5" (Direct3D 11) and "PCD3D_SM6" (Direct3D 12),
+// as its packages in paks (<Project>/Content/Paks, a host path) name them: each IoStore container's (.utoc) names and
+// each .pak's index. Empty when they can't tell: no packages, a folder in paks or more than kUnrealScanPackages
+// packages, an encrypted index or container, one without names (but global.utoc, which holds none), names taking more
+// than kUnrealScanBytes in all, or a file that can't be read.
+inline constexpr std::size_t kUnrealScanPackages = 64;
+inline constexpr std::uint64_t kUnrealScanBytes = 256ull * 1024ull * 1024ull;
+std::set<std::string> UnrealShaderFormats(const std::string& paks);
 
 // rendering/renderer/rendering_method of the Godot 4 project in a standalone .pck: "gl_compatibility", "forward_plus"
 // (also when the project leaves it unset) or "mobile". Empty when it can't be told: Godot 3's pack, an encrypted
@@ -77,7 +92,9 @@ inline constexpr unsigned long long kProbeScanBytes = 256ull * 1024ull * 1024ull
 inline constexpr std::uint32_t kVersionScanBytes = 8u * 1024u * 1024u;
 
 // executable is relative to install_root with '/' separators, as spelled on disk.
-GameProbe ProbeGame(const std::string& install_root, const std::string& executable);
+// read_packages false leaves an Unreal 5 game's packages unread (unreal_sm5_only stays false), for a caller that only
+// sorts programs.
+GameProbe ProbeGame(const std::string& install_root, const std::string& executable, bool read_packages = true);
 // All Windows executables under install_root that carry Steam's CEG DRM handshake (STEAM_DRM_IPC), relative to
 // install_root with '/' separators, sorted case-insensitively. Bounded walk; skips symlinks and redistributable folders.
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root);

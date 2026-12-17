@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace playden::runtime {
@@ -62,6 +63,12 @@ class Program {
       if (count < 0 && errno == EINTR) continue;
       return count < 0 ? 0 : static_cast<std::size_t>(count);
     }
+  }
+  // The file's size; nullopt when it isn't open or isn't a regular file.
+  std::optional<std::uint64_t> Size() const {
+    struct stat info {};
+    if (file_ < 0 || ::fstat(file_, &info) != 0 || !S_ISREG(info.st_mode)) return std::nullopt;
+    return static_cast<std::uint64_t>(info.st_size);
   }
 
  private:
@@ -296,6 +303,10 @@ constexpr const char* kInstallerWords[] = {"redist", "dxsetup", "uninst", "prere
 // Unreal Engine 5 names Nanite's console variables (as UTF-16, scanned in lower case); Unreal 4 has no Nanite.
 constexpr char kUnreal5Mark[] = "r\0.\0n\0a\0n\0i\0t\0e\0";
 
+// Unreal's Direct3D shader formats, as a cooked project's packages name them (ShaderArchive-<Project>-PCD3D_SM6-...):
+// Direct3D 11 draws with Shader Model 5's, Direct3D 12 with Shader Model 6's.
+constexpr const char* kUnrealShaderFormats[] = {"PCD3D_SM5", "PCD3D_SM6"};
+
 // Steam's DRM handshake with the client, lower case as the scan sees it: the depot's CEG programs open this mapping at
 // their entry point and wait 30 s for Steam to answer (DeathSpank, Aliens vs. Predator).
 constexpr std::string_view kSteamDrmIpcMark = "steam_drm_ipc";
@@ -381,11 +392,13 @@ int UnityMajorVersion(const fs::path& data) {
   return 0;
 }
 
-// Entries of a folder, without following links: name as spelled -> is a directory.
+// Entries of a folder, without following links: name as spelled -> is a directory. At most kMostEntries.
+constexpr std::size_t kMostEntries = 4096;
 std::vector<std::pair<std::string, bool>> Entries(const fs::path& folder) {
   std::vector<std::pair<std::string, bool>> out;
   std::error_code error;
-  for (fs::directory_iterator it(folder, error), last; !error && it != last && out.size() < 4096; it.increment(error)) {
+  for (fs::directory_iterator it(folder, error), last; !error && it != last && out.size() < kMostEntries;
+       it.increment(error)) {
     const auto status = it->symlink_status(error);
     if (error) { error.clear(); continue; }
     if (fs::is_symlink(status)) continue;
@@ -517,7 +530,126 @@ std::string UnityPlayerBeside(const fs::path& directory_path, const std::vector<
   return folder.empty() ? players.front() : folder + "/" + players.front();
 }
 
+// Adds to found the shader formats (kUnrealShaderFormats) named in bytes [offset, end) of file, as text or as UTF-16.
+// False when the file is cut short.
+bool ScanShaderFormats(const Program& file, std::uint64_t offset, std::uint64_t end, std::set<std::string>* found) {
+  std::vector<std::string> needles;
+  std::vector<const char*> found_as;
+  for (const char* format : kUnrealShaderFormats) {
+    needles.emplace_back(format);
+    found_as.push_back(format);
+    std::string wide;
+    for (const char* at = format; *at; ++at) wide += *at, wide += '\0';
+    needles.push_back(std::move(wide));
+    found_as.push_back(format);
+  }
+  constexpr std::size_t kChunk = 1 << 20;
+  constexpr std::size_t kOverlap = 32;
+  std::vector<unsigned char> buffer(kChunk + kOverlap);  // heap: console worker stacks are small
+  std::size_t kept = 0;
+  while (offset < end) {
+    const auto want = static_cast<std::size_t>(std::min<std::uint64_t>(kChunk, end - offset));
+    const auto count = file.ReadSome(offset, buffer.data() + kept, want);
+    if (count == 0) return false;
+    const auto size = kept + count;
+    const std::string_view text(reinterpret_cast<const char*>(buffer.data()), size);
+    for (std::size_t n = 0; n < needles.size(); ++n)
+      if (text.find(needles[n]) != std::string_view::npos) found->insert(found_as[n]);
+    offset += count;
+    kept = std::min(kOverlap, size);
+    std::memmove(buffer.data(), buffer.data() + size - kept, kept);
+  }
+  return true;
+}
+
+// Where an IoStore container's (.utoc) names are: its header starts with this, and its container flags say whether
+// the directory index is encrypted.
+constexpr unsigned char kIoStoreTocMagic[16] = {'-', '=', '=', '-', '-', '=', '=', '-',
+                                                '-', '=', '=', '-', '-', '=', '=', '-'};
+constexpr std::size_t kIoStoreHeaderSizeAt = 20;
+constexpr std::size_t kIoStoreDirectorySizeAt = 48;
+constexpr std::size_t kIoStoreFlagsAt = 80;
+constexpr unsigned char kIoStoreEncrypted = 0x02;
+constexpr unsigned char kIoStoreIndexed = 0x08;
+// A .pak ends with a footer: (from version 4) whether its index is encrypted, then this magic, the version, and the
+// index's offset and size. The index and the directories after it (to the footer) hold the file names.
+constexpr std::uint32_t kPakMagic = 0x5A6F12E1;
+constexpr std::uint64_t kPakFooterSearch = 1024;
+constexpr std::size_t kPakFooterAfterMagic = 4 + 4 + 8 + 8 + 20;  // magic, version, index offset and size, hash
+
+// The bytes of a package that name its files, or nullopt when they can't be read or are encrypted.
+std::optional<std::pair<std::uint64_t, std::uint64_t>> PackageNames(const Program& file, bool toc, bool global) {
+  const auto size = file.Size();
+  if (!size) return std::nullopt;
+  if (toc) {
+    unsigned char head[kIoStoreFlagsAt + 1] = {};
+    if (!file.ReadAt(0, head, sizeof(head)) || std::memcmp(head, kIoStoreTocMagic, sizeof(kIoStoreTocMagic)) != 0 ||
+        (head[kIoStoreFlagsAt] & kIoStoreEncrypted))
+      return std::nullopt;
+    // The header's own size, and the directory index (the names) that follows the tables: one the file can't hold is
+    // cut short. A container without one hides its names, unless it holds none (global.utoc).
+    const auto header_size = U32(head + kIoStoreHeaderSizeAt);
+    const auto directory_size = U32(head + kIoStoreDirectorySizeAt);
+    if (header_size <= kIoStoreFlagsAt || header_size > *size || directory_size > *size - header_size)
+      return std::nullopt;
+    if (!(head[kIoStoreFlagsAt] & kIoStoreIndexed) || directory_size == 0)
+      return global ? std::make_optional(std::make_pair(std::uint64_t{0}, std::uint64_t{0})) : std::nullopt;
+    return std::make_pair(std::uint64_t{0}, *size);
+  }
+  const auto tail_size = static_cast<std::size_t>(std::min(*size, kPakFooterSearch));
+  std::vector<unsigned char> tail(tail_size);
+  if (tail_size < kPakFooterAfterMagic || !file.ReadAt(*size - tail_size, tail.data(), tail_size)) return std::nullopt;
+  // The last magic with a whole footer after it (version, index offset and size, hash) and an index inside the file.
+  for (std::size_t at = tail_size - kPakFooterAfterMagic + 1; at-- > 0;) {
+    if (U32(tail.data() + at) != kPakMagic) continue;
+    const auto version = U32(tail.data() + at + 4);
+    const auto index = U32(tail.data() + at + 8) | (static_cast<std::uint64_t>(U32(tail.data() + at + 12)) << 32);
+    const auto index_size = U32(tail.data() + at + 16) | (static_cast<std::uint64_t>(U32(tail.data() + at + 20)) << 32);
+    const auto footer = *size - tail_size + at;
+    if (version < 1 || version > 64 || index_size == 0 || index > footer || index_size > footer - index) continue;
+    if (version >= 4 && (at == 0 || tail[at - 1] != 0)) return std::nullopt;  // an encrypted index (or none to tell)
+    return std::make_pair(index, footer);
+  }
+  return std::nullopt;
+}
+
+// The Content/Paks folder of the Unreal project whose program is relative (<Project>/Binaries/Win64/<program>), as a
+// host path; empty when the program isn't laid out so.
+std::string UnrealPaks(const fs::path& root, const std::string& relative) {
+  const fs::path program(relative);
+  const auto win64 = program.parent_path();
+  const auto binaries = win64.parent_path();
+  if (Lower(win64.filename().string()) != "win64" || Lower(binaries.filename().string()) != "binaries") return {};
+  const auto project = root / binaries.parent_path();
+  const auto content = Find(Entries(project), "content", true);
+  if (!content) return {};
+  const auto paks = Find(Entries(project / *content), "paks", true);
+  return paks ? (project / *content / *paks).string() : std::string();
+}
+
 }  // namespace
+
+std::set<std::string> UnrealShaderFormats(const std::string& paks) {
+  std::set<std::string> found;
+  std::size_t packages = 0;
+  std::uint64_t scanned = 0;
+  const auto entries = Entries(paks);
+  if (entries.size() >= kMostEntries) return {};  // listed in part
+  for (const auto& [name, directory] : entries) {
+    // A folder may hold more packages (optional or downloadable chunks, mods), which aren't read.
+    if (directory) return {};
+    const auto lower = Lower(name);
+    const bool toc = EndsWith(lower, ".utoc");
+    if (!toc && !EndsWith(lower, ".pak")) continue;
+    if (++packages > kUnrealScanPackages) return {};
+    Program file((fs::path(paks) / name).string());
+    const auto names = PackageNames(file, toc, lower == "global.utoc");
+    if (!names) return {};
+    scanned += names->second - names->first;
+    if (scanned > kUnrealScanBytes || !ScanShaderFormats(file, names->first, names->second, &found)) return {};
+  }
+  return found;
+}
 
 std::string MfcLibraryVersion(const std::string& name) {
   const auto lower = Lower(name);
@@ -914,7 +1046,7 @@ std::string TakeRefusedGameProgram(const std::string& prefix_dir, const std::str
   return program;
 }
 
-GameProbe ProbeGame(const std::string& install_root, const std::string& executable) {
+GameProbe ProbeGame(const std::string& install_root, const std::string& executable, bool read_packages) {
   GameProbe probe;
   const fs::path root(install_root);
   const auto slash = executable.rfind('/');
@@ -1018,6 +1150,11 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
     probe.engine = marked_engine;
   }
   if (probe.engine != "unreal") probe.unreal5 = false;  // the mark only means Unreal 5 in an Unreal game
+  if (probe.unreal5 && read_packages) {
+    const auto paks = UnrealPaks(root, probe.unreal_program.empty() ? executable : probe.unreal_program);
+    const auto formats = paks.empty() ? std::set<std::string>() : UnrealShaderFormats(paks);
+    probe.unreal_sm5_only = formats.count("PCD3D_SM5") && !formats.count("PCD3D_SM6");
+  }
   for (const auto* entries : {&here, &top}) {
     if (Find(*entries, "easyanticheat", true)) probe.easy_anticheat = true;
     if (Find(*entries, "battleye", true)) probe.battleye = true;
@@ -1044,7 +1181,10 @@ int DefaultsRevision(std::string_view engine) {
   if (engine == "xna") return 2;
   // 1: Unreal needs Unreal's own folders beside Engine (UnrealLayout), so a game set up before is read again: another
   // engine's root program beside an "engine" folder (Cyberpunk 2077's REDprelauncher.exe, #1163) is not Unreal's.
-  if (engine == "unreal" || engine == "unreal5") return 1;
+  // 2 (Unreal 5): one cooked with Shader Model 5 only on vkd3d-proton starts without -dx12, on the renderer its
+  // project picks (#1526).
+  if (engine == "unreal5") return 2;
+  if (engine == "unreal") return 1;
   // 1: a Godot 4 project on the Compatibility renderer is told apart (godot-compatibility), so it stays on OpenGL
   // instead of being sent to Vulkan, which makes Godot use Forward+ and quit (MONOMOON, #1328).
   if (engine == "godot") return 1;
@@ -1100,12 +1240,17 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
     out.resolution_arguments = "-screen-width {w} -screen-height {h}";
   } else if (probe.engine == "unreal") {
     // Unreal 4 draws on DXVK. Unreal 5 projects are often Direct3D 12 only ("Unable to launch with RHI 'DirectX
-    // 11'"), so they get vkd3d-proton, which turns -dx11 into -dx12 (game_settings.cpp).
+    // 11'"), so they get vkd3d-proton, which turns -dx11 into -dx12 (game_settings.cpp). One cooked with Shader Model 5
+    // only may allow either renderer or just one (unreal_sm5_only): it gets no renderer argument, so it starts on the
+    // one its project picks, with both DXVK and vkd3d-proton there (Drunken Goddess Reflux, #1526).
     out.graphics = "dxvk";
     // Not for an Unreal 3 program built with C++/CLI that imports Direct3D itself (A Story About My Uncle's
     // ASAMU-Win32-Shipping.exe, #934): with -dx11 it starts UE3ShaderCompileWorker.exe, which the console can't, and quits.
     out.arguments = probe.dotnet && probe.imports_graphics ? "" : "-dx11";
-    if (probe.unreal5 && runtime.vkd3d_proton) out.d3d12 = "vkd3d-proton";
+    if (probe.unreal5 && runtime.vkd3d_proton) {
+      out.d3d12 = "vkd3d-proton";
+      if (probe.unreal_sm5_only && out.arguments == "-dx11") out.arguments.clear();
+    }
   } else if (probe.engine == "source") {
     out.graphics = "dxvk";
     out.arguments = "{resolution}";
@@ -1166,8 +1311,9 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
   if (!probe.engine_version.empty()) facts += "," + probe.engine + "-" + probe.engine_version;
   if (probe.godot_compatibility) facts += ",godot-compatibility";
   for (const auto& api : probe.apis) facts += (facts.empty() ? "" : ",") + api;
-  // An Unreal 5 game names both renderers; this says which one it starts on.
-  if (probe.unreal5) facts += out.d3d12.empty() ? ",dx11" : ",dx12";
+  // An Unreal 5 game names both renderers; this says which one it starts on, or that its project picks (dx11-12).
+  if (probe.unreal5)
+    facts += out.d3d12.empty() ? ",dx11" : probe.unreal_sm5_only && out.arguments.empty() ? ",dx11-12" : ",dx12";
   // Each anti-cheat has its own fact, so the details page can name it (#1418). A summary from before has "anticheat".
   if (probe.easy_anticheat) facts += (facts.empty() ? "" : ",") + std::string("easy-anti-cheat");
   if (probe.battleye) facts += (facts.empty() ? "" : ",") + std::string("battleye");
@@ -1204,7 +1350,7 @@ std::string DetectedLabel(const std::string& summary) {
   std::string api;
   if (graphics == "opengl") api = "OpenGL";
   else if (graphics == "dxvk" && engine == "Unreal Engine 5")
-    api = facts.count("dx12") ? "Direct3D 12" : "Direct3D 11";
+    api = facts.count("dx11-12") ? "Direct3D 11 and 12" : facts.count("dx12") ? "Direct3D 12" : "Direct3D 11";
   else if (graphics == "dxvk" && facts.count("d3d12") && engine != "Unity" && engine != "Unreal Engine")
     // Direct3D 12 also loads dxgi; a game that names both 11 and 12 can draw with either.
     api = facts.count("d3d11") ? "Direct3D 11 and 12" : "Direct3D 12";

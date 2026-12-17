@@ -3655,7 +3655,7 @@ std::optional<BatchProgram> ProgramBatchFileStarts(const std::string& install_ro
     if (at >= words.size() || !is_exe(words[at].first)) return std::nullopt;
     const auto relative = path_of(words[at].first);
     const auto on_disk = relative && !relative->empty() ? ResolveGameFile(install_root, *relative) : std::nullopt;
-    if (!on_disk || StartsTheGameOnly(*on_disk, ProbeGame(install_root, *on_disk))) return std::nullopt;
+    if (!on_disk || StartsTheGameOnly(*on_disk, ProbeGame(install_root, *on_disk, false))) return std::nullopt;
     std::string arguments;
     for (std::size_t word = at + 1; word < words.size(); ++word) {
       const auto& [value, quoted] = words[word];
@@ -3747,7 +3747,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
     const auto relative = steam::RelativeGamePath(launches.front().executable);
     const auto on_disk = relative ? ResolveGameFile(install_root, *relative) : std::nullopt;
     const auto why = on_disk && LowerAscii(on_disk->substr(on_disk->size() - std::min<std::size_t>(4, on_disk->size()))) == ".exe"
-        ? WhyStartsTheGameOnly(*on_disk, ProbeGame(install_root, *on_disk))
+        ? WhyStartsTheGameOnly(*on_disk, ProbeGame(install_root, *on_disk, false))
         : std::string();
     if (!why.empty()) {
       looked_for_game = true;
@@ -4066,6 +4066,24 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
   // (Cyberpunk 2077, #1163) is read again. A real Unreal game keeps what it was set up with, and takes the revision once.
   const auto engine = std::string_view(recipe->detected).substr(0, recipe->detected.find_first_of(", "));
   if (!current && (engine == "unreal" || engine == "unreal5") && !TakenForUnrealBefore(install_root, *on_disk)) {
+    // Unreal 5 (DefaultsRevision 2): one set up on vkd3d-proton and cooked with Shader Model 5 only starts without
+    // -dx12, on the renderer its project picks, as a new setup does. -dx12 stopped one whose project leaves Direct3D 12
+    // out before its first frame (Drunken Goddess Reflux, #1526).
+    if (const auto d3d12 = recipe->defaults.find("d3d12"); engine == "unreal5" && recipe->defaults_revision < 2 &&
+                                                          d3d12 != recipe->defaults.end() &&
+                                                          d3d12->second == "vkd3d-proton" && recipe->arguments == "-dx11" &&
+                                                          ProbeGame(install_root, *on_disk).unreal_sm5_only) {
+      recipe->arguments.clear();
+      // The summary says which renderer an Unreal 5 game starts on (DefaultsFor).
+      const auto space = recipe->detected.find(' ');
+      const auto facts_end = space == std::string::npos ? recipe->detected.size() : space;
+      for (std::size_t at = recipe->detected.find(",dx12"); at != std::string::npos && at < facts_end;
+           at = recipe->detected.find(",dx12", at + 1))
+        if (at + 5 == facts_end || recipe->detected[at + 5] == ',') {
+          recipe->detected.replace(at, 5, ",dx11-12");
+          break;
+        }
+    }
     recipe->defaults_revision = DefaultsRevision(recipe->detected);
     current = moved = true;
   }
@@ -4226,7 +4244,7 @@ std::vector<GameProgram> ListGamePrograms(const std::string& install_root, const
     program.path = relative;
     program.architecture = ExecutableArchitecture(install_root + "/" + relative);
     if (!program.architecture.empty()) {
-      const auto probe = ProbeGame(install_root, relative);
+      const auto probe = ProbeGame(install_root, relative, false);
       const auto defaults = DefaultsFor(probe, abilities);
       program.refusal = defaults.refusal;
       program.refusal_soft = defaults.refusal_soft;

@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <set>
 #include <string>
 #include <vector>
 #include <unistd.h>
@@ -224,6 +225,29 @@ std::string GodotPack(std::uint32_t format, std::uint32_t major, const std::vect
   Put32(&out, 24, static_cast<std::uint32_t>(header));
   Put32(&out, 32, static_cast<std::uint32_t>(header + data.size()));
   return out + data + directory;
+}
+
+// An IoStore container's table of contents (.utoc): the header (magic, container flags at 80), then names.
+// A .utoc: its 144-byte header (version 8; flags 0x01 compressed, 0x02 encrypted, 0x08 indexed), then the directory
+// index (names). directory_size, when given, is what the header says the index takes.
+std::string IoStoreToc(const std::string& names, unsigned char flags = 0x09, long directory_size = -1) {
+  std::string out = "-==--==--==--==-" + std::string(144 - 16, '\0');
+  out[16] = 8;
+  Put32(&out, 20, 144);
+  Put32(&out, 48, static_cast<std::uint32_t>(directory_size < 0 ? names.size() : directory_size));
+  out[80] = static_cast<char>(flags);
+  return out + names;
+}
+// A .pak: data, then its index (names), then the footer: whether the index is encrypted, the magic, version 11, the
+// index's offset and size, its hash and the compression methods' names.
+std::string Pak(const std::string& data, const std::string& names, bool encrypted = false) {
+  std::string footer(1 + 4 + 4 + 8 + 8 + 20 + 160, '\0');
+  footer[0] = encrypted ? 1 : 0;
+  Put32(&footer, 1, 0x5A6F12E1);
+  Put32(&footer, 5, 11);
+  Put32(&footer, 9, static_cast<std::uint32_t>(data.size()));
+  Put32(&footer, 17, static_cast<std::uint32_t>(names.size()));
+  return data + names + std::string(16, '\0') + footer;  // the encryption key's GUID before the footer
 }
 
 }  // namespace
@@ -1146,6 +1170,122 @@ int main() {
     CHECK(BuildEffectiveSettings(recipe, nullptr, {}, vkd3d_kit, &settings, &error));
     CHECK(settings.vkd3d_proton && settings.values.at("arguments").value == "-dx12");
   }
+  {  // An Unreal 5 project cooked with Shader Model 5's shaders only (none of 6's) may leave Direct3D 12 out: -dx12
+     // stopped Drunken Goddess Reflux before its first frame (#1526). It may also leave Direct3D 11 out (Mark of the
+     // Deep, on -dx12). It starts with no renderer argument, on the one its project picks, with vkd3d-proton there.
+    const auto root = fresh();
+    WritePe(root / "Goddess.exe", {true, {"KERNEL32.dll"}});
+    fs::create_directories(root / "Engine/Binaries/Win64");
+    PeSpec shipping{true, {"d3d11.dll", "d3d12.dll"}};
+    shipping.text = std::string("r\0.\0N\0a\0n\0i\0t\0e\0.\0", 18);
+    const std::string program = "Goddess/Binaries/Win64/Goddess-Win64-Shipping.exe";
+    WritePe(root / program, shipping);
+    const auto paks = root / "Goddess/Content/Paks";
+    // global.utoc holds no names.
+    Write(paks / "global.utoc", IoStoreToc("", 0));
+    Write(paks / "Goddess-Windows.utoc",
+          IoStoreToc("ShaderArchive-Global-PCD3D_SM5-PCD3D_SM5.ushaderbytecode"
+                     "ShaderArchive-Goddess-PCD3D_SM5-PCD3D_SM5.ushaderbytecode"));
+    // A name in the pak's data, not its index, doesn't count.
+    Write(paks / "Goddess-Windows.pak", Pak("PCD3D_SM6 in a file's bytes", "GlobalShaderCache-PCD3D_SM5.bin"));
+    CHECK(UnrealShaderFormats(paks.string()) == std::set<std::string>{"PCD3D_SM5"});
+    RuntimeAbilities vkd3d;
+    vkd3d.vkd3d_proton = true;
+    for (const char* started : {"Goddess.exe", program.c_str()}) {
+      const auto probe = ProbeGame(root.string(), started);
+      CHECK(probe.unreal5 && probe.unreal_sm5_only);
+      const auto defaults = DefaultsFor(probe, vkd3d);
+      CHECK(defaults.d3d12 == "vkd3d-proton" && defaults.arguments.empty() && defaults.graphics == "dxvk");
+      CHECK(SummaryHasFact(defaults.summary, "dx11-12") && !SummaryHasFact(defaults.summary, "dx12"));
+      CHECK(DetectedLabel(defaults.summary) == "Unreal Engine 5 \xC2\xB7 Direct3D 11 and 12");
+      // Without vkd3d-proton, Direct3D 11 as before.
+      const auto older = DefaultsFor(probe);
+      CHECK(older.d3d12.empty() && older.arguments == "-dx11");
+      CHECK(DetectedLabel(older.summary) == "Unreal Engine 5 \xC2\xB7 Direct3D 11");
+      // Sorting programs leaves the packages unread.
+      CHECK(!ProbeGame(root.string(), started, false).unreal_sm5_only);
+    }
+    KitCapabilities vkd3d_kit;
+    vkd3d_kit.vkd3d_proton = true;
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(GenerateGameRecipe(4150720, "Drunken Goddess Reflux", {{"", "", "Goddess.exe", "", ""}}, root.string(),
+                             &recipe, &reason, vkd3d_kit));
+    CHECK(recipe.defaults.at("d3d12") == "vkd3d-proton" && recipe.arguments.empty() && recipe.defaults_revision == 2);
+    EffectiveSettings settings;
+    SettingsError error;
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {}, vkd3d_kit, &settings, &error));
+    CHECK(settings.vkd3d_proton && settings.values.at("arguments").value.empty());
+
+    // Set up before with -dx12: the next Play drops it, once.
+    auto before = recipe;
+    before.arguments = "-dx11";
+    before.detected = "unreal5,dx12,steam-stub graphics=dxvk";
+    before.defaults_revision = 1;
+    CHECK(BuildEffectiveSettings(before, nullptr, {}, vkd3d_kit, &settings, &error));
+    CHECK(settings.values.at("arguments").value == "-dx12");
+    CHECK(RefreshRecipeDefaults(root.string(), vkd3d_kit, &before));
+    CHECK(before.defaults.at("d3d12") == "vkd3d-proton" && before.arguments.empty() &&
+          before.detected == "unreal5,dx11-12,steam-stub graphics=dxvk" && before.defaults_revision == 2);
+    CHECK(!RefreshRecipeDefaults(root.string(), vkd3d_kit, &before));
+    // One the player set to Direct3D 12 = Wine (DXVK, -dx11) keeps that: the player's value wins over defaults.
+    CHECK(BuildEffectiveSettings(before, nullptr, {{"d3d12", "wine"}}, vkd3d_kit, &settings, &error));
+    CHECK(!settings.vkd3d_proton);
+
+    // Shader Model 6's shaders too: -dx12, as before. Set up before, it keeps -dx12 and takes the revision.
+    Write(paks / "pakchunk1-Windows.utoc", IoStoreToc("ShaderArchive-Goddess_Chunk1-PCD3D_SM6-PCD3D_SM6.ushaderbytecode"));
+    CHECK(UnrealShaderFormats(paks.string()) == (std::set<std::string>{"PCD3D_SM5", "PCD3D_SM6"}));
+    CHECK(!ProbeGame(root.string(), program).unreal_sm5_only);
+    CHECK(DefaultsFor(ProbeGame(root.string(), program), vkd3d).arguments == "-dx11");
+    auto twelve = recipe;
+    twelve.arguments = "-dx11";
+    twelve.detected = "unreal5,dx12 graphics=dxvk";
+    twelve.defaults_revision = 1;
+    CHECK(RefreshRecipeDefaults(root.string(), vkd3d_kit, &twelve));
+    CHECK(twelve.arguments == "-dx11" && twelve.detected == "unreal5,dx12 graphics=dxvk" && twelve.defaults_revision == 2);
+    fs::remove(paks / "pakchunk1-Windows.utoc");
+    // Named as UTF-16 (a project name outside ASCII), Shader Model 6 counts the same.
+    Write(paks / "pakchunk1-Windows.pak", Pak("", std::string("P\0C\0D\0003\0D\0_\0S\0M\0006\0", 18)));
+    CHECK(UnrealShaderFormats(paks.string()) == (std::set<std::string>{"PCD3D_SM5", "PCD3D_SM6"}));
+    fs::remove(paks / "pakchunk1-Windows.pak");
+    CHECK(ProbeGame(root.string(), program).unreal_sm5_only);
+    // Packages that can't tell leave it on -dx12.
+    const auto unknown = [&](const std::string& name, const std::string& bytes) {
+      Write(paks / name, bytes);
+      const bool out = UnrealShaderFormats(paks.string()).empty() && !ProbeGame(root.string(), program).unreal_sm5_only;
+      fs::remove(paks / name);
+      return out;
+    };
+    CHECK(unknown("pakchunk2-Windows.utoc", IoStoreToc("", 0x0b)));  // encrypted
+    CHECK(unknown("pakchunk2-Windows.utoc", IoStoreToc("names", 0x01)));  // not indexed
+    CHECK(unknown("pakchunk2-Windows.utoc", IoStoreToc("", 0x09)));  // indexed, with no names
+    CHECK(unknown("pakchunk2-Windows.utoc", IoStoreToc("cut", 0x09, 4096)));  // cut short
+    CHECK(unknown("pakchunk2-Windows.utoc", IoStoreToc("", 0x09).substr(0, 100)));
+    CHECK(unknown("pakchunk2-Windows.pak", Pak("", "", true)));  // encrypted index
+    CHECK(unknown("pakchunk2-Windows.pak", Pak("data", "")));  // no index
+    CHECK(unknown("pakchunk2-Windows.pak", std::string(4096, 'x')));  // no footer
+    CHECK(unknown("pakchunk2-Windows.pak", Pak("", "names").substr(0, 1 + 4 + 4 + 8 + 8 + 4)));  // footer cut short
+    // A folder (optional or downloadable chunks, mods) may hold Shader Model 6's.
+    fs::create_directories(paks / "Optional");
+    CHECK(UnrealShaderFormats(paks.string()).empty() && !ProbeGame(root.string(), program).unreal_sm5_only);
+    fs::remove_all(paks / "Optional");
+    // More packages than are read.
+    for (std::size_t i = 0; i + 3 < kUnrealScanPackages; ++i)  // with the 3 there
+      Write(paks / ("pakchunk" + std::to_string(10 + i) + "-Windows.pak"), Pak("", "GlobalShaderCache-PCD3D_SM5.bin"));
+    CHECK(UnrealShaderFormats(paks.string()) == std::set<std::string>{"PCD3D_SM5"});  // 64
+    Write(paks / "pakchunk9-Windows.pak", Pak("", "GlobalShaderCache-PCD3D_SM5.bin"));
+    CHECK(UnrealShaderFormats(paks.string()).empty());  // 65
+    // A name across the 1 MiB read boundary is found.
+    fs::remove_all(paks);
+    Write(paks / "Goddess-Windows.utoc", IoStoreToc(std::string(1024 * 1024 - 144 - 4, 'n') + "PCD3D_SM6"));
+    CHECK(UnrealShaderFormats(paks.string()) == std::set<std::string>{"PCD3D_SM6"});
+    // No packages, or none named: -dx12.
+    CHECK(UnrealShaderFormats((root / "Goddess/Content").string()).empty());
+    fs::remove_all(paks);
+    fs::create_directories(paks);
+    Write(paks / "global.utoc", IoStoreToc("", 0));
+    CHECK(UnrealShaderFormats(paks.string()).empty() && !ProbeGame(root.string(), program).unreal_sm5_only);
+  }
   {  // Nanite's name in a game that isn't Unreal, or no Shipping program behind the launcher: no Unreal 5.
     const auto root = fresh();
     PeSpec named{true, {"d3d11.dll"}};
@@ -1336,7 +1476,7 @@ int main() {
 
     // A copy set up while it counted as Unreal starts REDprelauncher.exe with -dx11 and Wine's Direct3D 12. Its recipe
     // is made again at the next Play, as this setup made it.
-    CHECK(DefaultsRevision("unreal") == 1 && DefaultsRevision("unreal5") == 1);
+    CHECK(DefaultsRevision("unreal") == 1 && DefaultsRevision("unreal5") == 2);
     auto old = recipe;
     old.launch_entries = {recipe.launch_entries[1]};
     old.launch_entries[0].id = "launch-1";
@@ -1407,7 +1547,7 @@ int main() {
       GameRecipe recipe;
       std::string reason;
       CHECK(GenerateGameRecipe(9003, "Unreal", {{"", "", "Game.exe", "", ""}}, root.string(), &recipe, &reason, kit));
-      CHECK(recipe.detected == "unreal5,dx11 graphics=dxvk" && recipe.defaults_revision == 1 &&
+      CHECK(recipe.detected == "unreal5,dx11 graphics=dxvk" && recipe.defaults_revision == 2 &&
             recipe.arguments == "-dx11" && !recipe.defaults.count("d3d12"));
       for (const char* program : {"Game/Binaries/Win64/Game-Win64-Shipping.exe", "Sodor/Binaries/Win64/WondersOfSodor.exe"}) {
         auto expected = recipe;
@@ -1424,7 +1564,7 @@ int main() {
       launcher.launch_entries[0].executable = "Game.exe";
       launcher.defaults_revision = 0;
       CHECK(RefreshRecipeDefaults(root.string(), kit, &launcher) && launcher.arguments == "-dx11" &&
-            launcher.defaults_revision == 1 && launcher.launch_entries[0].executable == "Game.exe");
+            launcher.defaults_revision == 2 && launcher.launch_entries[0].executable == "Game.exe");
     }
   }
   {  // Generated recipes: DXVK through overrides that follow the graphics value; graphics is open.
