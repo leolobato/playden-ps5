@@ -128,7 +128,8 @@ std::string FillSettingsOnlyRecipe(GameRecipe* recipe, const GameRecipe& own,
   recipe->resolution_arguments = own.resolution_arguments;
   // The fields are completed as own's are (the DXVK overrides a generated recipe leaves to Graphics, its arguments).
   recipe->generated_launch = UsesGeneratedLaunch(own);
-  if (recipe->graphics.empty()) recipe->graphics = own.graphics;
+  // Automatic in a shared settings-only recipe is Playden's value for the copy too (#1525).
+  if (recipe->graphics.empty() || ChoiceFollowsGame("graphics", recipe->graphics)) recipe->graphics = own.graphics;
   auto& defaults = recipe->defaults;
   // The copy's program decides the architecture.
   defaults.erase("architecture");

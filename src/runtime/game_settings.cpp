@@ -1044,6 +1044,8 @@ bool SettingChoiceOffered(std::string_view id, std::string_view value) {
   return id != "steam_features" || value != "online" || OnlineSteamEnabled();
 }
 
+bool ChoiceFollowsGame(std::string_view id, std::string_view value) { return id == "graphics" && value == "auto"; }
+
 bool IsUnlockKey(std::string_view key) {
   const std::string_view prefix = kUnlockPrefix;
   if (key.size() <= prefix.size() || key.substr(0, prefix.size()) != prefix) return false;
@@ -1575,6 +1577,9 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
     const auto layer = [&](const std::map<std::string, std::string>& source, ValueSource kind) {
       const auto found = source.find(definition.id);
       if (found == source.end()) return true;
+      // Graphics = Automatic from a preset or the player is no choice: the value under it applies (the preset's, else
+      // the recipe's), never an auto the title shell would draw with GDI (#1525).
+      if (kind != ValueSource::kRecipe && ChoiceFollowsGame(definition.id, found->second)) return true;
       std::string reason;
       // A recipe's Online while online-steam is off is ignored, as a saved one is: the game keeps working.
       if (kind == ValueSource::kRecipe && !SettingChoiceOffered(definition.id, found->second)) return true;
@@ -3103,6 +3108,14 @@ bool RecordFromValue(const storage_json::Value& root, GameSettingsRecord* out) {
     out->steam_app_id = ParseSteamAppId(app->text()).value_or(0);
   if (const auto* launch = root.Find("steam_launch"); launch && launch->is_string())
     out->steam_launch = steam::RelativeGamePath(launch->text()).value_or(std::string());
+  // Graphics = Automatic saved by an earlier build only put a bare auto in the profile (#1525). It goes, and the next
+  // revision publishes the profile again: a title already published with auto gets the graphics that apply now.
+  if (const auto graphics = out->overrides.find("graphics");
+      graphics != out->overrides.end() && ChoiceFollowsGame(graphics->first, graphics->second)) {
+    out->overrides.erase(graphics);
+    if (out->revision < std::numeric_limits<std::uint64_t>::max()) ++out->revision;
+    out->changed_on_load = true;
+  }
   // Pixel shaders "auto" (Automatic) is gone; such a record takes the default, wave32.
   if (const auto waves = out->overrides.find("pixel_shader_waves");
       waves != out->overrides.end() && waves->second == "auto")
@@ -4633,6 +4646,15 @@ bool DropOnlineSteamSettingsFile(const std::string& path, std::size_t* changed, 
   return *changed == 0 || SaveGameSettingsFile(path, records, reason);
 }
 
+bool SaveUpgradedGameSettingsFile(const std::string& path, std::size_t* changed, std::string* reason) {
+  *changed = 0;
+  std::map<GameId, GameSettingsRecord> records;
+  if (!LoadGameSettingsFile(path, &records, reason)) return false;
+  for (const auto& [game, record] : records)
+    if (record.changed_on_load) ++*changed;
+  return *changed == 0 || SaveGameSettingsFile(path, records, reason);
+}
+
 bool MigrateLegacyGameSettingsFile(const std::string& legacy_path,
                                    const std::string& private_path,
                                    std::string* reason) {
@@ -5988,6 +6010,8 @@ CommunityRecipe BuildSettingsOnlyRecipe(const CommunityRecipe& base, const Effec
   shared.prefix.clear();
   // Graphics is a field of its own: the base's, or the player's when they changed it.
   shared.graphics = after.graphics != before.graphics ? after.graphics : base.recipe.graphics;
+  // A base shared with Graphics = Automatic (an earlier Playden wrote the player's auto) passes on no graphics (#1525).
+  if (ChoiceFollowsGame("graphics", shared.graphics)) shared.graphics.clear();
   shared.defaults = base.recipe.defaults;
   // Not even from the base: a recipe shared before a row became the player's own may still carry it.
   for (auto it = shared.defaults.begin(); it != shared.defaults.end();)

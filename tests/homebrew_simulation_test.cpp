@@ -4179,11 +4179,33 @@ void community_sharing(const std::filesystem::path& fixtures, const std::filesys
     for (const char* section : {"section-compatibility", "section-advanced"})
         if (!has_row(simulation, "setting-graphics")) activate(simulation, section);
     activate(simulation, "setting-graphics");
+    // Not Automatic: that is the game's own value (#1525), no change to share.
     for (const auto& row : simulation.view().rows)
-        if (row.key.rfind("choice-", 0) == 0 && !row.selected && row.enabled) { activate(simulation, row.key); break; }
+        if (row.key.rfind("choice-", 0) == 0 && !row.selected && row.enabled && row.title != "Automatic") {
+            activate(simulation, row.key);
+            break;
+        }
     decision = simulation.ShareDecisionFor(game);
     check(decision.kind == cm::ShareKind::kAskPlayer && decision.preselect == cm::ShareChoice::kNew,
           "another graphics choice pre-selects Share as a new recipe");
+    {  // Graphics = Automatic names the game's value and goes back to it: no saved auto for the profile (#1525).
+        check(simulation.state().game_settings.at(game).overrides.count("graphics") == 1, "the other graphics is saved");
+        activate(simulation, "setting-graphics");
+        const playden::homebrew::ViewRow* automatic = nullptr;
+        for (const auto& row : simulation.view().rows)
+            if (row.key.rfind("choice-", 0) == 0 && row.title == "Automatic") automatic = &row;
+        check(automatic && automatic->subtitle.rfind("Uses ", 0) == 0 &&
+                  automatic->subtitle.find(", the game's choice.") != std::string::npos,
+              "Automatic says which graphics the game uses");
+        const auto key = automatic ? automatic->key : std::string();
+        activate(simulation, key);
+        check(!simulation.state().game_settings.at(game).overrides.count("graphics"),
+              "Automatic leaves no graphics override");
+        playden::runtime::EffectiveSettings automatic_values;
+        check(simulation.EffectiveSettingsFor(game, &automatic_values) && automatic_values.graphics != "auto" &&
+                  automatic_values.values.at("graphics").source == playden::runtime::ValueSource::kRecipe,
+              "Automatic plays with the game's graphics");
+    }
 
     // This console's own recipe, its pull request in review: an update, no question.
     check(simulation.scenario("share-own"), "share-own scenario loads");

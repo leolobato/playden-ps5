@@ -237,6 +237,10 @@ void SetOnlineSteamEnabled(bool enabled);
 bool OnlineSteamEnabled();
 // Whether a setting's choice is offered at all (Steam features = Online only with online-steam).
 bool SettingChoiceOffered(std::string_view id, std::string_view value);
+// Whether a player's or preset's value is no choice at all (Graphics = Automatic, #1525): the value under it applies (a
+// preset's, else the recipe's or the game probe's), so the profile never gets a bare auto that the title shell draws
+// like GDI.
+bool ChoiceFollowsGame(std::string_view id, std::string_view value);
 
 // The 17 controller buttons prospero-win binds, as setting ids "button.<name>".
 // The rows a controller preset sets, by preset id: setting id → value.
@@ -405,6 +409,9 @@ struct GameSettingsRecord {
   // Another game whose recipes the chooser lists beside the game's own, and whose newer revisions show as updates:
   // set when the player chose one of its recipes from a search, cleared by Unlink. Saved only when set.
   GameRef linked_game;
+  // Loading changed the record (an earlier build's Graphics = Automatic dropped, its revision moved on): the file is
+  // rewritten once at startup (SaveUpgradedGameSettingsFile). Not saved, not compared.
+  bool changed_on_load = false;
 };
 
 inline bool operator==(const GameSettingsRecord& left, const GameSettingsRecord& right) {
@@ -1300,6 +1307,9 @@ bool SaveGameSettingsFile(const std::string& path, const std::map<GameId, GameSe
 bool DropOnlineSteamSettings(GameSettingsRecord* record);
 // The same for every game in the file, saved only when one changed. *changed counts the games.
 bool DropOnlineSteamSettingsFile(const std::string& path, std::size_t* changed, std::string* reason);
+// Saves the file again when loading changed a record (GameSettingsRecord::changed_on_load), so the change and its
+// revision are on disk before a title is published from them. *changed counts the games.
+bool SaveUpgradedGameSettingsFile(const std::string& path, std::size_t* changed, std::string* reason);
 // One-time import from the legacy approved state tree into an already-created
 // private settings root. The owned legacy file must be 0600/0644; the private
 // destination must be absent and is published as 0600. The source is preserved.

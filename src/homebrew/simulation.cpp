@@ -10130,6 +10130,10 @@ void Simulation::rebuild_view() {
                     value = choice.value;
                     item.title = choice.label;
                     item.subtitle = rt::SettingChoiceExplanation(settings_values, modal.setting_id, value);
+                    // Graphics = Automatic is what the game has without the player's choice: it names that value.
+                    if (rt::ChoiceFollowsGame(modal.setting_id, value) && !rt::ChoiceFollowsGame(modal.setting_id, inherited.value))
+                        item.subtitle = "Uses " + choice_label(*rt::FindSetting(modal.setting_id), inherited.value) +
+                                        (inherited.source == rt::ValueSource::kPreset ? ", the preset's choice." : ", the game's choice.");
                     // A choice the other settings rule out (Frame limit 120 without 120 Hz output) says why.
                     if (auto why = rt::SettingChoiceUnavailable(settings_values, modal.setting_id, value); !why.empty()) {
                         item.subtitle = std::move(why);
@@ -17313,7 +17317,7 @@ rt::MyPresetChange Simulation::SaveGameAsMyPreset(GameId id, std::string_view na
         // Keep them on this game (including "Change anyway"), without replacing its own overrides.
         if (const auto* previous = preset_for(id))
             for (const auto& [setting, value] : previous->settings)
-                if (!settings.count(setting)) record.overrides.try_emplace(setting, value);
+                if (!settings.count(setting) && !rt::ChoiceFollowsGame(setting, value)) record.overrides.try_emplace(setting, value);
         rt::ChoosePreset(&record, *preset_id);
         for (const auto& [setting, value] : settings) record.overrides.erase(setting);
         edited.emplace(id, std::move(record));
@@ -22343,8 +22347,10 @@ bool Simulation::set_game_setting(const std::string& id, const std::string& valu
         }
     }
     // Choosing the inherited value removes the override, so the row is no longer "changed".
-    const bool inherited = rt::BuildEffectiveSettings(RecipeFor(game), preset_for(game), overrides, kit_for(game), &base, &error)
-        && rt::ChosenValue(base.values.at(id)) == value;
+    // Graphics = Automatic is the game's value too: a saved auto would change nothing.
+    const bool inherited = rt::ChoiceFollowsGame(id, value) ||
+        (rt::BuildEffectiveSettings(RecipeFor(game), preset_for(game), overrides, kit_for(game), &base, &error)
+         && rt::ChosenValue(base.values.at(id)) == value);
     if (inherited) record.overrides.erase(id);
     else record.overrides[id] = value;
     ++record.revision;

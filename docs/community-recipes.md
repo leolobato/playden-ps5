@@ -213,8 +213,9 @@ Each recipe field is one of three kinds:
 |---|---|---|
 | `launch_entries`, `architecture`, `runtime`, `prefix`, `detected`, `dll_overrides`, `arguments`, `resolution_arguments` | `defaults`, `locked` (empty, as in every community recipe), `requirements`, `name`, the `community` block | the fields in the first column, `executable`, `registry`, `ini`, `game_files`, `steam_api_copies` |
 
-`graphics` may be in the file: when it is, it wins over Playden's; without it, Playden's applies. OpenGL is
-`"graphics": "opengl"`, not a default, because the Graphics row always comes from the recipe's field.
+`graphics` may be in the file: when it is, it wins over Playden's; without it, or with `auto` (which an earlier
+Playden wrote when the player picked Automatic), Playden's applies. OpenGL is `"graphics": "opengl"`, not a default,
+because the Graphics row always comes from the recipe's field.
 vkd3d-proton is the `d3d12` default. `registry` and `ini` values belong to a program, so only a recipe with its own
 program (format 1) may carry them.
 

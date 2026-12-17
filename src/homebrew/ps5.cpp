@@ -387,6 +387,14 @@ int main() {
                 playden::app::AppendLogLine(log_root, "launch.log", "online Steam settings reset for " +
                                                                     std::to_string(dropped) + " games: online-steam is off");
         }
+        if (settings_file) {
+            std::size_t upgraded = 0;
+            if (!playden::runtime::SaveUpgradedGameSettingsFile(settings_file->string(), &upgraded, &settings_reason))
+                playden::app::AppendLogLine(log_root, "launch.log", "game settings not upgraded: " + settings_reason);
+            else if (upgraded)
+                playden::app::AppendLogLine(log_root, "launch.log", "game settings upgraded for " + std::to_string(upgraded) +
+                                                                    " games: Graphics = Automatic uses the game's graphics");
+        }
         // The layout move held something back this start: say so where the logs are read.
         if (!native_access.notice.empty()) {
             playden::app::AppendLogLine(log_root, "runtime.log", "layout notice: " + native_access.notice);

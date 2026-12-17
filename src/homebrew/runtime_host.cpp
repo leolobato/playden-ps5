@@ -4688,7 +4688,10 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     run_recipe = *recipe;
     // The recipe's graphics came from the program the game was prepared for. An OpenGL program among Direct3D ones
     // can't draw with those, unless the player chose them or the recipe requires them.
-    if (!saved.overrides.count("graphics") && !recipe->locked.count("graphics") &&
+    const auto chosen_graphics = saved.overrides.find("graphics");
+    const bool player_graphics = chosen_graphics != saved.overrides.end() &&
+                                 !rt::ChoiceFollowsGame(chosen_graphics->first, chosen_graphics->second);
+    if (!player_graphics && !recipe->locked.count("graphics") &&
         rt::ProgramDrawsWithOpenGLOnly(HostPath(record.install_path).string(), setup_program))
       run_recipe->graphics = "opengl";
     if (!run_launcher_mode) std::erase_if(run_recipe->defaults, button);

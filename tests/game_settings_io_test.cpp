@@ -170,6 +170,25 @@ int main(int argc, char** argv) {
     CHECK(Read(stores) == written);
   }
   {
+    // Graphics = Automatic saved by an earlier build (#1525): the startup pass writes the record without it and with the
+    // next revision, once; the revision a title is then published at is the one on disk.
+    const auto upgraded = root / "upgraded.json";
+    std::ofstream(upgraded) << "{\"version\":1,\"games\":{\"70\":{\"preset\":\"\",\"revision\":2,\"overrides\":"
+                               "{\"graphics\":\"auto\",\"controller_preset\":\"mouse\"}},\"220\":{\"preset\":\"\","
+                               "\"revision\":3,\"overrides\":{\"graphics\":\"dxvk\"}}}}\n";
+    CHECK(::chmod(upgraded.c_str(), 0600) == 0);
+    std::size_t changed = 9;
+    CHECK(SaveUpgradedGameSettingsFile(upgraded.string(), &changed, &reason) && changed == 1);
+    std::map<playden::GameId, GameSettingsRecord> after;
+    CHECK(LoadGameSettingsFile(upgraded.string(), &after, &reason));
+    CHECK(after.at(SteamId(70)).revision == 3 && !after.at(SteamId(70)).changed_on_load &&
+          after.at(SteamId(70)).overrides == (std::map<std::string, std::string>{{"controller_preset", "mouse"}}));
+    CHECK(after.at(SteamId(220)).revision == 3 && after.at(SteamId(220)).overrides.at("graphics") == "dxvk");
+    // Nothing left to change: the file stays as it is.
+    const auto settled = Read(upgraded);
+    CHECK(SaveUpgradedGameSettingsFile(upgraded.string(), &changed, &reason) && changed == 0 && Read(upgraded) == settled);
+  }
+  {
     // A game's Steam app ID (another store's game) is saved only when set, even as the record's only
     // value; a malformed one is dropped and the rest of the record loads.
     const auto imported = playden::GameId::Local("0f8fad5b-d9cb-469f-a165-70867728950e");

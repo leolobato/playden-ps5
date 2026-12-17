@@ -1443,8 +1443,11 @@ int main() {
     CHECK(!settings.values.at("graphics").locked && settings.graphics == "dxvk");
     CHECK(settings.dll_overrides == std::string(kDxvkOverrides) + ";winmm=n");
     CHECK(settings.arguments == "-force-d3d11 -screen-width 1920 -screen-height 1080");
+    // Graphics = Automatic is the game's DXVK, with its overrides (#1525); another graphics drops them.
     CHECK(BuildEffectiveSettings(recipe, nullptr, {{"graphics", "auto"}}, KitCapabilities{}, &settings, &error));
-    CHECK(settings.graphics == "auto" && settings.dll_overrides.empty());
+    CHECK(settings.graphics == "dxvk" && settings.dll_overrides == kDxvkOverrides);
+    CHECK(BuildEffectiveSettings(recipe, nullptr, {{"graphics", "gdi"}}, KitCapabilities{}, &settings, &error));
+    CHECK(settings.graphics == "gdi" && settings.dll_overrides.empty());
     // Steam features: emulation by default here, and the player may choose the game's own files.
     CHECK(settings.values.at("steam_features").value == "emulate" && !settings.values.at("steam_features").locked);
     CHECK(settings.values.at("steam_input").value == "auto" && settings.values.at("steam_input").available);

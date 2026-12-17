@@ -173,6 +173,12 @@ void Apply() {
   FillSettingsOnlyRecipe(&community.recipe, own, copy);
   CHECK(community.recipe.graphics == "opengl" && BuildEffectiveSettings(community.recipe, nullptr, {}, kit, &settings, &error) &&
         settings.graphics == "opengl");
+  // A file shared with Graphics = Automatic (an earlier Playden wrote the player's auto) takes Playden's, as one
+  // without graphics does: auto would leave a DXVK game drawing with GDI (#1525).
+  community = Read("\"controller_preset\": \"mouse\"", "auto");
+  FillSettingsOnlyRecipe(&community.recipe, own, copy);
+  CHECK(community.recipe.graphics == "dxvk" && BuildEffectiveSettings(community.recipe, nullptr, {}, kit, &settings, &error) &&
+        settings.graphics == "dxvk");
 
   // A program the copy has: it starts, built as the copy says, with the recipe's arguments for it.
   community = Read("\"program\": \"bin\\\\Old.exe\", \"program_arguments\": \"-windowed\"");
@@ -342,6 +348,19 @@ void Share() {
   CHECK(BuildEffectiveSettings(filled.recipe, nullptr, {{"resolution", "1280x720"}}, kit, &after, &error));
   const auto kept = BuildSettingsOnlyRecipe(base, before, after, playden::GameRef::Steam(274520), "Darkwood");
   CHECK(kept.recipe.graphics.empty() && !Has(SerializeCommunityRecipe(kept), "\"graphics\""));
+  // Graphics = Automatic is the game's value: the share keeps the base's field, never a bare auto (#1525).
+  CHECK(BuildEffectiveSettings(filled.recipe, nullptr, {{"graphics", "auto"}}, kit, &after, &error) &&
+        after.graphics == "dxvk");
+  const auto automatic = BuildSettingsOnlyRecipe(base, before, after, playden::GameRef::Steam(274520), "Darkwood");
+  CHECK(automatic.recipe.graphics.empty() && !Has(SerializeCommunityRecipe(automatic), "\"graphics\""));
+  // A base that holds Graphics = Automatic itself (shared by an earlier Playden) passes on no graphics either.
+  auto automatic_base = Read("\"controller_preset\": \"mouse\"", "auto");
+  auto automatic_filled = automatic_base;
+  FillSettingsOnlyRecipe(&automatic_filled.recipe, own, copy);
+  CHECK(BuildEffectiveSettings(automatic_filled.recipe, nullptr, {}, kit, &before, &error) &&
+        BuildEffectiveSettings(automatic_filled.recipe, nullptr, {{"resolution", "1280x720"}}, kit, &after, &error));
+  const auto reshared = BuildSettingsOnlyRecipe(automatic_base, before, after, playden::GameRef::Steam(274520), "Darkwood");
+  CHECK(reshared.recipe.graphics.empty() && !Has(SerializeCommunityRecipe(reshared), "\"graphics\""));
   // The system locale is shared once a player sets it (a Japanese game that needs code page 932); Language and region
   // is the player's own language and stays out (#1025).
   {

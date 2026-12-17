@@ -1313,6 +1313,51 @@ int main(int argc, char** argv) {
     // The player's own Graphics still wins over the preset's.
     CHECK(BuildEffectiveSettings(detected, opengl_preset, {{"graphics", "dxvk"}}, zink, &settings, &error));
     CHECK(settings.graphics == "dxvk" && settings.values.at("graphics").source == ValueSource::kUser);
+    // Graphics = Automatic chosen by the player is the game's value, never a bare auto in the profile: the title
+    // shell draws auto with GDI, so a DXVK or OpenGL game had no Direct3D or OpenGL (#1525).
+    for (const char* game_graphics : {"dxvk", "opengl"}) {
+      auto automatic = detected;
+      automatic.graphics = game_graphics;
+      CHECK(BuildEffectiveSettings(automatic, nullptr, {{"graphics", "auto"}}, zink, &settings, &error));
+      CHECK(settings.graphics == game_graphics && settings.values.at("graphics").source == ValueSource::kRecipe);
+      CHECK(settings.dll_overrides == (automatic.graphics == "dxvk" ? std::string(kDxvkOverrides) : std::string()));
+      CHECK(RenderProsperoProfile(automatic, settings, target, &profile, &reason));
+      CHECK(profile.text.find("\ngraphics = " + std::string(game_graphics) + "\n") != std::string::npos &&
+            profile.text.find("graphics = auto") == std::string::npos);
+      // A share carries the game's value, as if the player had changed nothing.
+      CHECK(BuildCommunityRecipe(automatic, settings, playden::GameRef::Steam(220), "Half-Life 2").recipe.graphics ==
+            game_graphics);
+      // Over a preset that sets Graphics, the player's Automatic is what they'd have without it: the preset's.
+      CHECK(BuildEffectiveSettings(automatic, opengl_preset, {{"graphics", "auto"}}, zink, &settings, &error));
+      CHECK(settings.graphics == "opengl" && settings.values.at("graphics").source == ValueSource::kPreset);
+      CHECK(RenderProsperoProfile(automatic, settings, target, &profile, &reason));
+      CHECK(profile.text.find("\ngraphics = opengl\n") != std::string::npos);
+    }
+    // A preset of the player's own that says Automatic leaves the game's value.
+    SettingsPreset automatic_preset;
+    automatic_preset.id = "automatic", automatic_preset.settings = {{"graphics", "auto"}};
+    CHECK(BuildEffectiveSettings(detected, &automatic_preset, {}, zink, &settings, &error));
+    CHECK(settings.graphics == "dxvk" && settings.values.at("graphics").source == ValueSource::kRecipe &&
+          settings.dll_overrides == kDxvkOverrides);
+    // A game whose files left Automatic keeps it (#959 is about that probe, not this).
+    {
+      auto probe_auto = detected;
+      probe_auto.graphics = "auto";
+      CHECK(BuildEffectiveSettings(probe_auto, nullptr, {{"graphics", "auto"}}, zink, &settings, &error));
+      CHECK(settings.graphics == "auto");
+    }
+    // A record an earlier build saved with Graphics = Automatic drops it on load: the game is no longer "changed".
+    GameSettingsRecord automatic_record;
+    CHECK(ParseGameSettingsRecord(R"({"revision":4,"overrides":{"graphics":"auto","refresh":"60"}})", &automatic_record,
+                                  &reason));
+    CHECK(automatic_record.overrides == (std::map<std::string, std::string>{{"refresh", "60"}}));
+    // Its next revision publishes the profile again: a title published with auto had the same revision.
+    CHECK(automatic_record.revision == 5);
+    GameSettingsRecord unchanged_record;
+    CHECK(ParseGameSettingsRecord(R"({"revision":4,"overrides":{"graphics":"dxvk"}})", &unchanged_record, &reason));
+    CHECK(unchanged_record.revision == 4 && unchanged_record.overrides.at("graphics") == "dxvk");
+    CHECK(ChoiceFollowsGame("graphics", "auto") && !ChoiceFollowsGame("graphics", "gdi") &&
+          !ChoiceFollowsGame("syscall_dispatch", "auto"));
     // A recipe that locks Graphics keeps its own (Scott Pilgrim EX draws only on DXVK).
     GameRecipe scott;
     CHECK(ParseGameRecipe(ReadText(source / "runtime/recipes/steam-2640950-scottpilgrimex-v1.json"), &scott, &reason));
