@@ -100,7 +100,20 @@ int main(int argc, char** argv) {
   identity.owned_dlc = {3001, 3000, 3001};
   identity.depots = {2062431};
   auto result = EmulateSteamworks(root.string(), emulator, identity);
-  CHECK(result.ok && result.changed.size() == 2);
+  CHECK(result.ok && result.changed.size() == 2 && result.answers);
+  // A folder with no Steam library, or only one of the other architecture than its name says, has no emulator to
+  // give a Steam Input controller (#1523: Playden then leaves the pad visible to the game's SDL).
+  {
+    const auto bare = root.parent_path() / (root.filename().string() + "-bare");
+    fs::remove_all(bare);
+    fs::create_directories(bare);
+    auto none = EmulateSteamworks(bare.string(), emulator, identity);
+    CHECK(none.ok && none.found.empty() && !none.answers);
+    Write(bare / "steam_api64.dll", own32);
+    none = EmulateSteamworks(bare.string(), emulator, identity);
+    CHECK(none.ok && none.found.size() == 1 && none.changed.empty() && !none.answers);
+    fs::remove_all(bare);
+  }
   const auto plugin = root / "Game_Data/Plugins/x86_64";
   CHECK(Read(plugin / "Steam_API64.dll") == emulator64 && Read(plugin / "Steam_API64.dll.orig") == own64);
   CHECK(Read(root / "bin/steam_api.dll") == emulator32 && Read(root / "bin/steam_api.dll.orig") == own32);
@@ -662,6 +675,40 @@ int main(int argc, char** argv) {
     fs::remove(reg_bottle / "user.reg");
     fs::create_symlink(root / "elsewhere/user.reg", reg_bottle / "user.reg");
     CHECK(!SteamClientRegistryRemovalIn(reg_bottle.string()));
+  }
+
+  // #1523: a game with a Steam Input controller doesn't also see the pad through its own SDL, as with Steam.
+  {
+    const std::string none = "WINE REGISTRY Version 2\n\n[Environment] 1\n\"TEMP\"=\"C:\\\\temp\"\n\n";
+    const auto hide = SteamInputPadRegistryValues(true, false, none);
+    CHECK(hide.size() == 1);
+    CHECK(hide[0].key == "Environment" && hide[0].name == "SDL_GAMECONTROLLER_IGNORE_DEVICES");
+    CHECK(hide[0].data == "\"0x045e/0x028e\"");
+    // Nothing to take away without one, and nothing to set when the game's Environment variables name it.
+    CHECK(SteamInputPadRegistryValues(false, false, none).empty());
+    CHECK(SteamInputPadRegistryValues(true, true, none).empty());
+    // Playden's value, as Wine saves it: kept while it is wanted, removed once the controller goes (Game's own, or no
+    // layout) or the player sets the variable.
+    const std::string ours =
+        "WINE REGISTRY Version 2\n\n[Environment] 1794571560\n#time=1dd736758eb9b0c\n"
+        "\"SDL_GAMECONTROLLER_IGNORE_DEVICES\"=\"0x045e/0x028e\"\n\n";
+    CHECK(SteamInputPadRegistryValues(true, false, ours).empty());
+    for (const auto& gone : {SteamInputPadRegistryValues(false, false, ours), SteamInputPadRegistryValues(true, true, ours)}) {
+      CHECK(gone.size() == 1);
+      CHECK(gone[0].key == "Environment" && gone[0].name == "SDL_GAMECONTROLLER_IGNORE_DEVICES" && gone[0].data.empty());
+    }
+    // A value of the bottle's own stays, both ways; Playden's text in another key is not the variable.
+    const std::string own = "WINE REGISTRY Version 2\n\n[Environment] 1\n\"SDL_GAMECONTROLLER_IGNORE_DEVICES\"=\"0x1234/0x5678\"\n\n";
+    CHECK(SteamInputPadRegistryValues(true, false, own).empty());
+    CHECK(SteamInputPadRegistryValues(false, false, own).empty());
+    const std::string other = "WINE REGISTRY Version 2\n\n[Software\\\\Other] 1\n\"SDL_GAMECONTROLLER_IGNORE_DEVICES\"=\"0x045e/0x028e\"\n\n";
+    CHECK(SteamInputPadRegistryValues(false, false, other).empty());
+    CHECK(SteamInputPadRegistryValues(true, false, other).size() == 1);
+    // From a bottle: one that can't be read is an error.
+    const auto pad_bottle = root / "pad-bottle";
+    Write(pad_bottle / "user.reg", ours);
+    CHECK(SteamInputPadRegistryValuesIn(false, false, pad_bottle.string()).value().size() == 1);
+    CHECK(!SteamInputPadRegistryValuesIn(true, false, (root / "no-bottle").string()));
   }
 
   fs::remove_all(root);

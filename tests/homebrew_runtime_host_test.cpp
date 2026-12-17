@@ -2596,6 +2596,11 @@ void PreparesGameWithoutShippedRecipe() {
   }
   CHECK(logged("steamworks app=4242 steam input config from steam: file=2249297099 type=controller_xboxone bytes=1"));
   CHECK(logged("steamworks app=4242 steam input action sets=1 source=steam"));
+  // With a Steam Input controller the game's own SDL doesn't also see the pad, or each press would come twice (#1523).
+  const auto pad_reg = fixture.root / "data/playden/games/steam-4242/library/prefixes/game/user.reg";
+  const std::string hidden_pad = "\"SDL_GAMECONTROLLER_IGNORE_DEVICES\"=\"0x045e/0x028e\"";
+  CHECK(Read(pad_reg).find("[Environment]") != std::string::npos && Read(pad_reg).find(hidden_pad) != std::string::npos);
+  CHECK(logged("steamworks app=4242 steam input pad hidden from sdl"));
   const auto kept_config = ReadSteamInputConfigCache(game.string());
   CHECK(kept_config && kept_config->published_file_id == 2249297099ull && kept_config->text.find("walk") != std::string::npos);
   Write(game / "Input/steam_input_manifest.vdf", manifest_text, 0644);
@@ -2604,6 +2609,8 @@ void PreparesGameWithoutShippedRecipe() {
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
   CHECK(!fs::exists(game / "Bin/steam_settings/controller"));
   CHECK(logged("steamworks app=4242 steam input off: settings"));
+  CHECK(Read(pad_reg).find("SDL_GAMECONTROLLER_IGNORE_DEVICES") == std::string::npos);
+  CHECK(logged("steamworks app=4242 steam input pad shown to sdl"));
   // Back to Online, kept for the Home screen, for the restarts below.
   saved_settings = {{"steam_features", "online"}, {"steam_sign_in", "kept"}};
   host.Shutdown();

@@ -1425,9 +1425,6 @@ bool IsGraphicsDllOverride(const GameRecipe& recipe, const std::string& entry) {
   return UsesGeneratedLaunch(recipe) && entry == kDxvkOverrides;
 }
 
-namespace {
-// Whether an Environment variables value (NAME=value entries separated by ';') sets the variable name: the name
-// before an entry's first '=', trimmed. A value that merely contains the name sets nothing.
 bool EnvironmentSetsName(std::string_view entries, std::string_view name) {
   std::size_t start = 0;
   while (start <= entries.size()) {
@@ -1444,6 +1441,7 @@ bool EnvironmentSetsName(std::string_view entries, std::string_view name) {
   return false;
 }
 
+namespace {
 // The value an Environment variables value gives the variable name, trimmed; the last entry wins, as in the bottle
 // (RenderBottleEnvironment). Empty when no entry sets it.
 std::string EnvironmentValueOf(std::string_view entries, std::string_view name) {

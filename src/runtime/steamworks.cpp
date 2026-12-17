@@ -430,6 +430,7 @@ SteamworksResult EmulateSteamworks(const std::string& install_root, const std::s
     }
     if (!WriteSettings(path.parent_path(), identity, original))
       return fail("Playden could not write the game's Steam settings.");
+    result.answers = true;
   }
   for (const auto& relative : identity.steam_api_copies) {
     const auto source = OriginalFor(root, result.found, relative);
@@ -764,6 +765,28 @@ std::optional<std::vector<RegistryValue>> SteamClientRegistryRemovalIn(const std
   const auto text = ReadFile(path, 32u * 1024u * 1024u);
   if (!text) return std::nullopt;
   return SteamClientRegistryRemoval(*text);
+}
+
+std::vector<RegistryValue> SteamInputPadRegistryValues(bool steam_input_controller, bool player_sets,
+                                                       const std::string& user_reg) {
+  const auto environment = RegistrySection(user_reg, "Environment");
+  const bool ours = SectionNames(environment, kSteamInputHiddenPadsName, kSteamInputHiddenPads);
+  if (steam_input_controller && !player_sets) {
+    // A value of the bottle's own (a player's edit) stays, as Playden's does.
+    const auto named = Lower("\"" + std::string(kSteamInputHiddenPadsName) + "\"=");
+    for (const auto& line : environment)
+      if (line.compare(0, named.size(), named) == 0) return {};
+    return {{"Environment", kSteamInputHiddenPadsName, RegistryText(kSteamInputHiddenPads)}};
+  }
+  if (!ours) return {};
+  return {{"Environment", kSteamInputHiddenPadsName, ""}};
+}
+
+std::optional<std::vector<RegistryValue>> SteamInputPadRegistryValuesIn(bool steam_input_controller, bool player_sets,
+                                                                        const std::string& prefix) {
+  const auto text = ReadFile(fs::path(prefix) / "user.reg", 32u * 1024u * 1024u);
+  if (!text) return std::nullopt;
+  return SteamInputPadRegistryValues(steam_input_controller, player_sets, *text);
 }
 
 std::string SerializeSteamworksFacts(const std::vector<std::uint32_t>& depots, const std::vector<std::uint32_t>& owned_dlc,

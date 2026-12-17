@@ -1869,6 +1869,7 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
   rt::SteamworksResult result;
   rt::SteamworksResult provided;
   std::uint64_t client_steam_id = 0;  // the account the client's registry values name
+  bool steam_input_controller = false;  // the emulator reports a Steam Input controller (identity.steam_input_sets)
   // The emulator's files name the signed-in account; before it is known they keep what Play wrote.
   const bool emulator_waits = (emulate || client) && !steam_account_known;
   // A game whose emulator waits gets its Steam files once the account is known (CatchUpSteamworks), not only at Play.
@@ -2034,11 +2035,13 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     identity.network = files.settings.values.at("steam_network").value != "offline";
     if (emulate) {
       result = rt::EmulateSteamworks(root.string(), emulator, identity);
+      steam_input_controller = result.answers && !identity.steam_input_sets.empty();
     } else {
       // The game's own library goes back in its place; the client and its settings go in the bottle.
       result = rt::RestoreSteamworks(root.string(), rt::RetiredSteamApiSha256(), *files.steam_api_copies, imported);
       client_steam_id = identity.steam_id;
       if (result.ok) provided = rt::ProvideSteamClient(files.prefix, emulator, identity);
+      steam_input_controller = provided.ok && !identity.steam_input_sets.empty();
       if (result.ok && !provided.ok) {
         result.ok = false;
         result.message = provided.message;
@@ -2073,6 +2076,33 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     } else if (!client && !values.empty()) {
       Log("steamworks app=" + std::to_string(record.runtime_number) + " steamclient registry removed=" +
           std::to_string(values.size()));
+    }
+  }
+  // The controller the emulator stands in for, hidden from the game's own SDL while the emulator gives it a Steam Input
+  // one, or each press would come twice (#1523). While the emulator waits for the account its files stay as they were,
+  // and so does this, unless the game's Environment variables set the variable now: Wine puts the bottle's value over
+  // the profile's, so Playden's goes.
+  const auto& environment = files.settings.values.at("environment");
+  const bool player_sets = environment.available && rt::EnvironmentSetsName(environment.value, rt::kSteamInputHiddenPadsName);
+  if ((emulator_waits ? player_sets : result.ok) && ::lstat((files.prefix + "/user.reg").c_str(), &hive) == 0) {
+    const auto read_pad = rt::SteamInputPadRegistryValuesIn(steam_input_controller, player_sets, files.prefix);
+    const auto pad = read_pad.value_or(std::vector<rt::RegistryValue>{});
+    std::string reason;
+    if (!read_pad) {
+      Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input pad: registry unreadable");
+      if (!emulator_waits) {
+        result.ok = false;
+        result.message = "Playden could not read the game's registry to check its controller values.";
+      }
+    } else if (!pad.empty() && !rt::ApplyBottleRegistryValues(pad, files.prefix, config_.unix_time(), "user.reg", &reason)) {
+      Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input pad: registry write failed " + reason);
+      if (!emulator_waits) {
+        result.ok = false;
+        result.message = "Playden could not write the game's controller values: " + reason + ".";
+      }
+    } else if (!pad.empty()) {
+      Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input pad " +
+          (pad.front().data.empty() ? "shown to sdl" : "hidden from sdl"));
     }
   }
   if (!emulator_waits) {

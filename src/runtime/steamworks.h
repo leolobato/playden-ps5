@@ -116,6 +116,9 @@ struct SteamworksResult {
   std::vector<std::string> found;    // every steam_api DLL found (relative), without steam_api_copies
   std::vector<std::string> skipped;  // steam_api_copies with no folder to go in or no single original to copy
   std::vector<std::string> shipped;  // imported only: emulator builds with no .orig, left as the folder shipped them
+  // EmulateSteamworks: the emulator answers the game from at least one library (its settings are beside it). False
+  // for a game with no Steam library, or only one of another architecture than its name says.
+  bool answers = false;
 };
 
 // steam_api.dll / steam_api64.dll below install_root (any case, at most 10 folders deep, no
@@ -150,6 +153,25 @@ std::vector<RegistryValue> SteamClientRegistryRemoval(const std::string& user_re
 // The same for the bottle at prefix: nothing for a bottle with no user.reg yet, nullopt when its user.reg can't be read
 // (a link, or larger than Playden reads).
 std::optional<std::vector<RegistryValue>> SteamClientRegistryRemovalIn(const std::string& prefix);
+
+// A game the emulator gives a Steam Input controller (SteamworksIdentity::steam_input_sets) gets every press through its
+// actions; one that also reads the controller itself through SDL (Slay the Spire 2, Godot 4.5) would get it twice
+// (#1523). Steam keeps the controller it remaps away from such a game; Playden can't hook the game's input, so it puts
+// the controller on SDL's own list of devices to skip (this variable, read when SDL scans), through the bottle's
+// Environment key: the title's controller in xinput mode is an Xbox 360 controller (prospero-win patches 0951 and
+// 0470). The emulator reads it through XInput, which the variable doesn't touch, and so does a game that reads XInput
+// itself (it still gets presses twice). The DualShock 4 of mode = playstation stays: the emulator finds no controller
+// there, so the game's own reading is its only one.
+inline constexpr char kSteamInputHiddenPadsName[] = "SDL_GAMECONTROLLER_IGNORE_DEVICES";
+inline constexpr char kSteamInputHiddenPads[] = "0x045e/0x028e";
+// The Environment value in user_reg (Wine's text): set while the emulator reports a Steam Input controller, unless the
+// game's Environment variables set the variable themselves (player_sets: the profile's value is the player's); else
+// removed when it is still Playden's. Empty when nothing needs changing.
+std::vector<RegistryValue> SteamInputPadRegistryValues(bool steam_input_controller, bool player_sets,
+                                                       const std::string& user_reg);
+// The same for the bottle at prefix, whose user.reg is there: nullopt when it can't be read.
+std::optional<std::vector<RegistryValue>> SteamInputPadRegistryValuesIn(bool steam_input_controller, bool player_sets,
+                                                                        const std::string& prefix);
 
 // The Steam host's mode (runtime/steam_host.h): the game keeps its own Steam library, which asks the running client
 // about the app in steam_appid.txt; without that file it would ask Steam to start the game again and quit. The library

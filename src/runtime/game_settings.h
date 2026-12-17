@@ -875,6 +875,10 @@ std::vector<RegistryValue> RenderRegistryValues(const EffectiveSettings& setting
 // to the environment of the program it starts.
 bool IsBottleEnvironmentEntry(std::string_view name, std::string_view value);
 
+// Whether an Environment variables value (NAME=value entries separated by ';') sets the variable name: the name
+// before an entry's first '=', trimmed. A value that merely contains the name sets nothing.
+bool EnvironmentSetsName(std::string_view entries, std::string_view name);
+
 // Any other variable Environment variables takes: a name no profile section carries (none of the families above,
 // and not WINE...), for the game's Windows programs, which see it through the same Environment key. Wine and the
 // drivers don't. Windows' and Wine's own variables (PATH, TEMP, SystemRoot...) are refused: the bottle needs them.
