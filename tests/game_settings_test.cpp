@@ -5396,6 +5396,40 @@ int main(int argc, char** argv) {
                                  &settings, &error));
     CHECK(Value(settings, "controller_layout").empty() && !ControllerLayoutInEffect(settings) &&
           settings.values.at("controller_preset").available);
+    // A layout only the recipe brings (GoldSrc's, #739) plays when nothing above it sets the older rows.
+    {
+      auto goldsrc = hl2;
+      goldsrc.defaults["controller"] = "keyboard";
+      goldsrc.defaults["controller_layout"] = wasd;
+      CHECK(BuildEffectiveSettings(goldsrc, nullptr, {}, map_kit, &settings, &error));
+      CHECK(ControllerLayoutInEffect(settings) && Value(settings, "controller") == "keyboard");
+      // The player's Button mapping and Pointer stick (Half-Life's compatibility note) play instead, with Playden's
+      // controller mode: the recipe's layout and the mode that came with it give way.
+      const std::map<std::string, std::string> older = {{"button.cross", "space"}, {"pointer_stick", "right_stick"}};
+      CHECK(BuildEffectiveSettings(goldsrc, nullptr, older, map_kit, &settings, &error));
+      CHECK(!ControllerLayoutInEffect(settings) && Value(settings, "controller_layout").empty() &&
+            Value(settings, "controller") == FindSetting("controller")->playden_default &&
+            settings.values.at("button.cross").available && Value(settings, "button.cross") == "space");
+      CHECK(RenderProsperoProfile(goldsrc, settings, target, &profile, &reason));
+      CHECK(profile.text.find("map = 1") == std::string::npos && profile.text.find("\ncross = space\n") != std::string::npos &&
+            profile.text.find("\nmouse = right_stick\n") != std::string::npos);
+      // So does a controller preset the player picked.
+      CHECK(BuildEffectiveSettings(goldsrc, nullptr, {{"controller_preset", "mouse"}}, map_kit, &settings, &error));
+      CHECK(!ControllerLayoutInEffect(settings) && Value(settings, "controller_preset") == "mouse");
+      // A layout the player chose still wins over the older rows, as before.
+      auto mine = older;
+      mine["controller_layout"] = wasd;
+      CHECK(BuildEffectiveSettings(goldsrc, nullptr, mine, map_kit, &settings, &error));
+      CHECK(ControllerLayoutInEffect(settings) && Value(settings, "controller") == "keyboard");
+      // A runtime kit that can't read layouts plays Playden's controls, not keyboard mode with nothing mapped.
+      CHECK(BuildEffectiveSettings(goldsrc, nullptr, {}, no_map, &settings, &error));
+      CHECK(!ControllerLayoutInEffect(settings) &&
+            Value(settings, "controller") == FindSetting("controller")->playden_default);
+      // One that waits for the title's update keeps it for then.
+      CHECK(BuildEffectiveSettings(goldsrc, nullptr, {}, stale, &settings, &error));
+      CHECK(settings.values.at("controller_layout").waits_for_update &&
+            settings.values.at("controller_layout").after_update == wasd);
+    }
     // A recipe's invalid layout is refused with the recipe.
     {
       GameRecipe bad = hl2;

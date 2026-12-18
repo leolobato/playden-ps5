@@ -1610,6 +1610,28 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
     }
     out.values[definition.id] = std::move(value);
   }
+  // A layout only the recipe brings (GoldSrc's, #739) gives way, with the controller mode that came with it, to the
+  // older control rows the player or a settings preset set above it (Half-Life's Button mapping and Pointer stick):
+  // a layout in effect would turn them off. So does one this runtime kit can't read at all, which would leave keyboard
+  // mode with nothing mapped. One that waits for the title's update stays (the controller rows below handle it).
+  if (auto& layout = out.values["controller_layout"];
+      !layout.value.empty() && layout.source == ValueSource::kRecipe && !(layout.locked && !layout.unlocked)) {
+    const auto unsupported = ControllerLayoutUnsupported(layout.value, kit);
+    bool older_rows = !unsupported.empty() && unsupported != kAppliesAfterKitUpdate;
+    for (const auto& [id, row] : out.values)
+      if (SetByControllerLayout(id) && row.source > ValueSource::kRecipe &&
+          row.value != FindSetting(id)->playden_default)
+        older_rows = true;
+    if (older_rows) {
+      layout.value = FindSetting("controller_layout")->playden_default;
+      layout.source = ValueSource::kPlayden;
+      if (auto& controller = out.values["controller"];
+          controller.source == ValueSource::kRecipe && !(controller.locked && !controller.unlocked)) {
+        controller.value = FindSetting("controller")->playden_default;
+        controller.source = ValueSource::kPlayden;
+      }
+    }
+  }
   out.graphics = out.values["graphics"].value;
   out.display_hud = kit.display_hud && (out.graphics == "dxvk" || out.graphics == "opengl");
   out.environment_as_debug_env = !kit.environment && kit.opengl_zink;
@@ -3902,6 +3924,8 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
       if (!defaults.environment.empty()) out.defaults["environment"] = defaults.environment;
       if (!defaults.d3d12.empty()) out.defaults["d3d12"] = defaults.d3d12;
       if (!defaults.cpu.empty()) out.defaults["cpu"] = defaults.cpu;
+      if (!defaults.controller.empty()) out.defaults["controller"] = defaults.controller;
+      if (!defaults.controller_layout.empty()) out.defaults["controller_layout"] = defaults.controller_layout;
 
     } else if (architecture != out.architecture) {
       continue;
@@ -4176,10 +4200,33 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
     recipe->defaults["steam_library_path"] = "steam";
     return true;
   };
+  // A GoldSrc game set up before GoldSrc was detected (Counter-Strike, #739) had no engine: it takes GoldSrc's controls
+  // once, and nothing else. Only hl.exe is looked at, so other games don't list their folder at each Play.
+  const auto add_goldsrc = [&]() -> bool {
+    const auto slash = on_disk->rfind('/');
+    if (LowerAscii(slash == std::string::npos ? *on_disk : on_disk->substr(slash + 1)) != "hl.exe") return false;
+    // Only a recipe set up with no engine: its summary starts with a graphics library, or says unknown.
+    static const std::set<std::string_view> no_engine = {"unknown", "ddraw", "opengl", "d3d8",  "d3d9",  "d3d10",
+                                                         "d3d11",   "dxgi",  "d3d12",  "vulkan"};
+    if (!no_engine.count(engine) || !GoldSrcProgram(install_root, *on_disk)) return false;
+    // As ProbeGame decides: Source's bin/engine.dll comes before GoldSrc's files.
+    if (ProbeGame(install_root, *on_disk, false).engine != "goldsrc") return false;
+    const auto space = recipe->detected.find(' ');
+    if (space == std::string::npos) return false;
+    const auto facts = recipe->detected.substr(0, space);
+    recipe->detected = (facts == "unknown" ? std::string("goldsrc") : "goldsrc," + facts) + recipe->detected.substr(space);
+    recipe->defaults_revision = DefaultsRevision(recipe->detected);
+    const auto layout = GoldSrcControllerLayout();
+    if (layout.empty()) return true;
+    recipe->defaults["controller"] = "keyboard";
+    recipe->defaults["controller_layout"] = layout;
+    return true;
+  };
   if (current) {
     const bool watcom = MayNeedWatcomTranslator(*recipe) && AddWatcomTranslator(install_root, *on_disk, recipe);
     const bool ceg = add_steam_ceg();
-    return watcom || ceg || moved;
+    const bool goldsrc = add_goldsrc();
+    return watcom || ceg || goldsrc || moved;
   }
   const auto probe = probed ? *probed : ProbeGame(install_root, *on_disk);
   if (StartGameProgramFirst(install_root, *on_disk, probe, kit, recipe)) return true;
@@ -4209,6 +4256,8 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
   else refreshed.defaults["d3d12"] = defaults.d3d12;
   if (defaults.cpu.empty()) refreshed.defaults.erase("cpu");
   else refreshed.defaults["cpu"] = defaults.cpu;
+  if (!defaults.controller.empty()) refreshed.defaults["controller"] = defaults.controller;
+  if (!defaults.controller_layout.empty()) refreshed.defaults["controller_layout"] = defaults.controller_layout;
   // The files no longer show this engine (an update changed it): that's for the files-changed path, not this one.
   if (std::string_view(defaults.summary).substr(0, defaults.summary.find_first_of(", ")) != engine) {
     // XNA's marks narrowed (DefaultsRevision 1): a program that no longer counts as XNA and has no game to start in

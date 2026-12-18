@@ -14,8 +14,8 @@ namespace playden::runtime {
 // bounded: symbolic links are never followed, folders are walked a few levels deep and at
 // most kProbeScanBytes of a program are scanned.
 struct GameProbe {
-  std::string engine;  // "unity", "unreal", "source", "gamemaker", "godot", "love", "nwjs", "sil", "idtech3",
-                       // "hashlink", "xna", "java", "renpy", "monogame", "scummvm", or empty
+  std::string engine;  // "unity", "unreal", "source", "goldsrc", "gamemaker", "godot", "love", "nwjs", "sil",
+                       // "idtech3", "hashlink", "xna", "java", "renpy", "monogame", "scummvm", or empty
   // NW.js: nw.dll's version ("0.94.0"), empty when its version resource carries none (2017 builds such as OMORI's)
   // and for node-webkit before NW.js 0.13 (no nw.dll). Logs and the settings sheet show it.
   std::string engine_version;
@@ -187,6 +187,9 @@ struct GameDefaults {
   std::string d3d12;        // the Direct3D 12 setting the game needs ("vkd3d-proton"), empty for the default
   std::string cpu;          // the 32-bit code setting the game needs ("translator"), empty for the default
   bool steam_ceg = false;   // Steam CEG: needs Online mode, the Steam library folder and steam-ceg.exe
+  // The controls the engine needs, for the Controller and Controller layout settings; empty for Playden's default.
+  std::string controller;
+  std::string controller_layout;
   std::string refusal;  // non-empty: the console cannot run this program; a sentence for the player
   // The refusal comes from a broad detection (.NET, a shared section) that a run could get
   // past, so the player may "Try anyway"; graphics and arguments are still filled in.
@@ -211,6 +214,13 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
 int DefaultsRevision(std::string_view engine);
 // Whether the program at `path` is a 32-bit one linked by Watcom (as ProbeGame's watcom), from its PE headers, without the rest of ProbeGame.
 bool WatcomProgram(const std::string& path);
+// Whether the program at `executable` (relative to install_root) is a GoldSrc engine's (Half-Life and the games built
+// on it): it sits beside hw.dll and a valve folder, as ProbeGame's goldsrc.
+bool GoldSrcProgram(const std::string& install_root, const std::string& executable);
+// GoldSrc's controls (GameDefaults::controller_layout): its menus take only a mouse and the game no Xbox controller, so
+// the DualSense plays it as a keyboard and mouse. The WASD and mouse layout matches GoldSrc's default keys; the
+// touchpad's right half sends B, Counter-Strike's buy menu.
+std::string GoldSrcControllerLayout();
 
 // The player's words for a GameDefaults::summary: "Unity · Direct3D 11", "OpenGL"; empty
 // when nothing was recognised.

@@ -1,4 +1,5 @@
 #include "runtime/game_probe.h"
+#include "runtime/controller_layout.h"
 #include "runtime/redist_install.h"
 #include "runtime/game_settings.h"
 
@@ -702,6 +703,40 @@ int main() {
     // Its own name wins over a file beside it that marks another engine.
     Touch(root / "ScummVM/data.win");
     CHECK(ProbeGame(root.string(), "ScummVM/scummvm.exe").engine == "scummvm");
+  }
+  {  // GoldSrc (Counter-Strike, #739): hl.exe beside hw.dll and Half-Life's valve folder. Its menus take only a mouse
+    // and the game no Xbox controller, so it starts as a keyboard and mouse with the WASD and mouse layout, and B
+    // (the buy menu) on the touchpad's right half.
+    const auto root = fresh();
+    WritePe(root / "hl.exe", {false, {"KERNEL32.dll", "USER32.dll"}});
+    WritePe(root / "hw.dll", {false, {"KERNEL32.dll", "OPENGL32.dll", "DDRAW.dll"}});
+    fs::create_directories(root / "valve");
+    fs::create_directories(root / "cstrike");
+    const auto probe = ProbeGame(root.string(), "hl.exe");
+    CHECK(probe.engine == "goldsrc");
+    CHECK(GoldSrcProgram(root.string(), "hl.exe"));
+    const auto defaults = DefaultsFor(probe);
+    CHECK(defaults.graphics == "opengl" && defaults.summary == "goldsrc,ddraw,opengl graphics=opengl");
+    CHECK(DetectedLabel(defaults.summary) == "GoldSrc \xC2\xB7 OpenGL");
+    CHECK(defaults.controller == "keyboard" && defaults.controller_layout == GoldSrcControllerLayout());
+    ControllerLayout layout;
+    std::string why;
+    CHECK(ParseControllerLayout(defaults.controller_layout, &layout, &why));
+    CHECK(layout[LayoutInput::kTouchpadRight].target == KeyTarget({"b"}));
+    CHECK(layout[LayoutInput::kCross].target == KeyTarget({"space"}));
+    CHECK(layout[LayoutInput::kR2].target == MouseTarget("left"));
+    CHECK(layout[LayoutInput::kRightStick].stick.mode == StickMode::kMouse);
+    CHECK(layout[LayoutInput::kLeftStick].stick.mode == StickMode::kKeys);
+    // Every other input sends what WASD and mouse sends.
+    ControllerLayout wasd;
+    CHECK(ParseControllerLayout(FindControllerLayoutTemplate("wasd-mouse")->text, &wasd, nullptr));
+    for (const auto input : LayoutInputs())
+      if (input != LayoutInput::kTouchpadRight) CHECK(layout[input].target == wasd[input].target);
+    // Without Half-Life's valve folder it is no GoldSrc game, and keeps Playden's controls.
+    fs::remove_all(root / "valve");
+    const auto other = DefaultsFor(ProbeGame(root.string(), "hl.exe"));
+    CHECK(other.summary == "ddraw,opengl graphics=opengl" && other.controller.empty() && other.controller_layout.empty());
+    CHECK(!GoldSrcProgram(root.string(), "hl.exe"));
   }
   {  // A Godot 4 project's renderer, from project.binary in its pack (MONOMOON, #1328). Only the Compatibility renderer
     // keeps OpenGL; anything Playden can't read stays as before.
@@ -2519,6 +2554,60 @@ int main() {
             old.launch_entries.size() == 1 && old.launch_entries[0].executable == "Stardew Valley.exe");
       CHECK(!RefreshRecipeDefaults(root.string(), {}, &old));
     }
+  }
+
+  {  // A GoldSrc game generated now carries its controls; one set up before GoldSrc was detected (Counter-Strike, #739,
+    // "ddraw,opengl") takes them at its next Play, once, and keeps everything else it was set up with.
+    const auto root = fresh();
+    WritePe(root / "hl.exe", {false, {"KERNEL32.dll", "USER32.dll"}});
+    WritePe(root / "hw.dll", {false, {"KERNEL32.dll", "OPENGL32.dll", "DDRAW.dll"}});
+    fs::create_directories(root / "valve");
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(GenerateGameRecipe(10, "Counter-Strike", {{"", "", "hl.exe", "", "-game cstrike"}}, root.string(), &recipe,
+                             &reason, {}));
+    CHECK(recipe.graphics == "opengl" && recipe.detected == "goldsrc,ddraw,opengl graphics=opengl");
+    CHECK(recipe.defaults.at("controller") == "keyboard" &&
+          recipe.defaults.at("controller_layout") == GoldSrcControllerLayout());
+    CHECK(!RefreshRecipeDefaults(root.string(), {}, &recipe));
+    auto old = recipe;
+    old.detected = "ddraw,opengl graphics=opengl";
+    old.defaults.erase("controller");
+    old.defaults.erase("controller_layout");
+    CHECK(RefreshRecipeDefaults(root.string(), {}, &old));
+    CHECK(old.detected == "goldsrc,ddraw,opengl graphics=opengl" && old.defaults.at("controller") == "keyboard" &&
+          old.defaults.at("controller_layout") == GoldSrcControllerLayout() && old.graphics == "opengl" &&
+          old.launch_entries.size() == 1 && old.launch_entries[0].arguments == recipe.launch_entries[0].arguments);
+    CHECK(!RefreshRecipeDefaults(root.string(), {}, &old));
+    // From "unknown" (revision 4) it takes GoldSrc's revision.
+    auto unknown = old;
+    unknown.detected = "unknown graphics=opengl";
+    unknown.defaults_revision = 4;
+    unknown.defaults.erase("controller");
+    unknown.defaults.erase("controller_layout");
+    CHECK(RefreshRecipeDefaults(root.string(), {}, &unknown));
+    CHECK(unknown.detected == "goldsrc graphics=opengl" && unknown.defaults_revision == DefaultsRevision("goldsrc") &&
+          unknown.defaults.at("controller") == "keyboard");
+    CHECK(!RefreshRecipeDefaults(root.string(), {}, &unknown));
+    // A recipe with an engine is left alone, and Source's files come first, as a fresh probe decides.
+    auto source = old;
+    source.detected = "source,d3d9 graphics=dxvk";
+    source.defaults.erase("controller");
+    source.defaults.erase("controller_layout");
+    CHECK(!RefreshRecipeDefaults(root.string(), {}, &source) && !source.defaults.count("controller_layout"));
+    WritePe(root / "bin/engine.dll", {false, {"d3d9.dll"}});
+    auto both = source;
+    both.detected = "ddraw,opengl graphics=opengl";
+    CHECK(!RefreshRecipeDefaults(root.string(), {}, &both) && !both.defaults.count("controller_layout") &&
+          both.detected == "ddraw,opengl graphics=opengl");
+    fs::remove_all(root / "bin");
+    // A game that only borrows the name, with no engine beside it, keeps what it was set up with.
+    const auto plain = fresh();
+    WritePe(plain / "hl.exe", {false, {"KERNEL32.dll", "OPENGL32.dll"}});
+    GameRecipe other;
+    CHECK(GenerateGameRecipe(20, "Other", {{"", "", "hl.exe", "", ""}}, plain.string(), &other, &reason, {}));
+    CHECK(!other.defaults.count("controller") && !other.defaults.count("controller_layout"));
+    CHECK(!RefreshRecipeDefaults(plain.string(), {}, &other));
   }
 
   {  // A program's own imports decide, not the libraries beside it: Hotline Miami's launcher sits next to cgGL.dll.

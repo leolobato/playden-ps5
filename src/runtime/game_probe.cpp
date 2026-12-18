@@ -1,5 +1,6 @@
 #include "runtime/game_probe.h"
 
+#include "runtime/controller_layout.h"
 #include "runtime/pe_architecture.h"
 #include "runtime/prospero_profile.h"
 #include "runtime/steam_stub.h"
@@ -1150,6 +1151,10 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
   } else if (const auto bin = Find(here, "bin", true); bin && Find(Entries(root / folder / *bin), "engine.dll", false)) {
     probe.engine = "source";
     probe.source_program = SourceWin64Beside(root / folder, here, folder, lower_file);
+  } else if (Find(here, "hw.dll", false) && Find(here, "valve", true)) {
+    // GoldSrc (Half-Life and the games on its engine: Counter-Strike, Condition Zero, Team Fortress Classic): hl.exe
+    // beside the engine's hw.dll and Half-Life's valve folder, which every one of them loads first.
+    probe.engine = "goldsrc";
   } else if (Find(here, "data.win", false)) {
     probe.engine = "gamemaker";
   } else if (const auto pck = Find(here, Lower(stem) + ".pck", false)) {
@@ -1207,6 +1212,22 @@ namespace {
 // A Unity before 2017.2 that starts on Direct3D 9: Unity 4 and earlier, or a version that can't be read.
 bool LegacyDirect3D9(const GameProbe& probe) { return probe.legacy_unity && probe.unity_major < 5; }
 }  // namespace
+
+bool GoldSrcProgram(const std::string& install_root, const std::string& executable) {
+  const auto slash = executable.rfind('/');
+  const auto here = Entries(fs::path(install_root) / (slash == std::string::npos ? std::string() : executable.substr(0, slash)));
+  return Find(here, "hw.dll", false) && Find(here, "valve", true);
+}
+
+std::string GoldSrcControllerLayout() {
+  const auto* wasd = FindControllerLayoutTemplate("wasd-mouse");
+  ControllerLayout layout;
+  if (!wasd || !ParseControllerLayout(wasd->text, &layout, nullptr)) return {};
+  auto& buy = layout[LayoutInput::kTouchpadRight];
+  buy.set = true;
+  buy.target = KeyTarget({"b"});
+  return SerializeControllerLayout(layout);
+}
 
 bool WatcomProgram(const std::string& path) {
   const auto pe = ReadPe(path);
@@ -1295,6 +1316,12 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
     out.graphics = "dxvk";
     out.arguments = "{resolution}";
     out.resolution_arguments = "-w {w} -h {h}";
+  } else if (probe.engine == "goldsrc") {
+    // GoldSrc draws with OpenGL (hw.dll); its menus take only a mouse and the game no Xbox controller, so neither stick
+    // moved the pointer in Counter-Strike's menu with the default controls (#739).
+    out.graphics = "opengl";
+    out.controller = "keyboard";
+    out.controller_layout = GoldSrcControllerLayout();
   } else if (probe.engine == "hashlink") {
     // Dead Cells: Automatic graphics stopped with "Failed to initialize DirectX driver"; DXVK draws it.
     out.graphics = has("d3d11") ? "dxvk" : "opengl";
@@ -1380,7 +1407,7 @@ std::string DetectedLabel(const std::string& summary) {
   std::string engine;
   for (const auto& [id, name] : std::initializer_list<std::pair<const char*, const char*>>{
            {"unity", "Unity"}, {"unity-il2cpp", "Unity"}, {"unity-legacy", "Unity"}, {"unity-legacy5", "Unity"},
-           {"unreal", "Unreal Engine"}, {"unreal5", "Unreal Engine 5"}, {"source", "Source"},
+           {"unreal", "Unreal Engine"}, {"unreal5", "Unreal Engine 5"}, {"source", "Source"}, {"goldsrc", "GoldSrc"},
            {"gamemaker", "GameMaker"}, {"godot", "Godot"}, {"love", "L\xC3\x96VE"}, {"nwjs", "NW.js"}, {"sil", "SIL"},
            {"idtech3", "id Tech 3"}, {"hashlink", "HashLink"}, {"xna", "XNA"}, {"java", "Java"}, {"renpy", "Ren'Py"},
            {"monogame", "MonoGame"}, {"scummvm", "ScummVM"}})
