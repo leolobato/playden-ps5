@@ -580,6 +580,42 @@ int main() {
     CHECK(legacy.defaults.at("steam_library_path") == "steam");
     CHECK(!RefreshRecipeDefaults(avp_root.string(), kit, &legacy));
 
+    // The handshake in a library the program imports from its own folder (Duke Nukem Forever, #117): the game's
+    // System/DukeForever.exe has none, the System/Engine.dll it imports opens STEAM_DRM_IPC and waits for Steam. A
+    // library with the handshake that no program imports isn't one of the game's.
+    const auto dnf_root = fresh();
+    const auto importing = [&](std::vector<std::string> imports) {
+      auto spec = program(1, "\x55\x8b\xec");  // one page: a longer code section would cover the import table's RVA
+      spec.imports = std::move(imports);
+      return spec;
+    };
+    WritePe(dnf_root / "System/DukeForever.exe", importing({"KERNEL32.dll", "Engine.dll", "dnCommon.dll"}));
+    WritePe(dnf_root / "System/Engine.dll", program(5, handshake));
+    WritePe(dnf_root / "System/dnCommon.dll", program(2, "\x55\x8b\xec"));
+    WritePe(dnf_root / "System/Editor.dll", program(5, handshake));
+    CHECK(ProbeGame(dnf_root.string(), "System/DukeForever.exe").steam_ceg);
+    const auto dnf_files = FindSteamCegExecutables(dnf_root.string());
+    CHECK(dnf_files == std::vector<std::string>{"System/Engine.dll"});
+    GameRecipe dnf;
+    CHECK(GenerateGameRecipe(57900, "Duke Nukem Forever", {{"", "", "System/DukeForever.exe", "", ""}},
+                             dnf_root.string(), &dnf, &reason, kit));
+    CHECK(SummaryHasFact(dnf.detected, "steam-ceg"));
+    CHECK(dnf.defaults.at("steam_features") == "online");
+    CHECK(dnf.defaults.at("steam_library_path") == "steam");
+    // A recipe made before (Offline emulation, no steam-ceg) moves to Online at its next refresh.
+    GameRecipe dnf_before = dnf;
+    dnf_before.detected = "d3d9,ddraw graphics=dxvk";
+    dnf_before.defaults["steam_features"] = "emulate";
+    dnf_before.defaults.erase("steam_library_path");
+    CHECK(RefreshRecipeDefaults(dnf_root.string(), kit, &dnf_before));
+    CHECK(SummaryHasFact(dnf_before.detected, "steam-ceg"));
+    CHECK(dnf_before.defaults.at("steam_features") == "online");
+    // Two programs importing the same library name it once; a program without the library beside it has none.
+    WritePe(dnf_root / "System/DukeForeverServer.exe", importing({"Engine.dll"}));
+    WritePe(dnf_root / "Tools/Viewer.exe", importing({"Engine.dll"}));
+    CHECK(FindSteamCegExecutables(dnf_root.string()) == std::vector<std::string>{"System/Engine.dll"});
+    CHECK(!ProbeGame(dnf_root.string(), "Tools/Viewer.exe").steam_ceg);
+
     // Denuvo's protector renames and shuffles a program's sections (Maneater's game program below, read from the Epic
     // copy) and moves its entry point out of ".text". FindDenuvoExecutables finds that program under the game's folders
     // and not the launcher beside it.

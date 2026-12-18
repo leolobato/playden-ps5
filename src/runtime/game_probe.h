@@ -99,8 +99,10 @@ inline constexpr std::uint32_t kVersionScanBytes = 8u * 1024u * 1024u;
 // read_packages false leaves an Unreal 5 game's packages unread (unreal_sm5_only stays false), for a caller that only
 // sorts programs.
 GameProbe ProbeGame(const std::string& install_root, const std::string& executable, bool read_packages = true);
-// All Windows executables under install_root that carry Steam's CEG DRM handshake (STEAM_DRM_IPC), relative to
-// install_root with '/' separators, sorted case-insensitively. Bounded walk; skips symlinks and redistributable folders.
+// The Windows executables under install_root that carry Steam's CEG DRM handshake (STEAM_DRM_IPC), and the libraries
+// such a program imports from its own folder that carry it in its place (Duke Nukem Forever's System/Engine.dll),
+// relative to install_root with '/' separators: in walk order, each program's libraries after it, each file once.
+// Bounded walk; skips symlinks and redistributable folders.
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root);
 // Whether a Windows program is laid out the way Denuvo's protector leaves it: at least 4 of the section names it draws
 // from, and an entry point outside ".text". Reads only the program's headers. path is a host path.

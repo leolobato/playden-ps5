@@ -416,6 +416,43 @@ std::optional<std::string> Find(const std::vector<std::pair<std::string, bool>>&
   return std::nullopt;
 }
 
+// Whether the file at path carries Steam's DRM handshake (kSteamDrmIpcMark).
+bool CarriesSteamDrmIpc(const std::string& path) {
+  std::set<std::string> ignored_apis;
+  bool steam_drm_ipc = false;
+  ScanNames(path, &ignored_apis, nullptr, nullptr, &steam_drm_ipc);
+  return steam_drm_ipc;
+}
+
+// The libraries a program imports from its own folder (imports in lower case) that carry Steam's DRM handshake,
+// relative to root with '/' separators, sorted case-insensitively. A CEG game can leave the handshake to one of them:
+// Duke Nukem Forever's System/DukeForever.exe has none, the System/Engine.dll it imports opens STEAM_DRM_IPC and
+// waits 30 s for Steam, then the game quits (#117).
+// scanned, when given, remembers each library's answer by lower-case relative path, so a walk reads a library that
+// several programs import only once.
+std::vector<std::string> SteamDrmLibraries(const fs::path& root, const std::string& folder,
+                                           const std::vector<std::string>& imports,
+                                           std::map<std::string, bool>* scanned = nullptr) {
+  std::vector<std::string> found;
+  if (imports.empty()) return found;
+  auto entries = Entries(folder.empty() ? root : root / folder);
+  std::sort(entries.begin(), entries.end(), [](const auto& a, const auto& b) { return Lower(a.first) < Lower(b.first); });
+  for (const auto& [name, directory] : entries) {
+    const auto lower = Lower(name);
+    if (directory || !EndsWith(lower, ".dll") || std::find(imports.begin(), imports.end(), lower) == imports.end())
+      continue;
+    const auto relative = folder.empty() ? name : folder + "/" + name;
+    if (!scanned) {
+      if (CarriesSteamDrmIpc((root / relative).string())) found.push_back(relative);
+      continue;
+    }
+    auto [known, inserted] = scanned->emplace(Lower(relative), false);
+    if (inserted) known->second = CarriesSteamDrmIpc((root / relative).string());
+    if (known->second) found.push_back(relative);
+  }
+  return found;
+}
+
 // Unreal's own tools beside the game in <Project>/Binaries/Win64: never the game. Its build tools neither (#934).
 constexpr const char* kUnrealToolWords[] = {"crashreport", "cefsubprocess", "epicwebhelper", "-cmd.exe",
                                             "unreallightmass", "swarmagent", "shadercompileworker"};
@@ -1139,8 +1176,9 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
   std::string marked_engine;
   bool steam_drm_ipc = false;
   ScanNames((root / executable).string(), &probe.apis, &marked_engine, &probe.unreal5, &steam_drm_ipc);
-  // Both stripped and completed CEG binaries carry STEAM_DRM_IPC and need steam-ceg.exe at launch.
-  probe.steam_ceg = steam_drm_ipc;
+  // Both stripped and completed CEG binaries carry STEAM_DRM_IPC and need steam-ceg.exe at launch, also when the
+  // handshake is in a library the program imports.
+  probe.steam_ceg = steam_drm_ipc || !SteamDrmLibraries(root, folder, program.imports).empty();
 
   if (marked_engine.empty() && lower_file == "scummvm.exe") {
     // ScummVM (Myst: Masterpiece Edition and other packaged releases) draws with OpenGL through SDL, which loads
@@ -1474,9 +1512,10 @@ std::string ProtectionLabel(std::string_view summary) {
 
 namespace {
 
-// The Windows programs under install_root that keep(path) picks, relative to it with '/' separators, in a bounded walk
-// sorted case-insensitively: at most 64 programs, 4 folders deep, without symlinks, hidden folders or redistributables.
-// complete, when given, says whether every program the walk could reach was read (none left past the 64).
+// The Windows programs under install_root that keep(path, relative) picks, relative to it with '/' separators, in a
+// bounded walk sorted case-insensitively: at most 64 programs, 4 folders deep, without symlinks, hidden folders or
+// redistributables. complete, when given, says whether every program the walk could reach was read (none left past
+// the 64).
 template <typename Keep>
 std::vector<std::string> FindExecutables(const std::string& install_root, Keep keep, bool* complete = nullptr) {
   if (complete) *complete = true;
@@ -1506,7 +1545,7 @@ std::vector<std::string> FindExecutables(const std::string& install_root, Keep k
           continue;
         }
         ++scanned;
-        if (keep((root / relative).string())) found.push_back(relative);
+        if (keep((root / relative).string(), relative)) found.push_back(relative);
       }
     }
   }
@@ -1516,12 +1555,21 @@ std::vector<std::string> FindExecutables(const std::string& install_root, Keep k
 }  // namespace
 
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root) {
-  return FindExecutables(install_root, [](const std::string& path) {
-    std::set<std::string> ignored_apis;
-    bool steam_drm_ipc = false;
-    ScanNames(path, &ignored_apis, nullptr, nullptr, &steam_drm_ipc);
-    return steam_drm_ipc;
+  const fs::path root(install_root);
+  std::vector<std::string> found;
+  std::set<std::string> seen;  // lower case: two programs can import the same library
+  std::map<std::string, bool> scanned;
+  const auto add = [&](const std::string& relative) {
+    if (seen.insert(Lower(relative)).second) found.push_back(relative);
+  };
+  FindExecutables(install_root, [&](const std::string& path, const std::string& relative) {
+    if (CarriesSteamDrmIpc(path)) add(relative);
+    const auto slash = relative.rfind('/');
+    const auto folder = slash == std::string::npos ? std::string() : relative.substr(0, slash);
+    for (const auto& library : SteamDrmLibraries(root, folder, ReadPe(path).imports, &scanned)) add(library);
+    return false;  // collected above, with the libraries after their program
   });
+  return found;
 }
 
 bool HasDenuvoLayout(const std::string& path) {
@@ -1562,7 +1610,8 @@ bool HasDenuvoLayout(const std::string& path) {
 }
 
 std::vector<std::string> FindDenuvoExecutables(const std::string& install_root, bool* complete) {
-  return FindExecutables(install_root, HasDenuvoLayout, complete);
+  return FindExecutables(
+      install_root, [](const std::string& path, const std::string&) { return HasDenuvoLayout(path); }, complete);
 }
 
 bool UsesEpicServices(const std::string& install_root, const std::string& executable) {
