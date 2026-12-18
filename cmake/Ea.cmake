@@ -48,8 +48,9 @@ add_library(playden_ea_store STATIC "${CMAKE_SOURCE_DIR}/src/stores/ea.cpp"
     "${CMAKE_SOURCE_DIR}/src/stores/ea_library.cpp")
 target_include_directories(playden_ea_store PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_ea_store PUBLIC cxx_std_17)
+# playden_runtime_publisher: a language change takes the publisher pack's staged files out first.
 target_link_libraries(playden_ea_store PUBLIC playden_ea playden_library_service playden_runtime_artifact_hash
-    playden_steam_cm playden_steam_core Threads::Threads)
+    playden_runtime_publisher playden_steam_cm playden_steam_core Threads::Threads)
 if(PLAYDEN_PLATFORM_PS5)
     target_compile_definitions(playden_ea_store PRIVATE PLAYDEN_PLATFORM_PS5=1)
     target_compile_options(playden_ea_store PRIVATE -fno-exceptions -fno-rtti)

@@ -3,6 +3,8 @@
 
 #include "ea/install_manifest.h"
 #include "installs/install_record.h"
+#include "platform/directory_walk.h"
+#include "runtime/publisher_stage.h"
 #include "steam/backend/depot_installer.h"
 #include "steam/install_volumes.h"
 #include "steam/secret.h"
@@ -166,6 +168,62 @@ bool OfferFieldAllowed(const std::string& text) {
   return true;
 }
 
+// The folders below an install that hold a publisher pack's stage record (runtime/publisher_stage.h), the install's own
+// folder included. One folder at a time (platform/directory_walk.h), links never followed, bounded in depth and in
+// entries: a walk cut short gives the folders it found.
+constexpr int kStagedFolderDepth = 24;
+constexpr std::size_t kStagedFolderEntries = 200000;
+
+struct StagedFolders {
+  std::vector<std::string> folders;
+  std::size_t entries = 0;
+  bool truncated = false;
+};
+
+// Takes fd. Each folder's listing is closed before its subfolders are walked, so only one descriptor per level stays
+// open.
+void FindStagedFolders(int fd, const std::string& path, int depth, StagedFolders& found) {
+  const int listing_fd = ::dup(fd);
+  DIR* listing = listing_fd >= 0 ? ::fdopendir(listing_fd) : nullptr;
+  if (!listing) {
+    if (listing_fd >= 0) ::close(listing_fd);
+    ::close(fd);
+    return;
+  }
+  bool has_record = false;
+  std::vector<std::pair<std::string, std::uint64_t>> subfolders;
+  while (const auto* entry = ::readdir(listing)) {
+    const std::string name = entry->d_name;
+    if (name == "." || name == "..") continue;
+    if (++found.entries > kStagedFolderEntries) {
+      found.truncated = true;
+      break;
+    }
+    if (name == runtime::kPublisherStageRecordName) {
+      has_record = true;
+      continue;
+    }
+    // A listing that doesn't give the type (DT_UNKNOWN) is tried as a folder; a file then fails to open as one.
+    if (entry->d_type == DT_DIR || entry->d_type == DT_UNKNOWN)
+      subfolders.emplace_back(name, static_cast<std::uint64_t>(entry->d_fileno));
+  }
+  ::closedir(listing);
+  if (has_record) found.folders.push_back(path);
+  for (const auto& [name, inode] : subfolders) {
+    if (found.entries > kStagedFolderEntries) break;
+    // Too deep: that branch is skipped, its siblings are still walked.
+    if (depth + 1 > kStagedFolderDepth) {
+      found.truncated = true;
+      continue;
+    }
+    // O_NOFOLLOW: a link is refused, never followed.
+    const int child = platform::OpenWalkChild(fd, name.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC, inode);
+    if (child < 0) continue;
+    FindStagedFolders(child, path + "/" + name, depth + 1, found);
+  }
+  ::close(fd);
+}
+
 LinkStatus FromApi(const ea::CallResult& call) {
   switch (call.status) {
     case ea::ApiStatus::kNetwork: return LinkStatus::kNetwork;
@@ -258,12 +316,31 @@ installs::InstallRunner::Result EaInstallRunner::Update(
   }
   Log("ea install game=" + ToKey(id) + " step=language result=started");
   if (step) step(InstallStep::kDownloading);
-  if (!RunOnStack(kPlannerStackBytes, [&] { result = Run(id, root, options, cancel, progress); })) {
+  if (!RunOnStack(kPlannerStackBytes, [&] {
+        if (!cancel.load()) Unstage(id, root);
+        result = Run(id, root, options, cancel, progress);
+      })) {
     Log("ea install game=" + ToKey(id) + " step=plan result=no_thread");
     result = Result{};
     result.failure = InstallerFailure(Error::kNetwork);
   }
   return result;
+}
+
+void EaInstallRunner::Unstage(const GameId& id, const std::string& root) {
+  // The EA pack's files come out of every folder it was staged in (the stand-in, its ini, the sign-in's pdea.token)
+  // before the old language's files go: a language folder the change empties is then removed with them, instead of
+  // keeping a copy of the sign-in that nothing stages or unstages again. The next Play stages the folders that still
+  // have programs, as every Play does.
+  StagedFolders found;
+  const int fd = platform::OpenDirectoryWalk(root);
+  if (fd >= 0) FindStagedFolders(fd, root, 0, found);
+  std::size_t failed = 0;
+  for (const auto& folder : found.folders)
+    if (!runtime::RestorePublisherRecord(folder).ok) ++failed;
+  Log("ea install game=" + ToKey(id) + " step=unstage folders=" + std::to_string(found.folders.size()) +
+      (failed ? " failed=" + std::to_string(failed) : std::string()) + (found.truncated ? " truncated=1" : "") +
+      (fd < 0 ? " walk=failed" : ""));
 }
 
 ea::EaInstaller::Survey EaInstallRunner::Measure(const GameId& id, const std::string& offer_id,

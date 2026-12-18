@@ -6,6 +6,7 @@
 
 #include "ea_zip_builder.h"
 #include "installs/install_record.h"
+#include "runtime/publisher_stage.h"
 
 #include <atomic>
 #include <cstdio>
@@ -329,6 +330,103 @@ void TestLanguageChange(const fs::path& scratch) {
   CHECK(rig.Runner()->Measure(id, "", cancel).error == ea::EaInstaller::Outcome::Error::kNotOwned);
 }
 
+// A language change takes the EA pack's staged files out of every folder first (#1474): the old language's own folder
+// (Bejeweled 3's "Bejeweled 3 FR/", which held the stand-in and a copy of the sign-in, pdea.token) then empties and
+// goes. A staged file the game changed since stays, and a game file the stand-in replaced comes back.
+const char kFolderManifest[] = R"(<?xml version="1.0" encoding="utf-8"?>
+<DiPManifest version="4.0">
+  <buildMetaData><gameVersion version="1.0.0" /></buildMetaData>
+  <contentIDs><contentID>1039093</contentID></contentIDs>
+  <installMetaData>
+    <locales>fr_FR,de_DE</locales>
+    <localeFilters>
+      <includes locale="fr_FR"><include>/Game FR/Game.exe</include><include>/Game FR/data/fr.pak</include></includes>
+      <includes locale="de_DE"><include>/Game DE/Game.exe</include><include>/Game DE/data/de.pak</include></includes>
+    </localeFilters>
+  </installMetaData>
+</DiPManifest>)";
+
+const char kStageManifest[] = R"({
+  "version": 1,
+  "account": {
+    "name": "EA",
+    "display_fields": ["display_name"],
+    "stage_fields": ["access_token"],
+    "stage_pattern": { "charset": "token", "min": 8, "max": 64 },
+    "max_bytes": 4096
+  },
+  "titles": { "4000": { "arch": "x86", "args": "" } },
+  "files": [
+    { "source": "winhttp.dll", "target": "winhttp.dll", "keep_original": "winhttp_game.dll", "arch": "x86" },
+    { "source": "helper.dll", "target": "helper.dll", "arch": "x86" }
+  ],
+  "ini": { "target": "pdea.ini", "lines": ["dump=0"] },
+  "credential_file": "pdea.token"
+})";
+
+void TestLanguageChangeUnstages(const fs::path& scratch) {
+  Rig rig;
+  rig.ea.zip = MakeZip({{"__Installer/installerdata.xml", kFolderManifest, true},
+                        {"Game.exe", Bytes(64 * 1024, 'a'), true},
+                        {"winhttp.dll", "the game's own winhttp", true},
+                        {"Game FR/Game.exe", Bytes(64 * 1024, 'b'), false},
+                        {"Game FR/data/fr.pak", Bytes(32 * 1024, 'c'), false},
+                        {"Game DE/Game.exe", Bytes(64 * 1024, 'd'), false},
+                        {"Game DE/data/de.pak", Bytes(32 * 1024, 'e'), false}});
+  rig.ea.live = {{"OFR.1", true}};
+  rig.offers = {{"OFR.1", "Game.exe", ""}};
+  rig.settings_language = "french";
+  const auto root = Fresh(scratch, "language-unstage");
+  std::atomic<bool> cancel{false};
+  CHECK(rig.Install(root, cancel).ok);
+  CHECK(fs::exists(root / "Game FR/Game.exe") && !fs::exists(root / "Game DE"));
+
+  // The EA pack staged in the root and in the French folder, as before a Play.
+  const auto pack = scratch / "language-unstage-pack";
+  fs::remove_all(pack);
+  fs::create_directories(pack);
+  std::ofstream(pack / "winhttp.dll", std::ios::binary) << "stand-in";
+  std::ofstream(pack / "helper.dll", std::ios::binary) << "helper";
+  runtime::PublisherStageManifest manifest;
+  std::string reason;
+  CHECK(runtime::ParsePublisherStageManifest(kStageManifest, &manifest, &reason));
+  for (const auto& folder : {root, root / "Game FR"}) {
+    CHECK(runtime::ApplyPublisherStage(manifest, pack.string(), folder.string(), "4000", "").ok);
+    std::string token = "token-staged-1234";
+    CHECK(runtime::WritePublisherCredential(manifest, folder.string(), token, &reason));
+  }
+  CHECK(ReadFile(root / "winhttp.dll") == "stand-in" && ReadFile(root / "winhttp_game.dll") == "the game's own winhttp");
+  CHECK(fs::exists(root / "Game FR/pdea.token") && fs::exists(root / "Game FR" / runtime::kPublisherStageRecordName));
+  // The game changed one staged file since.
+  std::ofstream(root / "helper.dll", std::ios::binary | std::ios::trunc) << "the game's helper now";
+
+  const auto id = GameId::Ea("1039093");
+  installs::InstallOptions german;
+  german.language = "german";
+  german.language_choice = true;
+  // While the game runs nothing is touched, staged files included.
+  auto result = rig.Runner()->Update(id, root.string(), german, cancel, {}, {}, [] { return false; });
+  CHECK(result.retry_later && fs::exists(root / "Game FR/pdea.token"));
+  result = rig.Runner()->Update(id, root.string(), german, cancel, {}, {}, [] { return true; });
+  CHECK(result.ok);
+  CHECK(fs::exists(root / "Game DE/Game.exe") && fs::exists(root / "Game DE/data/de.pak"));
+  // The French folder is gone, its copy of the sign-in with it.
+  CHECK(!fs::exists(root / "Game FR"));
+  // The root: the game's own winhttp.dll is back, the changed file stays, Playden's other files are gone.
+  CHECK(ReadFile(root / "winhttp.dll") == "the game's own winhttp" && !fs::exists(root / "winhttp_game.dll"));
+  CHECK(ReadFile(root / "helper.dll") == "the game's helper now");
+  CHECK(!fs::exists(root / "pdea.ini") && !fs::exists(root / "pdea.token"));
+  CHECK(!fs::exists(root / runtime::kPublisherStageRecordName));
+  bool logged = false;
+  for (const auto& line : rig.logs) {
+    if (line.find("step=unstage") == std::string::npos) continue;
+    CHECK(line == "ea install game=" + ToKey(id) + " step=unstage folders=2");  // counts only, never a path
+    logged = true;
+  }
+  CHECK(logged);
+  fs::remove_all(pack);
+}
+
 void TestWaits(const fs::path& scratch) {
   {
     // Not listed yet and nothing saved: it waits for the library.
@@ -421,6 +519,7 @@ int main(int argc, char** argv) {
   TestOfferKeptForResume(scratch);
   TestWaits(scratch);
   TestLanguageChange(scratch);
+  TestLanguageChangeUnstages(scratch);
   fs::remove_all(scratch);
   std::puts("ea_install: ok");
   return 0;

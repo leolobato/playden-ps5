@@ -97,6 +97,9 @@ class EaInstallRunner final : public installs::InstallRunner {
                                   const std::atomic<bool>& cancel, std::shared_ptr<NetworkTrace> trace);
   Result Finish(const GameId& id, const std::string& root, const EaGameOffer& offer,
                 const ea::EaInstaller::Outcome& outcome);
+  // Before a language change: undoes what a publisher pack staged in each folder of the install (from the record in
+  // the folder), so the old language's folders can empty. Logs counts only.
+  void Unstage(const GameId& id, const std::string& root);
   void Log(const std::string& line) const;
 
   EaTokenSource tokens_;
