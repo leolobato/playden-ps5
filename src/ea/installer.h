@@ -166,5 +166,7 @@ const char* EaInstallErrorName(EaInstaller::Outcome::Error error);
 // The path of `root`'s __Installer/installerdata.xml as the drive spells it, matched without case (a ZIP may name it
 // "__installer/InstallerData.xml"): a real folder and a regular file, never a symlink. Nothing when there is none.
 std::optional<std::string> InstallManifestPath(const std::string& root);
+// The same for `root`'s __Installer/Touchup.dat (ea/touchup_data.h).
+std::optional<std::string> TouchupDataPath(const std::string& root);
 
 }  // namespace playden::ea

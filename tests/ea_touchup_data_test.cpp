@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "ea/touchup_data.h"
 
-#include <cstdint>
+#include "ea_touchup_data_builder.h"
+
 #include <cstdio>
 #include <cstdlib>
 #include <string>
-#include <vector>
 
 using namespace playden::ea;
+using namespace playden::ea::test;
 
 #define CHECK(condition)                                                                  \
   do {                                                                                    \
@@ -18,68 +19,6 @@ using namespace playden::ea;
   } while (false)
 
 namespace {
-
-// A Lua 5.1 main function, built here the way luac lays it out, then XORed and prefixed as Touchup.dat is. Not EA's
-// file: only its shape.
-struct Constant {
-  enum Type { kNil, kBoolean, kNumber, kString } type;
-  std::string text;
-};
-Constant Str(std::string text) { return {Constant::kString, std::move(text)}; }
-Constant Num() { return {Constant::kNumber, {}}; }
-
-constexpr std::uint32_t kLoadK = 1, kGetGlobal = 5, kSetGlobal = 7, kReturn = 30, kMove = 0;
-std::uint32_t ABx(std::uint32_t op, std::uint32_t a, std::uint32_t bx) { return op | (a << 6) | (bx << 14); }
-
-struct Chunk {
-  unsigned size_t_bytes = 4;
-  std::vector<std::uint32_t> code;
-  std::vector<Constant> constants;
-};
-
-void Put(std::string* out, std::uint64_t value, unsigned bytes) {
-  for (unsigned i = 0; i < bytes; ++i) out->push_back(static_cast<char>((value >> (8 * i)) & 0xff));
-}
-void PutString(std::string* out, const std::string& text, unsigned size_t_bytes) {
-  Put(out, text.size() + 1, size_t_bytes);
-  *out += text;
-  out->push_back('\0');
-}
-
-std::string Plain(const Chunk& chunk) {
-  std::string out = {0x1b, 'L', 'u', 'a', 0x51, 0, 1, 4, static_cast<char>(chunk.size_t_bytes), 4, 8, 0};
-  PutString(&out, "=(touchup)", chunk.size_t_bytes);
-  Put(&out, 0, 4);  // linedefined
-  Put(&out, 0, 4);  // lastlinedefined
-  out += std::string{0, 0, 2, 2};  // nups, numparams, is_vararg, maxstacksize
-  Put(&out, chunk.code.size(), 4);
-  for (const auto instruction : chunk.code) Put(&out, instruction, 4);
-  Put(&out, chunk.constants.size(), 4);
-  for (const auto& constant : chunk.constants) {
-    if (constant.type == Constant::kNil) {
-      out.push_back(0);
-    } else if (constant.type == Constant::kBoolean) {
-      out += std::string{1, 1};
-    } else if (constant.type == Constant::kNumber) {
-      out.push_back(3);
-      Put(&out, 0x4045000000000000ull, 8);  // 42.0
-    } else {
-      out.push_back(4);
-      PutString(&out, constant.text, chunk.size_t_bytes);
-    }
-  }
-  Put(&out, 0, 4);  // no nested functions
-  Put(&out, 0, 4);  // no line info
-  Put(&out, 0, 4);  // no locals
-  Put(&out, 0, 4);  // no upvalue names
-  return out;
-}
-
-std::string File(const std::string& plain, unsigned char key = 0xb4) {
-  std::string out = "EAIN";
-  for (const char value : plain) out.push_back(static_cast<char>(static_cast<unsigned char>(value) ^ key));
-  return out;
-}
 
 // STUDIO = "EA Games"; VERSION = 1; DEFAULT_TITLE_NAME = "Dead Space 2", as the files seen set them, among others.
 Chunk DeadSpace2(unsigned size_t_bytes = 4) {

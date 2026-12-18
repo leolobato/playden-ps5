@@ -106,7 +106,7 @@ std::string EnglishLocale(const InstallManifest& manifest);
 // launchers' paths: below HKLM ("SOFTWARE\Respawn\Titanfall2"), the launchers' value ("Install Dir": the game folder
 // as Windows sees it, with a trailing backslash, as Touchup writes it) and "Locale" (the installed EA locale). Empty
 // when no launcher names a key under HKEY_LOCAL_MACHINE\SOFTWARE (Dead Space 2, Mass Effect 2, Jade Empire): the key
-// is then only in Touchup's own data, which Playden doesn't read.
+// is then only in Touchup's own data (ea/touchup_data.h).
 struct TouchupRegistry {
   std::string key;
   std::vector<std::pair<std::string, std::string>> values;  // name, data
