@@ -3771,6 +3771,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
   int fallback_stage = 0;  // 1: the batch file's program was tried, 2: the folder's too
   std::string store_default;
   std::string batch_program;
+  bool source_moved = false;  // a Source game's 32-bit program gave way to its 64-bit one
   for (std::size_t index = 0;; ++index) {
     // None of the store's programs can start here and none was refused or missing: its program is a batch file
     // (Wonder Boy's wonderboy.cmd) or another the console can't start (Prison Architect on Epic, #1442). The game's own
@@ -3847,6 +3848,13 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
       in_install_root = false;
       probe = ProbeGame(install_root, *on_disk);
     }
+    // So does a Source game's 32-bit program beside <stem>_win64.exe (cstrike.exe, #791): it only starts the 64-bit
+    // one. That one starts instead, in the same folder and with the same arguments.
+    if (!probe.source_program.empty() && !chosen && !publisher) {
+      on_disk = probe.source_program;
+      probe = ProbeGame(install_root, *on_disk);
+      source_moved = true;
+    }
     RuntimeAbilities abilities;
     abilities.shared_sections = kit.shared_sections;
     abilities.wine_mono = kit.wine_mono;
@@ -3873,6 +3881,13 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
     }
     const auto architecture = ExecutableArchitecture(install_root + "/" + *on_disk);
     if (architecture.empty()) continue;
+    // Steam may list a Source game's 64-bit program and the 32-bit one that now gives way to it (Team Fortress 2's
+    // tf_win64.exe and tf.exe): the second would start the same program the same way, so it isn't listed twice.
+    const auto listed_already = [&](const LaunchEntry& listed) {
+      return listed.executable == *on_disk && listed.working_directory == working &&
+             listed.arguments == CollapseSpaces(launch.arguments);
+    };
+    if (source_moved && std::any_of(out.launch_entries.begin(), out.launch_entries.end(), listed_already)) continue;
     if (out.launch_entries.empty()) {
       out.architecture = architecture;
       out.graphics = defaults.graphics;
@@ -4035,6 +4050,44 @@ bool StartWithoutBuildTool(const std::string& install_root, const KitCapabilitie
   *recipe = std::move(checked);
   return true;
 }
+// A recipe generated before Source games skipped their 32-bit program (Counter-Strike: Source's cstrike.exe, #791)
+// starts it, and it only starts <stem>_win64.exe as a child process, which the console cannot do. Each of Steam's
+// entries whose program has a 64-bit one beside it (SourceGameProgram) moves to that one, in the same folder with the
+// same arguments, and the recipe becomes 64-bit. Only when the first entry moves, every entry is then a 64-bit program
+// and the new first one isn't refused; the player's own program and a publisher's are never moved, so a recipe with a
+// 32-bit one stays as it is. The new first program, or empty when nothing moved.
+std::string MoveToSourceWin64(const std::string& install_root, const KitCapabilities& kit, GameRecipe* recipe) {
+  const auto steams = [](const LaunchEntry& entry) {
+    return entry.id != kProgramEntryId && entry.id != kPublisherEntryId;
+  };
+  if (!steams(recipe->launch_entries.front())) return {};
+  auto entries = recipe->launch_entries;
+  std::vector<std::string> programs;
+  for (auto& entry : entries) {
+    const auto relative = steam::RelativeGamePath(entry.executable);
+    auto on_disk = relative ? ResolveGameFile(install_root, *relative) : std::nullopt;
+    if (!on_disk) return {};
+    if (steams(entry))
+      if (auto program = SourceGameProgram(install_root, *on_disk); !program.empty()) {
+        entry.executable = program;
+        on_disk = std::move(program);
+      }
+    if (ExecutableArchitecture(install_root + "/" + *on_disk) != "pe64") return {};
+    programs.push_back(*on_disk);
+  }
+  if (entries.front().executable == recipe->launch_entries.front().executable) return {};
+  RuntimeAbilities abilities;
+  abilities.shared_sections = kit.shared_sections;
+  abilities.wine_mono = kit.wine_mono;
+  abilities.vkd3d_proton = kit.vkd3d_proton;
+  abilities.driver_threads = kit.driver_threads;
+  abilities.helper_process = kit.helper_process;
+  abilities.steam_library_path = kit.steam_library_path;
+  if (!DefaultsFor(ProbeGame(install_root, programs.front()), abilities).refusal.empty()) return {};
+  recipe->launch_entries = std::move(entries);
+  recipe->architecture = "pe64";
+  return programs.front();
+}
 }  // namespace
 
 bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilities& kit, GameRecipe* recipe) {
@@ -4060,6 +4113,9 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
       on_disk = player;
       moved = true;
     }
+  } else if (const auto source = MoveToSourceWin64(install_root, kit, recipe); !source.empty()) {
+    on_disk = source;
+    moved = true;
   }
   bool current = recipe->defaults_revision >= DefaultsRevision(recipe->detected);
   // Unreal's detection narrowed (DefaultsRevision 1): only a program taken for Unreal's for an "engine" folder beside it

@@ -1398,6 +1398,139 @@ int main() {
     WritePe(nested / "Lonely.exe", {true, {"KERNEL32.dll"}});
     CHECK(UnityGameProgram(nested.string(), "Lonely.exe").empty());
   }
+  {  // Counter-Strike: Source (#791): since the Source SDK 2013 64-bit update Steam starts cstrike.exe, which only starts
+     // cstrike_win64.exe as a child process; the console refuses that and the game never draws. The 64-bit program
+     // beside it, with its engine in bin/x64, starts instead, with Steam's arguments.
+    const auto root = fresh();
+    WritePe(root / "cstrike.exe", {false, {"KERNEL32.dll"}});
+    WritePe(root / "cstrike_win64.exe", {true, {"KERNEL32.dll"}});
+    WritePe(root / "bin/engine.dll", {false, {"d3d9.dll"}});
+    WritePe(root / "bin/x64/engine.dll", {true, {"d3d9.dll"}});
+    const auto probe = ProbeGame(root.string(), "cstrike.exe");
+    CHECK(probe.engine == "source" && probe.source_program == "cstrike_win64.exe");
+    CHECK(SourceGameProgram(root.string(), "cstrike.exe") == "cstrike_win64.exe");
+    CHECK(GameProgramInstead(root.string(), "cstrike.exe") == "cstrike_win64.exe");
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(GenerateGameRecipe(240, "Counter-Strike: Source", {{"", "", "cstrike.exe", "", "-game cstrike"}},
+                             root.string(), &recipe, &reason));
+    CHECK(recipe.launch_entries.size() == 1 && recipe.launch_entries[0].executable == "cstrike_win64.exe" &&
+          recipe.launch_entries[0].arguments == "-game cstrike" && recipe.launch_entries[0].working_directory.empty());
+    CHECK(recipe.architecture == "pe64" && recipe.graphics == "dxvk" && recipe.resolution_arguments == "-w {w} -h {h}");
+    // Steam listing both programs (Team Fortress 2's tf_win64.exe and tf.exe), in either order, gets one entry.
+    for (const auto& launches : std::vector<std::vector<LaunchEntry>>{
+             {{"", "", "cstrike_win64.exe", "", "-game cstrike"}, {"", "", "cstrike.exe", "", "-game cstrike"}},
+             {{"", "", "cstrike.exe", "", "-game cstrike"}, {"", "", "cstrike_win64.exe", "", "-game cstrike"}}}) {
+      GameRecipe both;
+      CHECK(GenerateGameRecipe(240, "Counter-Strike: Source", launches, root.string(), &both, &reason));
+      CHECK(both.launch_entries.size() == 1 && both.launch_entries[0].executable == "cstrike_win64.exe");
+    }
+    // With other arguments, both stay.
+    GameRecipe options;
+    CHECK(GenerateGameRecipe(240, "Counter-Strike: Source",
+                             {{"", "", "cstrike.exe", "", "-game cstrike"}, {"", "", "cstrike.exe", "", "-dxlevel 90"}},
+                             root.string(), &options, &reason));
+    CHECK(options.launch_entries.size() == 2 && options.launch_entries[1].executable == "cstrike_win64.exe" &&
+          options.launch_entries[1].arguments == "-dxlevel 90");
+    // The 64-bit program itself starts as it is.
+    CHECK(ProbeGame(root.string(), "cstrike_win64.exe").source_program.empty());
+    CHECK(SourceGameProgram(root.string(), "cstrike_win64.exe").empty());
+    // A recipe generated before this (cstrike.exe) starts the 64-bit program from the next Play on, in the same folder.
+    GameRecipe old = recipe;
+    old.launch_entries[0].executable = "cstrike.exe";
+    old.launch_entries[0].in_install_root = true;
+    old.architecture = "pe32";
+    KitCapabilities kit;
+    CHECK(RefreshRecipeDefaults(root.string(), kit, &old));
+    CHECK(old.launch_entries[0].executable == "cstrike_win64.exe" && old.launch_entries[0].in_install_root &&
+          old.launch_entries[0].arguments == "-game cstrike" && old.architecture == "pe64");
+    CHECK(!RefreshRecipeDefaults(root.string(), kit, &old));  // nothing more to do
+    // A program the player chose is kept as chosen, at setup and later.
+    CHECK(GenerateGameRecipe(240, "Counter-Strike: Source", {{"", "", "cstrike.exe", "", "-game cstrike"}},
+                             root.string(), &recipe, &reason, {}, RecipeChoices{"cstrike.exe"}));
+    CHECK(recipe.launch_entries[0].executable == "cstrike.exe");
+    GameRecipe picked = recipe;
+    picked.launch_entries[0].id = kProgramEntryId;
+    CHECK(!RefreshRecipeDefaults(root.string(), kit, &picked) && picked.launch_entries[0].executable == "cstrike.exe");
+    // So is a publisher's program.
+    GameRecipe published = old;
+    published.launch_entries[0].id = kPublisherEntryId;
+    published.launch_entries[0].executable = "cstrike.exe";
+    published.architecture = "pe32";
+    CHECK(!RefreshRecipeDefaults(root.string(), kit, &published) &&
+          published.launch_entries[0].executable == "cstrike.exe");
+    // Every Steam entry with a 64-bit program beside it moves, so the recipe stays one architecture.
+    GameRecipe two = old;
+    two.launch_entries[0].executable = "cstrike.exe";
+    two.architecture = "pe32";
+    auto second = two.launch_entries[0];
+    second.id = "launch-2";
+    second.arguments = "-game cstrike -dxlevel 90";
+    two.launch_entries.push_back(second);
+    CHECK(RefreshRecipeDefaults(root.string(), kit, &two));
+    CHECK(two.launch_entries[0].executable == "cstrike_win64.exe" &&
+          two.launch_entries[1].executable == "cstrike_win64.exe" && two.launch_entries[1].id == "launch-2" &&
+          two.launch_entries[1].arguments == "-game cstrike -dxlevel 90" && two.architecture == "pe64");
+    // One whose other entry is a 32-bit program with no 64-bit one beside it stays as it is.
+    WritePe(root / "bin/hammer.exe", {false, {"KERNEL32.dll"}});
+    GameRecipe mixed = two;
+    mixed.launch_entries[0].executable = "cstrike.exe";
+    mixed.launch_entries[1].executable = "bin/hammer.exe";
+    mixed.architecture = "pe32";
+    CHECK(!RefreshRecipeDefaults(root.string(), kit, &mixed) && mixed.launch_entries[0].executable == "cstrike.exe" &&
+          mixed.architecture == "pe32");
+    // A 64-bit program that would be refused (a SteamStub it can't start) isn't moved to.
+    const auto refused = fresh();
+    WritePe(refused / "cstrike.exe", {false, {"KERNEL32.dll"}});
+    WritePe(refused / "bin/engine.dll", {false, {"d3d9.dll"}});
+    WritePe(refused / "bin/x64/engine.dll", {true, {"d3d9.dll"}});
+    WritePe(refused / "cstrike_win64.exe", {true, {"KERNEL32.dll"}, false, true});
+    GameRecipe stub = old;
+    stub.launch_entries.resize(1);
+    stub.launch_entries[0].executable = "cstrike.exe";
+    stub.architecture = "pe32";
+    CHECK(SourceGameProgram(refused.string(), "cstrike.exe") == "cstrike_win64.exe");
+    CHECK(!RefreshRecipeDefaults(refused.string(), kit, &stub) && stub.launch_entries[0].executable == "cstrike.exe");
+    // A <stem>_win64.exe that is no 64-bit program, or no 64-bit engine in bin/x64: the program starts as it is.
+    const auto partial = fresh();
+    WritePe(partial / "cstrike.exe", {false, {"KERNEL32.dll"}});
+    WritePe(partial / "cstrike_win64.exe", {false, {"KERNEL32.dll"}});
+    WritePe(partial / "bin/engine.dll", {false, {"d3d9.dll"}});
+    WritePe(partial / "bin/x64/engine.dll", {true, {"d3d9.dll"}});
+    CHECK(SourceGameProgram(partial.string(), "cstrike.exe").empty());
+    WritePe(partial / "cstrike_win64.exe", {true, {"KERNEL32.dll"}});
+    fs::remove(partial / "bin/x64/engine.dll");
+    CHECK(SourceGameProgram(partial.string(), "cstrike.exe").empty());
+    CHECK(ProbeGame(partial.string(), "cstrike.exe").source_program.empty());
+    // A program that is 64-bit already starts as it is.
+    WritePe(partial / "bin/x64/engine.dll", {true, {"d3d9.dll"}});
+    CHECK(SourceGameProgram(partial.string(), "cstrike.exe") == "cstrike_win64.exe");
+    WritePe(partial / "cstrike.exe", {true, {"KERNEL32.dll"}});
+    CHECK(SourceGameProgram(partial.string(), "cstrike.exe").empty());
+    // Spelled in another case on disk: found, and named as spelled.
+    const auto spelled = fresh();
+    WritePe(spelled / "NMRiH.exe", {false, {"KERNEL32.dll"}});
+    WritePe(spelled / "nmrih_win64.exe", {true, {"KERNEL32.dll"}});
+    WritePe(spelled / "Bin/engine.dll", {false, {"d3d9.dll"}});
+    WritePe(spelled / "Bin/X64/engine.dll", {true, {"d3d9.dll"}});
+    CHECK(SourceGameProgram(spelled.string(), "NMRiH.exe") == "nmrih_win64.exe");
+    CHECK(ProbeGame(spelled.string(), "NMRiH.exe").source_program == "nmrih_win64.exe");
+  }
+  {  // Half-Life 2 has no hl2_win64.exe (its 64-bit engine is in bin/x64 all the same): hl2.exe starts as it is.
+    const auto root = fresh();
+    WritePe(root / "hl2.exe", {true, {"KERNEL32.dll"}});
+    WritePe(root / "bin/engine.dll", {false, {"d3d9.dll"}});
+    WritePe(root / "bin/x64/engine.dll", {true, {"d3d9.dll"}});
+    CHECK(ProbeGame(root.string(), "hl2.exe").source_program.empty());
+    CHECK(GameProgramInstead(root.string(), "hl2.exe").empty());
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(GenerateGameRecipe(220, "Half-Life 2", {{"", "", "hl2.exe", "", "-game hl2"}}, root.string(), &recipe,
+                             &reason));
+    CHECK(recipe.launch_entries[0].executable == "hl2.exe" && recipe.architecture == "pe64");
+    KitCapabilities kit;
+    CHECK(!RefreshRecipeDefaults(root.string(), kit, &recipe));
+  }
   {  // Satisfactory (Epic): the root FactoryGameEGS.exe starts FactoryGame/Binaries/Win64/*-Shipping.exe.
     const auto root = fresh();
     WritePe(root / "FactoryGameEGS.exe", {true, {"KERNEL32.dll"}});

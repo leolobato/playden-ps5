@@ -745,15 +745,17 @@ bool IsGeneratedRecipeId(std::string_view id);
 // program's files: arguments, graphics and what those imply. Its id, version and programs stay, and what the player
 // changed is kept apart from the recipe, so it still wins. False when nothing changed, also when the program can't be
 // read now (a drive not plugged in): the next Play tries again. A 32-bit recipe set up before Watcom programs got
-// Translator takes only that default when its program is one (WatcomProgram). A recipe whose first program is a
-// Unity bootstrap beside the player (UnityGameProgram) starts the player instead. One whose first program is Steam's and
-// now only starts the game is made again, as a new setup makes it, when that finds the game's own program. An Unreal
-// recipe set up before DefaultsRevision 1 is read again only when its program sat beside an "engine" folder that isn't
-// Unreal's (TakenForUnrealBefore: Cyberpunk 2077, #1163); any other keeps what it was set up with and takes the revision.
-// So is one with no engine ("unknown") set up before DefaultsRevision 1: only a Steam program that now only starts the
-// game (a Qt web-view launcher: Fahrenheit Remastered, #1197) gives way to the game's own program. One with no engine
-// set up before DefaultsRevision 4 takes Ren'Py's defaults when its program is now detected as Ren'Py (#960, #1232),
-// MonoGame's when detected as MonoGame DesktopGL (Stardew Valley, #1224), or ScummVM's when it is scummvm.exe (#440).
+// Translator takes only that default when its program is one (WatcomProgram). A recipe whose first program is a Unity
+// bootstrap beside the player (UnityGameProgram) starts the player instead, and one whose first program is a Source
+// game's 32-bit program beside <stem>_win64.exe (SourceGameProgram) starts that one. One whose first program is Steam's
+// and now only starts the game is made again, as a new setup makes it, when that finds the game's own program. An
+// Unreal recipe set up before DefaultsRevision 1 is read again only when its program sat beside an "engine" folder that
+// isn't Unreal's (TakenForUnrealBefore: Cyberpunk 2077, #1163); any other keeps what it was set up with and takes the
+// revision. So is one with no engine ("unknown") set up before DefaultsRevision 1: only a Steam program that now only
+// starts the game (a Qt web-view launcher: Fahrenheit Remastered, #1197) gives way to the game's own program. One with
+// no engine set up before DefaultsRevision 4 takes Ren'Py's defaults when its program is now detected as Ren'Py (#960,
+// #1232), MonoGame's when detected as MonoGame DesktopGL (Stardew Valley, #1224), or ScummVM's when it is scummvm.exe
+// (#440).
 bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilities& kit, GameRecipe* recipe);
 // Sets each launch entry's working folder to its spelling on disk under install_root. Windows ignores case, so Steam
 // and recipes made on it may name System/ as "system" (Unreal Tournament, #844); the console's disk doesn't. A folder

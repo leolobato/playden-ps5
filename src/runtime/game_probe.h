@@ -57,6 +57,10 @@ struct GameProbe {
   // SUPERHOT.exe in front of SH.exe), which starts the player as a child process: the one program there with a
   // <stem>_Data folder, relative to the install root, as spelled on disk.
   std::string unity_program;
+  // For a Source game started through its 32-bit program (cstrike.exe) beside <stem>_win64.exe and a 64-bit engine
+  // (bin/x64/engine.dll): since the Source SDK 2013 64-bit update the 32-bit program only starts the 64-bit one as a
+  // child process, which the console cannot do. That program, relative to the install root, as spelled on disk (#791).
+  std::string source_program;
   bool unreal5 = false;  // Unreal Engine 5 (its Shipping program names Nanite's settings)
   // An Unreal 5 project cooked with Shader Model 5's shaders and none of Shader Model 6's (UnrealShaderFormats). Direct3D
   // 11 draws with those, and so may Direct3D 12, but only if the project allows it: one that doesn't stops on -dx12
@@ -146,7 +150,11 @@ bool TakenForUnrealBefore(const std::string& install_root, const std::string& ex
 // The same for a Unity game: GameProbe::unity_program, without reading the programs.
 std::string UnityGameProgram(const std::string& install_root, const std::string& executable);
 
-// UnrealGameProgram, else UnityGameProgram: the program to start in place of executable, or empty to keep it.
+// The same for a Source game: GameProbe::source_program, without reading the engine.
+std::string SourceGameProgram(const std::string& install_root, const std::string& executable);
+
+// UnrealGameProgram, else UnityGameProgram, else SourceGameProgram: the program to start in place of executable, or
+// empty to keep it.
 std::string GameProgramInstead(const std::string& install_root, const std::string& executable);
 
 // Which of a game's programs and libraries import Microsoft's MFC library (mfc<version>*.dll, mfcm<version>*.dll,

@@ -1,5 +1,6 @@
 #include "runtime/game_probe.h"
 
+#include "runtime/pe_architecture.h"
 #include "runtime/prospero_profile.h"
 #include "runtime/steam_stub.h"
 
@@ -530,6 +531,27 @@ std::string UnityPlayerBeside(const fs::path& directory_path, const std::vector<
   return folder.empty() ? players.front() : folder + "/" + players.front();
 }
 
+// The 64-bit Source program beside a 32-bit one: <stem>_win64.exe next to it and a 64-bit engine in bin/x64, the
+// layout of the Source SDK 2013 64-bit update (Counter-Strike: Source's cstrike.exe and cstrike_win64.exe, #791). The
+// 32-bit program then only starts the 64-bit one as a child process, which the console cannot do. Relative to root as
+// spelled on disk; empty when the program is already the 64-bit one or the layout isn't there (Half-Life 2 has no
+// hl2_win64.exe), and unless the program is a 32-bit x86 one and the candidate a 64-bit x86-64 one.
+std::string SourceWin64Beside(const fs::path& directory_path, const std::vector<std::pair<std::string, bool>>& here,
+                              const std::string& folder, const std::string& lower_file) {
+  if (!EndsWith(lower_file, ".exe") || EndsWith(lower_file, "_win64.exe")) return {};
+  const auto program = Find(here, LowerStem(lower_file) + "_win64.exe", false);
+  const auto bin = Find(here, "bin", true);
+  if (!program || !bin) return {};
+  const auto bin_entries = Entries(directory_path / *bin);
+  const auto x64 = Find(bin_entries, "x64", true);
+  if (!x64 || !Find(Entries(directory_path / *bin / *x64), "engine.dll", false)) return {};
+  const auto self = Find(here, lower_file, false);
+  if (!self || ExecutableArchitecture((directory_path / *self).string()) != "pe32" ||
+      ExecutableArchitecture((directory_path / *program).string()) != "pe64")
+    return {};
+  return folder.empty() ? *program : folder + "/" + *program;
+}
+
 // Adds to found the shader formats (kUnrealShaderFormats) named in bytes [offset, end) of file, as text or as UTF-16.
 // False when the file is cut short.
 bool ScanShaderFormats(const Program& file, std::uint64_t offset, std::uint64_t end, std::set<std::string>* found) {
@@ -888,9 +910,26 @@ std::string UnityGameProgram(const std::string& install_root, const std::string&
   return UnityPlayerBeside(directory, Entries(directory), folder, Lower(file));
 }
 
+std::string SourceGameProgram(const std::string& install_root, const std::string& executable) {
+  const auto slash = executable.rfind('/');
+  const std::string folder = slash == std::string::npos ? std::string() : executable.substr(0, slash);
+  const auto file = slash == std::string::npos ? executable : executable.substr(slash + 1);
+  const auto directory = fs::path(install_root) / folder;
+  const auto here = Entries(directory);
+  // As ProbeGame decides: a Unity program, an Unreal one or one without bin/engine.dll beside it is no Source game.
+  const auto lower_file = Lower(file);
+  if (Find(here, "unityplayer.dll", false) || Find(here, LowerStem(lower_file) + "_data", true) ||
+      EndsWith(lower_file, "-shipping.exe") || UnrealLauncher(directory, here, lower_file))
+    return {};
+  const auto bin = Find(here, "bin", true);
+  if (!bin || !Find(Entries(directory / *bin), "engine.dll", false)) return {};
+  return SourceWin64Beside(directory, here, folder, lower_file);
+}
+
 std::string GameProgramInstead(const std::string& install_root, const std::string& executable) {
   auto program = UnrealGameProgram(install_root, executable);
-  return program.empty() ? UnityGameProgram(install_root, executable) : program;
+  if (program.empty()) program = UnityGameProgram(install_root, executable);
+  return program.empty() ? SourceGameProgram(install_root, executable) : program;
 }
 
 std::string UnrealGameProgram(const std::string& install_root, const std::string& executable) {
@@ -1110,6 +1149,7 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
     }
   } else if (const auto bin = Find(here, "bin", true); bin && Find(Entries(root / folder / *bin), "engine.dll", false)) {
     probe.engine = "source";
+    probe.source_program = SourceWin64Beside(root / folder, here, folder, lower_file);
   } else if (Find(here, "data.win", false)) {
     probe.engine = "gamemaker";
   } else if (const auto pck = Find(here, Lower(stem) + ".pck", false)) {
