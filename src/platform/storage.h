@@ -107,6 +107,9 @@ class Storage {
   // WriteAtomic with the effective UID held (ps5::HoldEffectiveUid), as WriteAtomicPrivate does: for Playden's
   // own data that used to be owner-only and is open now (#868). Not for a caller that holds other locks.
   Result<void> WriteAtomicOpen(const std::string& relative_path, const Bytes& bytes) const;
+  // WriteAtomicOpen without waiting for the effective UID (ps5::TryHoldEffectiveUid): while another thread holds it
+  // (the runtime worker for a whole preparation, delete or startup batch) *busy is set and nothing is written.
+  Result<void> WriteAtomicOpenIfFree(const std::string& relative_path, const Bytes& bytes, bool* busy) const;
 
   // Creates the temporary file with owner-only permissions before writing any
   // bytes. Platforms without a supported permission primitive report failure.

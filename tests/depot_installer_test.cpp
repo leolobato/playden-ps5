@@ -3,6 +3,7 @@
 #include "steam/backend/steam_install_runner.h"
 #include "steam/backend/workshop_items.h"
 #include "installs/install_record.h"
+#include "platform/ps5/title_allow_list.h"
 #include "steam/install_volumes.h"
 
 #include <mbedtls/aes.h>
@@ -789,11 +790,79 @@ void FreeDlcCandidatesAndMemory(const std::filesystem::path& root) {
   std::filesystem::create_directories(root);
   Storage storage(root.string());
   CHECK(LoadFreeDlcMemory(storage, 76561197960269970ull).empty());
-  CHECK(SaveFreeDlcMemory(storage, 76561197960269970ull, {6001, 6003}));
+  FreeDlcMemory memory(storage);
+  CHECK(memory.Flush() == FreeDlcMemory::Saved::kNothing);
+  CHECK(memory.Remember(76561197960269970ull, {6001}) == FreeDlcMemory::Saved::kWritten);
+  // A later refusal adds to the file.
+  CHECK(memory.Remember(76561197960269970ull, {6003}) == FreeDlcMemory::Saved::kWritten);
   CHECK((LoadFreeDlcMemory(storage, 76561197960269970ull) == std::set<std::uint32_t>{6001, 6003}));
+  CHECK((memory.Load(76561197960269970ull) == std::set<std::uint32_t>{6001, 6003}));
   // Another account has its own memory.
   CHECK(LoadFreeDlcMemory(storage, 76561197960269971ull).empty());
+  CHECK(memory.Load(76561197960269971ull).empty());
   CHECK(Read(root / "steam-free-dlc-4242.txt") == "6001\trefused\n6003\trefused\n");
+  CHECK(memory.Flush() == FreeDlcMemory::Saved::kNothing);
+}
+
+// While another thread holds the effective UID (the runtime worker preparing a game holds it for a minute), a refusal
+// is remembered at once without writing: the license step doesn't wait for the batch to end. Load sees it, and a
+// later Flush writes it. The token is held on another thread: the lock is recursive.
+void FreeDlcMemoryNeverWaitsForTheEffectiveUid(const std::filesystem::path& root) {
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  Storage storage(root.string());
+  FreeDlcMemory memory(storage);
+  constexpr std::uint64_t account = 76561197960269970ull;
+  CHECK(memory.Remember(account, {6001}) == FreeDlcMemory::Saved::kWritten);
+  std::mutex lock;
+  std::condition_variable changed;
+  bool held = false, release = false;
+  std::thread batch([&] {
+    const auto token = ps5::HoldEffectiveUid();
+    std::unique_lock<std::mutex> guard(lock);
+    held = true;
+    changed.notify_all();
+    // Released when the test says so, or after 3 s so a waiting write fails the check below instead of hanging.
+    changed.wait_for(guard, std::chrono::seconds(3), [&] { return release; });
+  });
+  {
+    std::unique_lock<std::mutex> guard(lock);
+    changed.wait(guard, [&] { return held; });
+  }
+  const auto start = std::chrono::steady_clock::now();
+  const auto saved = memory.Remember(account, {6003});
+  const auto waited = std::chrono::steady_clock::now() - start;
+  CHECK(saved == FreeDlcMemory::Saved::kDeferred);
+  CHECK(waited < std::chrono::seconds(1));
+  CHECK((memory.Load(account) == std::set<std::uint32_t>{6001, 6003}));
+  CHECK((LoadFreeDlcMemory(storage, account) == std::set<std::uint32_t>{6001}));
+  CHECK(memory.Flush() == FreeDlcMemory::Saved::kDeferred);
+  {
+    std::lock_guard<std::mutex> guard(lock);
+    release = true;
+  }
+  changed.notify_all();
+  batch.join();
+  CHECK(memory.Flush() == FreeDlcMemory::Saved::kWritten);
+  CHECK((LoadFreeDlcMemory(storage, account) == std::set<std::uint32_t>{6001, 6003}));
+  CHECK(memory.Flush() == FreeDlcMemory::Saved::kNothing);
+  // A new memory (Playden started again) reads them from the file.
+  CHECK((FreeDlcMemory(storage).Load(account) == std::set<std::uint32_t>{6001, 6003}));
+
+  // A file that is there but can't be read (over the read limit here) isn't replaced by the new refusals alone: the
+  // write fails, the file stays, and this session still knows the refusal.
+  const auto path = root / FreeDlcMemoryName(account);
+  const std::string big(kFreeDlcMemoryMaxBytes + 1, '\n');
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << big;
+  FreeDlcMemory unreadable(storage);
+  CHECK(unreadable.Remember(account, {6005}) == FreeDlcMemory::Saved::kFailed);
+  CHECK(std::filesystem::file_size(path) == big.size());
+  CHECK(unreadable.Load(account).count(6005) == 1);
+  CHECK(unreadable.Flush() == FreeDlcMemory::Saved::kFailed);
+  // Readable again: the waiting refusal is written next to what the file holds.
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << "6001\trefused\n";
+  CHECK(unreadable.Flush() == FreeDlcMemory::Saved::kWritten);
+  CHECK((LoadFreeDlcMemory(storage, account) == std::set<std::uint32_t>{6001, 6005}));
 }
 
 void TuningFileDefaultsAndValidation(const std::filesystem::path& root) {
@@ -3204,6 +3273,7 @@ int main(int argc, char** argv) {
   DlcAppDepotsAskUnderTheirApp(base / "dlc-app-depot");
   BranchRidesOnDepotRequests(base / "branch-request");
   FreeDlcCandidatesAndMemory(base / "free-dlc");
+  FreeDlcMemoryNeverWaitsForTheEffectiveUid(base / "free-dlc-busy");
   UpdateWaitsForUnfetchedDlc();
   CountsActualUsefulCompressedBytes(base / "actual-compressed");
   StorageFailureEndsStats(base / "storage-stats");

@@ -474,6 +474,7 @@ int main(int argc, char** argv) {
     std::unique_ptr<playden::steam::LibraryClient> owned_library;
     std::unique_ptr<playden::LocalSessionRepository> library_sessions;
     std::unique_ptr<playden::Storage> library_storage;
+    std::unique_ptr<playden::steam::FreeDlcMemory> free_dlc_memory;  // the install runner's and the game page's
     std::unique_ptr<playden::steam::CmClient> cm_client;
     std::unique_ptr<playden::steam::EntitledLibraryBackend> library_backend;
     playden::steam::LicensedDepots licensed_depots;
@@ -625,6 +626,7 @@ int main(int argc, char** argv) {
         owned_library = std::make_unique<playden::steam::LibraryClient>(PLAYDEN_HOMEBREW_CA_BUNDLE);
         library_sessions = std::make_unique<playden::LocalSessionRepository>(options->data_directory.string(), playden::LocalSessionRepository::DiagnosticReport{}, session_vault.get());
         library_storage = std::make_unique<playden::Storage>(options->data_directory.string());
+        free_dlc_memory = std::make_unique<playden::steam::FreeDlcMemory>(*library_storage);
         cm_client = std::make_unique<playden::steam::CmClient>(PLAYDEN_HOMEBREW_CA_BUNDLE, *library_storage);
         cm_client->SetOwner("library");
         cm_client->SetSharedSession(steam_cm);
@@ -684,7 +686,7 @@ int main(int argc, char** argv) {
             playden::app::AppendLogLine(log_directory, "install.log", "app=" + std::to_string(app) + " step=" + step + " result=" + result + " detail=" + detail);
         });
         details_source->SetLicensedDepots(&licensed_depots);
-        details_source->SetFreeDlcMemory(library_storage.get());
+        details_source->SetFreeDlcMemory(free_dlc_memory.get());
         details_source->SetContentLanguage([] { return selected_content_language(); });
         // Installed games' records, for their updates; the install service is made below and joined after the
         // details worker (Controller::Shutdown).
@@ -726,7 +728,7 @@ int main(int argc, char** argv) {
         });
         install_runner->SetContentLanguage([] { return selected_content_language(); });
         install_runner->SetLicensedDepots(&licensed_depots);
-        install_runner->SetFreeDlcMemory(library_storage.get());
+        install_runner->SetFreeDlcMemory(free_dlc_memory.get());
         install_runner->SetLog([log_directory](std::uint32_t app, const char* step, const char* category, const char* detail) {
             char line[640];
             if (std::string(step) == "install-removal")

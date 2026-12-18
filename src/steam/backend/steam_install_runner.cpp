@@ -7,6 +7,7 @@
 #include "steam/backend/workshop_items.h"
 
 #include <algorithm>
+#include <chrono>
 #include <set>
 #include <charconv>
 #include <string_view>
@@ -277,22 +278,110 @@ std::string FormatFreeDlcMemory(const std::set<std::uint32_t>& refused) {
 }
 
 std::set<std::uint32_t> LoadFreeDlcMemory(const Storage& storage, std::uint64_t steam_id) {
-  const auto read = storage.Read(FreeDlcMemoryName(steam_id), 256 * 1024);
+  const auto read = storage.Read(FreeDlcMemoryName(steam_id), kFreeDlcMemoryMaxBytes);
   if (!read.ok()) return {};
   const auto& bytes = read.value();
   return ParseFreeDlcMemory(std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 }
 
-bool SaveFreeDlcMemory(const Storage& storage, std::uint64_t steam_id, const std::set<std::uint32_t>& refused) {
-  const auto text = FormatFreeDlcMemory(refused);
-  return storage.WriteAtomicOpen(FreeDlcMemoryName(steam_id), Bytes(text.begin(), text.end())).ok();
+std::set<std::uint32_t> FreeDlcMemory::Load(std::uint64_t steam_id) const {
+  // This session's refusals first: one written meanwhile is then in the file or in this copy, never in neither.
+  std::set<std::uint32_t> refused;
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    if (const auto known = known_.find(steam_id); known != known_.end()) refused = known->second;
+  }
+  const auto stored = LoadFreeDlcMemory(storage_, steam_id);
+  refused.insert(stored.begin(), stored.end());
+  return refused;
+}
+
+FreeDlcMemory::Saved FreeDlcMemory::Remember(std::uint64_t steam_id, const std::set<std::uint32_t>& refused) {
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    pending_[steam_id].insert(refused.begin(), refused.end());
+    known_[steam_id].insert(refused.begin(), refused.end());
+  }
+  return Write(steam_id);
+}
+
+FreeDlcMemory::Saved FreeDlcMemory::Flush() {
+  std::vector<std::uint64_t> accounts;
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    for (const auto& [account, refused] : pending_) accounts.push_back(account);
+  }
+  if (accounts.empty()) return Saved::kNothing;
+  auto saved = Saved::kWritten;
+  for (const auto account : accounts)
+    if (const auto written = Write(account); written != Saved::kWritten && saved != Saved::kFailed) saved = written;
+  return saved;
+}
+
+FreeDlcMemory::Saved FreeDlcMemory::Write(std::uint64_t steam_id) {
+  // Another write in progress (none should be: both callers are the install worker) leaves these for the next one.
+  std::unique_lock<std::mutex> writing(write_lock_, std::try_to_lock);
+  if (!writing.owns_lock()) return Saved::kDeferred;
+  std::set<std::uint32_t> waiting;
+  {
+    std::lock_guard<std::mutex> lock(lock_);
+    const auto pending = pending_.find(steam_id);
+    if (pending == pending_.end()) return Saved::kWritten;
+    waiting = pending->second;
+  }
+  // The file is read and written outside lock_, so Load doesn't wait for the disk. A file that is there but can't be
+  // read isn't replaced: its refusals would be lost. Missing is fine (the first refusal).
+  const auto read = storage_.Read(FreeDlcMemoryName(steam_id), kFreeDlcMemoryMaxBytes);
+  if (!read.ok() && read.error() != StorageError::kNotFound) return Saved::kFailed;
+  auto all = read.ok() ? ParseFreeDlcMemory(std::string_view(reinterpret_cast<const char*>(read.value().data()),
+                                                             read.value().size()))
+                       : std::set<std::uint32_t>{};
+  all.insert(waiting.begin(), waiting.end());
+  const auto text = FormatFreeDlcMemory(all);
+  bool busy = false;
+  const auto written = storage_.WriteAtomicOpenIfFree(FreeDlcMemoryName(steam_id), Bytes(text.begin(), text.end()), &busy);
+  if (busy) return Saved::kDeferred;
+  // A failed write keeps them in memory too: not asked for again while Playden runs, and tried again later.
+  if (!written.ok()) return Saved::kFailed;
+  std::lock_guard<std::mutex> lock(lock_);
+  if (const auto pending = pending_.find(steam_id); pending != pending_.end()) {
+    for (const auto app : waiting) pending->second.erase(app);
+    if (pending->second.empty()) pending_.erase(pending);
+  }
+  return Saved::kWritten;
+}
+
+const char* FreeDlcSavedName(FreeDlcMemory::Saved saved) {
+  switch (saved) {
+    case FreeDlcMemory::Saved::kWritten: return "saved";
+    case FreeDlcMemory::Saved::kDeferred: return "deferred";
+    case FreeDlcMemory::Saved::kFailed: return "write-failed";
+    case FreeDlcMemory::Saved::kNothing: return "none";
+  }
+  return "none";
+}
+
+namespace {
+long long MsSince(std::chrono::steady_clock::time_point start) {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+}
+}  // namespace
+
+void SteamInstallRunner::FlushFreeDlcMemory(std::uint32_t id) {
+  if (!free_dlc_memory_) return;
+  const auto start = std::chrono::steady_clock::now();
+  const auto saved = free_dlc_memory_->Flush();
+  if (saved != FreeDlcMemory::Saved::kNothing && log_)
+    log_(id, "dlc", "memory", ("flush=" + std::string(FreeDlcSavedName(saved)) + " ms=" + std::to_string(MsSince(start))).c_str());
 }
 
 InstallRunner::Result SteamInstallRunner::InstallApp(const StoredSession& session, std::uint32_t id, const std::string& root,
                                                   const InstallOptions& options, const std::atomic<bool>& cancel,
                                                   const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
                                                   const std::function<void(InstallStep)>& step) {
-  return Run(session, id, root, options, cancel, progress, step, false, {});
+  auto result = Run(session, id, root, options, cancel, progress, step, false, {});
+  FlushFreeDlcMemory(id);
+  return result;
 }
 
 InstallRunner::Result SteamInstallRunner::UpdateApp(const StoredSession& session, std::uint32_t id, const std::string& root,
@@ -301,7 +390,9 @@ InstallRunner::Result SteamInstallRunner::UpdateApp(const StoredSession& session
                                                  const std::function<void(InstallStep)>& step,
                                                  const std::function<bool()>& may_apply) {
   if (options.workshop) return SyncWorkshop(session, id, options, cancel, progress, step, may_apply);
-  return Run(session, id, root, options, cancel, progress, step, true, may_apply);
+  auto result = Run(session, id, root, options, cancel, progress, step, true, may_apply);
+  FlushFreeDlcMemory(id);
+  return result;
 }
 
 InstallRunner::Result SteamInstallRunner::SyncWorkshop(const StoredSession& session, std::uint32_t id,
@@ -479,6 +570,11 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
   // Like the reference, only depots this account's licenses grant are installed. Accounts with
   // thousands of licenses take a minute here (issue #47), so the player sees this step.
   if (step) step(InstallStep::kCheckingLicenses);
+  // How long each part of this step takes, for the licences timing line below: it should never wait for the disk.
+  const auto licenses_start = std::chrono::steady_clock::now();
+  long long claim_ms = 0, entitlements_ms = 0, memory_ms = 0;
+  // Refusals an earlier install couldn't write yet.
+  FlushFreeDlcMemory(id);
   // Free DLC with Windows content the account doesn't own yet: asked for once, before the licenses
   // are read, so a grant is part of this install. Which DLC the account owns comes from the library's
   // last license read; the licenses read below settle what Steam refused.
@@ -487,7 +583,7 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
   std::set<std::uint32_t> refused_before;
   if (!app->dlc_app_ids.empty()) {
     const auto grant = licensed_ ? licensed_->Get(session.steam_id) : std::nullopt;
-    if (free_dlc_memory_) refused_before = LoadFreeDlcMemory(*free_dlc_memory_, account);
+    if (free_dlc_memory_) refused_before = free_dlc_memory_->Load(account);
     if (!grant) {
       log("dlc", "claim", "skipped=no-licenses");
     } else {
@@ -499,7 +595,9 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
   }
   if (!claimed.empty()) {
     log("dlc", "claim", ("requested=" + IdText(claimed)).c_str());
+    const auto claim_start = std::chrono::steady_clock::now();
     claim = cm_.RequestFreeLicenses(session, claimed, kFreeDlcLicenseWaitMs, cancel);
+    claim_ms = MsSince(claim_start);
     if (cancel.load()) {
       result.canceled = true;
       return result;
@@ -513,7 +611,9 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
         log("licences", claim->licenses_updated ? "waited" : "timeout", ("ms=" + std::to_string(claim->waited_ms)).c_str());
     }
   }
+  const auto entitlements_start = std::chrono::steady_clock::now();
   const auto entitlements = cm_.FetchAcquisitionDates(session, cancel);
+  entitlements_ms = MsSince(entitlements_start);
   if (cancel.load()) {
     result.canceled = true;
     return result;
@@ -542,12 +642,17 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
     const auto refused = FreeDlcRefusals(claimed, *claim, entitlements.owned_apps);
     if (!refused.empty()) {
       log("dlc", "claim", ("refused=" + IdText(refused)).c_str());
-      auto remembered = refused_before;
-      remembered.insert(refused.begin(), refused.end());
-      if (free_dlc_memory_ && !SaveFreeDlcMemory(*free_dlc_memory_, account, remembered))
-        log("dlc", "memory", "write-failed");
+      // Never waits for the effective UID: while a game's preparation holds it, the refusals stay in memory (the
+      // install sheet and later installs see them) and are written when it is free.
+      if (free_dlc_memory_) {
+        const auto memory_start = std::chrono::steady_clock::now();
+        const auto saved = free_dlc_memory_->Remember(account, {refused.begin(), refused.end()});
+        memory_ms = MsSince(memory_start);
+        log("dlc", "memory", (std::string(FreeDlcSavedName(saved)) + " ms=" + std::to_string(memory_ms)).c_str());
+      }
     }
   }
+  const auto select_start = std::chrono::steady_clock::now();
   std::set<std::uint32_t> owned_apps = entitlements.owned_apps;
   owned_apps.insert(id);
   // The install sheet's choice, else the Settings download language.
@@ -568,6 +673,11 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
   // Each depot the game takes from another app: where its manifest came from and what became of it.
   for (const auto& report : DescribeBorrowedDepots(*app, dlc_apps, selected, entitlements.owned_depots, selection.branch))
     log("borrowed", report.outcome.c_str(), report.detail.c_str());
+  log("licences", "timing",
+      ("claim_ms=" + std::to_string(claim_ms) + " entitlements_ms=" + std::to_string(entitlements_ms) +
+       " memory_ms=" + std::to_string(memory_ms) + " select_ms=" + std::to_string(MsSince(select_start)) +
+       " total_ms=" + std::to_string(MsSince(licenses_start)))
+          .c_str());
   if (!any) {
     log("depots", "none", selected.reason.c_str());
     // Only DLC selected: when the licenses leave the game's content out, that is what the player is told.

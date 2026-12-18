@@ -519,13 +519,15 @@ int main() {
         sizes_cm.SetSharedSession(steam_cm);
         playden::steam::CdnClient details_cdn(paths.trust_store);
         playden::steam::DepotInstaller details_measurer(sizes_cm, details_cdn);
+        // The free DLC Steam refused: the install runner's and the game page's.
+        playden::steam::FreeDlcMemory free_dlc_memory(library_storage);
         playden::steam::CmAppDetailsSource details_source(details_cm);
         details_source.SetMeasurer(&details_measurer, &sizes_cm);
         details_source.SetLog([](std::uint32_t app, const char* step, const char* result, const std::string& detail) {
             playden::app::AppendLogLine(log_root, "install.log", "app=" + std::to_string(app) + " step=" + step + " result=" + result + " detail=" + detail);
         });
         details_source.SetLicensedDepots(&licensed_depots);
-        details_source.SetFreeDlcMemory(&library_storage);
+        details_source.SetFreeDlcMemory(&free_dlc_memory);
         details_source.SetContentLanguage([] { return selected_content_language(); });
         playden::LocalSessionRepository details_sessions(user_root, {}, &session_vault);
         playden::steam::AppDetailsService app_details(details_source, details_sessions);
@@ -550,7 +552,7 @@ int main() {
         });
         install_runner.SetContentLanguage([] { return selected_content_language(); });
         install_runner.SetLicensedDepots(&licensed_depots);
-        install_runner.SetFreeDlcMemory(&library_storage);
+        install_runner.SetFreeDlcMemory(&free_dlc_memory);
         install_runner.SetLog([](std::uint32_t app, const char* step, const char* category, const char* detail) {
             char line[640];
             if (std::string(step) == "install-removal")

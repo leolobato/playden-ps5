@@ -141,6 +141,16 @@ Result<void> Storage::WriteAtomicOpen(const std::string& relative_path, const By
   return WriteAtomicImpl(relative_path, bytes, false);
 }
 
+Result<void> Storage::WriteAtomicOpenIfFree(const std::string& relative_path, const Bytes& bytes, bool* busy) const {
+  *busy = false;
+  const auto uid = ps5::TryHoldEffectiveUid();
+  if (!uid) {
+    *busy = true;
+    return Result<void>::Failure(StorageError::kOpenFailed, "The effective user is held by another thread.");
+  }
+  return WriteAtomicImpl(relative_path, bytes, false);
+}
+
 Result<void> Storage::WriteAtomicPrivate(const std::string& relative_path,
                                          const Bytes& bytes) const {
   const auto uid = ps5::HoldEffectiveUid();

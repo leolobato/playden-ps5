@@ -276,7 +276,7 @@ std::vector<AppDetails> CmAppDetailsSource::Fetch(const StoredSession& session,
     if (cancel.load()) return {};
     std::set<std::uint32_t> refused;
     // Free DLC Steam refused isn't offered: not by the install sheet, nor by Manage DLC (the runner won't ask again).
-    if (free_dlc_memory_) refused = LoadFreeDlcMemory(*free_dlc_memory_, session.steam_id);
+    if (free_dlc_memory_) refused = free_dlc_memory_->Load(session.steam_id);
     result.push_back(DetailsFromAppInfo(id, found->second, licensed_ ? licensed_->Get(session.steam_id) : std::nullopt, language, record,
                                         dlc_apps, &refused));
     // The page shows its own text for a Steam game it can't install: why stays in the log, for reports (#1042).

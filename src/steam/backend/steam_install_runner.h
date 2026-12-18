@@ -9,6 +9,7 @@
 #include "steam/install_service.h"
 
 #include <chrono>
+#include <map>
 #include <mutex>
 #include <optional>
 #include <set>
@@ -76,8 +77,36 @@ std::vector<std::uint32_t> FreeDlcRefusals(const std::vector<std::uint32_t>& cla
 std::string FreeDlcMemoryName(std::uint64_t steam_id);
 std::set<std::uint32_t> ParseFreeDlcMemory(std::string_view text);
 std::string FormatFreeDlcMemory(const std::set<std::uint32_t>& refused);
+inline constexpr std::size_t kFreeDlcMemoryMaxBytes = 256 * 1024;
 std::set<std::uint32_t> LoadFreeDlcMemory(const Storage& storage, std::uint64_t steam_id);
-bool SaveFreeDlcMemory(const Storage& storage, std::uint64_t steam_id, const std::set<std::uint32_t>& refused);
+
+// The free DLC Steam refused, for the install runner and the game page (CmAppDetailsSource) together. Remembering
+// never waits: the file is written with the effective UID held (Storage::WriteAtomicOpenIfFree), and while the
+// runtime worker holds it for a whole batch (a game's preparation takes a minute) the refusals wait in memory, where
+// Load already finds them, until a later Flush writes them. Quitting Playden before that only means they are asked for
+// once more. Remember and Flush run on the install worker; Load on any thread.
+class FreeDlcMemory {
+ public:
+  explicit FreeDlcMemory(const Storage& storage) : storage_(storage) {}
+  // What became of a write. kNothing: Flush had nothing waiting.
+  enum class Saved { kWritten, kDeferred, kFailed, kNothing };
+  // The account's refusals in the file and those this session remembered (written or not).
+  std::set<std::uint32_t> Load(std::uint64_t steam_id) const;
+  // Adds refusals to the account's and writes them if the effective UID is free.
+  Saved Remember(std::uint64_t steam_id, const std::set<std::uint32_t>& refused);
+  // Writes what is still waiting, if the effective UID is free. A file there that can't be read is left as it is
+  // (kFailed): the refusals keep waiting.
+  Saved Flush();
+
+ private:
+  Saved Write(std::uint64_t steam_id);
+  const Storage& storage_;
+  mutable std::mutex lock_;  // pending_
+  std::mutex write_lock_;    // one write at a time
+  std::map<std::uint64_t, std::set<std::uint32_t>> pending_;  // not written yet
+  std::map<std::uint64_t, std::set<std::uint32_t>> known_;    // every refusal this session, written or not
+};
+const char* FreeDlcSavedName(FreeDlcMemory::Saved saved);
 
 // Installs a Steam game: PICS app info for the depot selection (Windows, the install's content
 // language and branch, by default the Settings language and the public branch), then the resumable
@@ -108,9 +137,9 @@ class SteamInstallRunner final : public SessionInstallRunner {
   // The licenses the library last read, to choose which DLC to ask Steam for free before the
   // install reads the licenses itself. Without it no free DLC is asked for.
   void SetLicensedDepots(const LicensedDepots* licensed) { licensed_ = licensed; }
-  // Where the free DLC Steam refused are remembered (the user data root). Without it they are
+  // Where the free DLC Steam refused are remembered (FreeDlcMemory, shared with the game page). Without it they are
   // asked for again on every install.
-  void SetFreeDlcMemory(const Storage* storage) { free_dlc_memory_ = storage; }
+  void SetFreeDlcMemory(FreeDlcMemory* memory) { free_dlc_memory_ = memory; }
   // The bottle of an installed Steam game (its prefix folder, as this process reaches it), for its Workshop items;
   // none while the game has none (it was never prepared). Called on the install worker. Unset: no game has one.
   void SetWorkshopBottle(std::function<std::optional<std::string>(std::uint32_t app)> bottle) {
@@ -157,6 +186,8 @@ class SteamInstallRunner final : public SessionInstallRunner {
              const std::atomic<bool>& cancel,
              const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
              const std::function<void(InstallStep)>& step, bool update, const std::function<bool()>& may_apply);
+  // Writes refusals a busy effective UID kept in memory, without waiting, and logs what became of them.
+  void FlushFreeDlcMemory(std::uint32_t id);
   Result SyncWorkshop(const StoredSession& session, std::uint32_t id, const InstallOptions& options,
                       const std::atomic<bool>& cancel,
                       const std::function<void(std::uint64_t, std::uint64_t, std::uint64_t)>& progress,
@@ -170,7 +201,7 @@ class SteamInstallRunner final : public SessionInstallRunner {
   std::function<DownloadTuning()> tuning_;
   std::function<std::string()> language_;
   const LicensedDepots* licensed_ = nullptr;
-  const Storage* free_dlc_memory_ = nullptr;
+  FreeDlcMemory* free_dlc_memory_ = nullptr;
   std::function<std::optional<std::string>(std::uint32_t)> workshop_bottle_;
   std::atomic<std::uint32_t> current_app_{0};
 };

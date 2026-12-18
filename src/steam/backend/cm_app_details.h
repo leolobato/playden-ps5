@@ -14,6 +14,8 @@
 
 namespace playden::steam {
 
+class FreeDlcMemory;
+
 // App details from PICS: totals of the depots Playden would install (Windows, the chosen content
 // language, public branch) and whether a Windows launch entry exists. Sizes are Steam's per-depot
 // figures, so they are an estimate until the manifests are fetched.
@@ -32,9 +34,9 @@ class CmAppDetailsSource final : public AppDetailsSource {
   void SetInstalled(std::function<std::optional<installs::InstalledRecord>(std::uint32_t app)> installed) {
     installed_ = std::move(installed);
   }
-  // Where installs remember the free DLC Steam refused this account (SteamInstallRunner::SetFreeDlcMemory): the
+  // The free DLC Steam refused this account, as installs remember them (SteamInstallRunner::SetFreeDlcMemory): the
   // install sheet doesn't offer those.
-  void SetFreeDlcMemory(const Storage* storage) { free_dlc_memory_ = storage; }
+  void SetFreeDlcMemory(const FreeDlcMemory* memory) { free_dlc_memory_ = memory; }
   // An installed game's folder, for an update's size (its tree says which files change). Called on the size worker.
   void SetInstallRoot(std::function<std::optional<std::string>(std::uint32_t app)> root) { install_root_ = std::move(root); }
   // What measures an install choice from its manifests (MeasuredSize), and the connection its size checks read
@@ -64,7 +66,7 @@ class CmAppDetailsSource final : public AppDetailsSource {
                                     const std::string& buffer, const std::atomic<bool>& cancel);
   CmClient& client_;
   const LicensedDepots* licensed_ = nullptr;
-  const Storage* free_dlc_memory_ = nullptr;
+  const FreeDlcMemory* free_dlc_memory_ = nullptr;
   std::function<std::string()> language_;
   std::function<std::optional<installs::InstalledRecord>(std::uint32_t)> installed_;
   std::function<std::optional<std::string>(std::uint32_t)> install_root_;
