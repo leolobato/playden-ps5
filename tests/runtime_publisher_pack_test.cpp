@@ -155,9 +155,17 @@ int main(int argc, char** argv) {
   CHECK(!CheckPublisherPack(pack.string(), version, releases).verified.at(Publisher::kRockstar));
   Write(pack / version / "release.json", ReleaseJson(version, releases));
 
-  // Unpack, clearing a staging folder left behind.
+  // Unpack, clearing a staging folder left behind. The folders it makes are 0777 whatever the umask (#868): FTP runs as
+  // root, which has no permission bypass on /data.
   fs::create_directories(cache / ".installing-stale");
+  const mode_t mask = ::umask(022);
   CHECK(PreparePublisherRelease(pack.string(), version, cache.string(), rockstar.release, &directory, &reason));
+  ::umask(mask);
+  {
+    struct stat folder {};
+    CHECK(::stat(directory.c_str(), &folder) == 0 && (folder.st_mode & 0777) == 0777);
+    CHECK(::stat((fs::path(directory) / "signin").c_str(), &folder) == 0 && (folder.st_mode & 0777) == 0777);
+  }
   CHECK(directory == (cache / "playden-rgschost-1").string());
   CHECK(Read(fs::path(directory) / "pdstub-sc.exe") == "MZsc");
   CHECK(Read(fs::path(directory) / "signin/index.html") == "<html>");

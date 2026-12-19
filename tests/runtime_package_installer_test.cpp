@@ -964,10 +964,26 @@ void OpenBottleWaitsForCurrentTitle() {
   const auto refreshed = capable.RefreshTitle(record);
   if (refreshed.state != PackageActionState::kComplete) std::fprintf(stderr, "refresh: %s\n", refreshed.message.c_str());
   CHECK(refreshed.state == PackageActionState::kComplete && capable.TitleCurrent(record) && capable.OpensBottle(record));
+  // The session reports and the helper's log an older title shell wrote owner-only (#868): the player reads them over
+  // FTP. A profile beside them is a publication file and keeps its 0600.
+  std::filesystem::create_directories(game / "library/logs");
+  CHECK(::chmod((game / "library/logs").c_str(), 0700) == 0);
+  Write(game / "library/logs/session-0.log", "PW_REPORT/1\n", 0600);
+  Write(game / "library/logs/next.txt", "1\n", 0600);
+  Write(game / "library/helper-wine.log", "helper\n", 0600);
+  Write(game / "library/profiles/kept.ini", "[game]\n", 0600);
+  // A save the web Files tab put in Steam's userdata, and Playden's note on restored saves, from before #868 reached them.
+  Write(bottle / "drive_c/Program Files (x86)/Steam/userdata/0/220/remote/save.dat", "save", 0600);
+  Write(game / ".playden-saves-restored", "", 0600);
   CHECK(capable.SettleBottleModes(record).state == PackageActionState::kComplete);
   for (const auto& path : way) CHECK(ModeOf(path) == 0777);
   CHECK(ModeOf(game / "title-metadata") == 0777);
   CHECK(ModeOf(bottle / "drive_c/users/prospero/Documents/save.dat") == 0666);
+  CHECK(ModeOf(game / "library/logs") == 0777 && ModeOf(game / "library/logs/session-0.log") == 0666 &&
+        ModeOf(game / "library/logs/next.txt") == 0666 && ModeOf(game / "library/helper-wine.log") == 0666);
+  CHECK(ModeOf(game / "library/profiles/kept.ini") == 0600);
+  CHECK(ModeOf(bottle / "drive_c/Program Files (x86)/Steam/userdata/0/220/remote/save.dat") == 0666 &&
+        ModeOf(game / ".playden-saves-restored") == 0666);
 }
 
 // Without the capability every folder Playden makes in the bottle is 0700, as before.

@@ -120,6 +120,7 @@ int main() {
     gta.kind = "steam";
     gta.app = 12210;
     gta.bottle = bottle.string();
+    gta.open_bottle = true;
     gta.game_folder = game_folder.string();
     gta.game_folder_shown = "/mnt/usb0/playden/import/Game";
     gta.drive = "usb";
@@ -258,6 +259,15 @@ int main() {
   // Upload, with the header split across packets as a browser may send it.
   CHECK(Status(post("/api/files/upload?" + game + "user&path=Documents/new.sav", cookie, "hello")) == 200);
   CHECK(Text(profile / "Documents/new.sav") == "hello");
+  // An open bottle (#868) gets what FTP can read and delete; one an older title shell checks stays owner-only.
+  CHECK((fs::status(profile / "Documents/new.sav").permissions() & fs::perms::all) == static_cast<fs::perms>(0666));
+  CHECK(Status(post("/api/files/mkdir?" + game + "user&path=Opened", cookie)) == 200);
+  CHECK((fs::status(profile / "Opened").permissions() & fs::perms::all) == static_cast<fs::perms>(0777));
+  CHECK(Status(post("/api/files/mkdir?game=steam-274520&root=user&path=Private", cookie)) == 200);
+  CHECK((fs::status(profile / "Private").permissions() & fs::perms::all) == static_cast<fs::perms>(0700));
+  CHECK(Status(post("/api/files/upload?game=steam-274520&root=user&path=Private/kept.sav", cookie, "k")) == 200);
+  CHECK((fs::status(profile / "Private/kept.sav").permissions() & fs::perms::all) == static_cast<fs::perms>(0600));
+  fs::remove_all(profile / "Opened"); fs::remove_all(profile / "Private");
   CHECK(Status(post("/api/files/upload?" + game + "user&path=Documents/new.sav", cookie, "other")) == 409);
   answer = post("/api/files/upload?" + game + "user&path=Documents/new.sav&overwrite=1", cookie, "other");
   CHECK(Status(answer) == 200 && Body(answer).find("\"replaced\":true") != std::string::npos);

@@ -3902,11 +3902,14 @@ static bool ArtifactsBound(const auto& kit_artifacts, const rt::RuntimeInstall& 
 void RuntimeHost::PublishInstalls(const Composition& composition, const std::string& only) {
   // title_current, runtime_current, setup_other_kit, title_icon_current, title_icon_file, title_kit_version
   std::map<std::string, std::tuple<bool, bool, bool, bool, std::string, std::optional<rt::KitVersion>>> checked;
+  std::map<std::string, bool> opens_bottle;  // the others' OpensBottle, as last found
   if (!only.empty()) {
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& view : snapshot_.installs)
+    for (const auto& view : snapshot_.installs) {
       checked[view.install_id] = {view.title_current, view.runtime_current, view.setup_other_kit, view.title_icon_current,
                                   view.title_icon_file, view.title_kit_version};
+      opens_bottle[view.install_id] = view.opens_bottle;
+    }
   }
   std::vector<RuntimeInstallView> installs;
   for (const auto& record : composition.repository.Snapshot()) {
@@ -3920,6 +3923,10 @@ void RuntimeHost::PublishInstalls(const Composition& composition, const std::str
     view.republish_pending = !record.moved_from.empty();
     view.store_drm = record.store_drm;
     if (!record.data_root.empty()) view.prefix_root = record.data_root + "/library/prefixes/game";
+    if (const auto known = opens_bottle.find(record.install_id); record.install_id != only && known != opens_bottle.end())
+      view.opens_bottle = known->second;
+    else
+      view.opens_bottle = composition.installer && composition.installer->OpensBottle(record);
     view.state = record.state;
     if (record.journal) view.step = record.journal->step;
     view.recovery_pending = record.journal.has_value();
@@ -8592,8 +8599,10 @@ std::string RuntimeHost::RestoreKeptSaves(Composition& c, std::uint32_t app) {
     const auto marker = bottle / (unreadable.empty() ? kRestoredMarker : kPartlyRestoredMarker);
     std::string skipped;
     for (const auto& path : unreadable) skipped += path + "\n";
-    const int fd = open(marker.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600);
-    const bool marked = fd >= 0 &&
+    // In an open bottle the player reads it over FTP (#868), which runs as root with no permission bypass on /data.
+    const mode_t mode = c.installer->OpensBottle(*record) ? 0666 : 0600;
+    const int fd = open(marker.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, mode);
+    const bool marked = fd >= 0 && fchmod(fd, mode) == 0 &&
                         (skipped.empty() || write(fd, skipped.data(), skipped.size()) == static_cast<ssize_t>(skipped.size())) &&
                         fsync(fd) == 0;
     if (fd >= 0) close(fd);

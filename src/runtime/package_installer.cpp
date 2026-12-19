@@ -1909,8 +1909,10 @@ PackageActionResult FilesystemPackageInstaller::OpenBottle(const RuntimeInstall&
   // Every folder of the bottle 0777: FTP runs as root, which has no permission bypass on /data, and deleting needs
   // write permission on the folder. Wine (umask 077) makes 0700 folders and 0600 files wherever a game writes.
   // Files are opened only where Windows programs keep their saves and settings (the user profile and
-  // ProgramData), so a walk doesn't visit the thousands of files of C:\windows. Playden's publication files keep
-  // their 0600 (their folders decide what FTP deletes), and launcher sign-ins stay 0600 in 0777 folders.
+  // ProgramData, and Steam's userdata, where the web Files tab puts them too), so a walk doesn't visit the thousands of
+  // files of C:\windows; and the title's logs (its session reports in library/logs and its helper's log, which an older
+  // title shell wrote 0600) and Playden's note on restored saves (#868). Playden's publication
+  // files keep their 0600 (their folders decide what FTP deletes), and launcher sign-ins stay 0600 in 0777 folders.
   const auto drive = paths.bottle.lexically_relative(paths.game) / "drive_c";
   const auto profile = drive / "users/prospero";
   const auto within = [](const fs::path& relative, const fs::path& folder) {
@@ -1921,7 +1923,10 @@ PackageActionResult FilesystemPackageInstaller::OpenBottle(const RuntimeInstall&
   for (const auto& path : operations_.private_profile_paths) options.private_paths.push_back(profile / path);
   options.open_private_folders = true;
   options.visit_file = [&](const fs::path& relative) {
-    return within(relative, drive / "users") || within(relative, drive / "ProgramData");
+    return within(relative, drive / "users") || within(relative, drive / "ProgramData") ||
+           within(relative, drive / "Program Files (x86)/Steam/userdata") || within(relative, "library/logs") ||
+           relative == fs::path("library/helper-wine.log") || relative == fs::path(".playden-saves-restored") ||
+           relative == fs::path(".playden-saves-partly-restored");
   };
   const auto started = PartTimes::Clock::now();
   const auto opened = OpenTreeToEveryone(paths.game, options);

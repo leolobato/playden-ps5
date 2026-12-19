@@ -158,8 +158,8 @@ void CheckTree(const fs::path& version_dir, const std::string& version) {
   CHECK(!fs::exists(version_dir / "x64") && !fs::exists(version_dir / "other"));
   CHECK(fs::is_regular_file(version_dir / kPublisherRuntimeCompleteMarker));
   for (const auto& item : fs::recursive_directory_iterator(version_dir))
-    CHECK(Mode(item.path()) == (item.is_directory() ? 0755u : 0644u));
-  CHECK(Mode(version_dir) == 0755);
+    CHECK(Mode(item.path()) == (item.is_directory() ? 0777u : 0644u));
+  CHECK(Mode(version_dir) == 0777);
 }
 
 void TestBcj2ExtractionAndReuse() {

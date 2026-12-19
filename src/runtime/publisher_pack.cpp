@@ -131,6 +131,16 @@ bool Digests(const fs::path& root, std::map<std::string, std::string>* digests) 
 
 // lstat/unlink/rmdir, never following a link: std::filesystem::remove_all crashes the console title
 // (results/20261007-game-removal). True when nothing is left.
+// mkdir -p, each folder it makes 0777 whatever the umask: FTP runs as root, which has no permission bypass on /data,
+// and deletes in them (#868). An existing part must be a folder; its mode is left.
+bool MakeOpenFolders(const fs::path& path) {
+  struct stat info{};
+  if (path.empty() || ::lstat(path.c_str(), &info) == 0) return path.empty() || S_ISDIR(info.st_mode);
+  if (path.has_parent_path() && path.parent_path() != path && !MakeOpenFolders(path.parent_path())) return false;
+  if (::mkdir(path.c_str(), 0777) != 0) return errno == EEXIST && ::lstat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
+  return ::chmod(path.c_str(), 0777) == 0;
+}
+
 bool RemoveTree(const std::string& path) {
   struct stat info {};
   if (::lstat(path.c_str(), &info) != 0) return errno == ENOENT;
@@ -172,13 +182,8 @@ class Unpacker {
     if (!SafeArchivePath(path)) return Fail(reason, "the archive holds an unsafe path: " + path);
     if (!seen_.insert(Lower(path)).second) return Fail(reason, "the archive holds a path twice: " + path);
     const auto target = stage_ / path;
-    std::error_code error;
-    if (entry.type == '5') {
-      fs::create_directories(target, error);
-      return !error || Fail(reason, "cannot create " + path);
-    }
-    fs::create_directories(target.parent_path(), error);
-    if (error) return Fail(reason, "cannot create the folder of " + path);
+    if (entry.type == '5') return MakeOpenFolders(target) || Fail(reason, "cannot create " + path);
+    if (!MakeOpenFolders(target.parent_path())) return Fail(reason, "cannot create the folder of " + path);
     fd_ = ::open(target.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644);
     if (fd_ < 0 || ::fchmod(fd_, 0644) != 0) return Fail(reason, "cannot create " + path);
     current_ = path;
@@ -532,13 +537,11 @@ bool PreparePublisherRelease(const std::string& pack_root, const std::string& ve
     *directory = target.string();
     return true;
   }
-  std::error_code error;
-  fs::create_directories(cache_root, error);
-  if (error) return Fail(reason, "cannot create the publisher cache");
+  if (!MakeOpenFolders(cache_root)) return Fail(reason, "cannot create the publisher cache");
   RemoveStaging(cache_root);
   const auto stage = fs::path(cache_root) / (kStagingPrefix + Stem(release.archive));
-  fs::create_directories(stage, error);
-  if (error) return Fail(reason, "cannot create the publisher cache");
+  if (!MakeOpenFolders(stage)) return Fail(reason, "cannot create the publisher cache");
+  std::error_code error;
   const auto abandon = [&](std::string text) {
     RemoveTree(stage.string());
     return Fail(reason, std::move(text));

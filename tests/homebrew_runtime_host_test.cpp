@@ -9081,6 +9081,7 @@ void OpenModesKitOpensBottle() {
   ready = run.Prepare(host);
   CHECK(ready.kept_bottles.empty() && Read(game / "save.dat") == "first");
   CHECK(ModeOf(game) == 0777 && ModeOf(game / "save.dat") == 0666 && ModeOf(game / "later.dat") == 0666);
+  CHECK(ModeOf(run.data / ".playden-saves-restored") == 0666);
   CheckBottleOpen(run.data);
   host.Shutdown();
 }

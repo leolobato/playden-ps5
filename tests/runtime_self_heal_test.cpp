@@ -142,6 +142,18 @@ int main() {
   CHECK(opened.walked == 1 && Mode(state) == 0777 && Mode(state / "installs.json") == 0666);
   CHECK(Mode(data / "art/cover.png") == 0600);
   CHECK(chmod((data / "art/cover.png").c_str(), 0666) == 0);
+  // A publisher runtime an earlier Playden made 0755 in publisher-work (its top folder already open): walked once.
+  Folder(data / "publisher-work/runtime/rockstar/1.0/x64", 0755);
+  for (const auto* folder : {"runtime", "runtime/rockstar", "runtime/rockstar/1.0"})
+    CHECK(chmod((data / "publisher-work" / folder).c_str(), 0755) == 0);
+  CHECK(chmod((data / "publisher-work").c_str(), 0777) == 0);
+  File(data / "publisher-work/runtime/rockstar/1.0/x64/Launcher.exe", 0644);
+  opened = OpenPlaydenModes(data, homebrew, log);
+  CHECK(opened.walked == 1 && Mode(data / "publisher-work/runtime") == 0777 &&
+        Mode(data / "publisher-work/runtime/rockstar/1.0/x64") == 0777 &&
+        Mode(data / "publisher-work/runtime/rockstar/1.0/x64/Launcher.exe") == 0666);
+  opened = OpenPlaydenModes(data, homebrew, log);
+  CHECK(opened.walked == 0);
 
   SelfHealResult result;
   // A bottle after a recursive 777: the title's private folders and files go back, drive_c stays.
@@ -211,6 +223,13 @@ int main() {
     CHECK(BottleNeedsOpening(open));
     CHECK(chmod((open / folder).c_str(), 0777) == 0);
   }
+  // Session reports an older title shell wrote owner-only in a bottle opened before Playden opened them: their counter
+  // says so. Once opened, a title rewrites it in place and it stays open.
+  Folder(open / "library/logs", 0777);
+  File(open / "library/logs/next.txt", 0600, "1\n");
+  CHECK(BottleNeedsOpening(open));
+  CHECK(chmod((open / "library/logs/next.txt").c_str(), 0666) == 0);
+  CHECK(!BottleNeedsOpening(open));
   const std::vector<const char*> playden_files{
       ".playden-control/publication.lock", ".playden-control/publication-state.v1", "library/profiles/profiles.lst",
       "library/input/pad.ini", "library/prefixes/game/user.reg", "logs/sessions/one.json", "title-metadata/param.json",

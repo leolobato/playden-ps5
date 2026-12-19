@@ -725,16 +725,17 @@ bool RemoveTree(const fs::path& path) {
   return ::rmdir(path.c_str()) == 0 && ok;
 }
 
-// mkdir -p with 0755 for the folders it creates; existing parts must be real folders.
+// mkdir -p with 0777 for the folders it creates, whatever the umask: FTP runs as root, which has no permission bypass on
+// /data, and deletes in them (#868). Existing parts must be real folders.
 bool MakeDirectories(const fs::path& path) {
   if (path.empty() || IsDirectory(path)) return true;
   if (path.has_parent_path() && path.parent_path() != path && !MakeDirectories(path.parent_path())) return false;
-  if (::mkdir(path.c_str(), 0755) != 0 && errno != EEXIST) return false;
+  if (::mkdir(path.c_str(), 0777) != 0 && errno != EEXIST) return false;
   if (!IsDirectory(path)) return false;
-  return ::chmod(path.c_str(), 0755) == 0;
+  return ::chmod(path.c_str(), 0777) == 0;
 }
 
-// Folders below root, each 0755; root must exist.
+// Folders below root, each 0777; root must exist.
 bool MakeBelow(const fs::path& root, const std::string& relative) {
   fs::path path = root;
   std::size_t begin = 0;
@@ -742,7 +743,7 @@ bool MakeBelow(const fs::path& root, const std::string& relative) {
     const auto end = relative.find('/', begin);
     path /= relative.substr(begin, end == std::string::npos ? std::string::npos : end - begin);
     if (!IsDirectory(path)) {
-      if (::mkdir(path.c_str(), 0755) != 0 || ::chmod(path.c_str(), 0755) != 0) return false;
+      if (::mkdir(path.c_str(), 0777) != 0 || ::chmod(path.c_str(), 0777) != 0) return false;
     }
     if (end == std::string::npos) break;
     begin = end + 1;
@@ -1152,7 +1153,7 @@ PublisherRuntimeResult EnsurePublisherRuntime(const PublisherRuntimeSpec& spec, 
     if (it->path().filename().string().rfind(kStagingPrefix, 0) == 0) staging.push_back(it->path());
   for (const auto& path : staging) RemoveTree(path);
   const auto stage = root / (kStagingPrefix + *version);
-  if (::mkdir(stage.c_str(), 0755) != 0 || ::chmod(stage.c_str(), 0755) != 0)
+  if (::mkdir(stage.c_str(), 0777) != 0 || ::chmod(stage.c_str(), 0777) != 0)
     return failure("cannot create " + stage.string());
   const auto abandon = [&](std::string text) {
     RemoveTree(stage);

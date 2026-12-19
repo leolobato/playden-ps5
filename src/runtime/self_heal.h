@@ -53,7 +53,8 @@ SelfHealResult TightenBottleModes(const std::filesystem::path& data_root,
 
 // An open bottle (its title shell has publication-open-modes, #868) that is not open: its root, library or
 // control folder is not 0777 (a bottle made before, or put back to 0700 for an older title), or its publication
-// lock is not 0600 (a recursive chmod over FTP, which Playden's publication files don't admit). One lstat each.
+// lock is not 0600 (a recursive chmod over FTP, which Playden's publication files don't admit), or its session
+// reports' counter (library/logs/next.txt) is still owner-only. One lstat each.
 bool BottleNeedsOpening(const std::filesystem::path& data_root);
 
 // TightenBottleModes for an open bottle: only the files (Playden's publication files, the registry hives, the

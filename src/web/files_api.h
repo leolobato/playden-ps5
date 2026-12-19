@@ -27,6 +27,9 @@ struct FileGame {
   std::string kind;  // FileGameKind: "steam", "gog", "epic", "ea" or "imported"
   std::uint32_t app = 0;  // a Steam game's app ID; 0: none (GOG, Epic, EA and imported games)
   std::string bottle;       // the private bottle (holding drive_c), as this process opens it; empty: none yet
+  // The bottle is open (#868; its title has publication-open-modes, or it is kept): files written there are 0666 in
+  // 0777 folders, so FTP can read and delete them. Else 0600 in 0700 folders, as an older title shell wants.
+  bool open_bottle = false;
   std::string game_folder;  // the game's folder, as this process opens it; empty: not installed
   std::string game_folder_shown;  // the same, as the console names it
   std::string drive;  // where the game folder is: "console", "usb", "m2"; empty: none

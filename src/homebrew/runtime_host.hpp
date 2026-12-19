@@ -337,6 +337,8 @@ struct RuntimeInstallView {
   // The game's private bottle (console path); Cloud saves under Windows
   // folders live here.
   std::string prefix_root;
+  // Its title's shell has publication-open-modes, so its bottle is open (#868): what Playden writes there is 0777/0666.
+  bool opens_bottle = false;
   runtime::PreparationState state = runtime::PreparationState::kDownloaded;
   std::string step;     // current journal step, if any
   std::string failure;

@@ -133,6 +133,10 @@ std::optional<std::string> ReadManifest(const fs::path& path, std::size_t max_by
 }
 }  // namespace
 
+// /data/playden/publisher-work (runtime/publisher_pack.h kPublisherWorkRoot). The publisher folder beside it is
+// root's (the pack is placed as root), which FTP can delete as it is.
+constexpr char kPublisherWork[] = "publisher-work";
+
 OpenModesResult OpenPlaydenModes(const fs::path& data_root, const fs::path& homebrew_root, const Log& log) {
   OpenModesResult result;
   namespace roots = platform::data_roots;
@@ -178,6 +182,9 @@ OpenModesResult OpenPlaydenModes(const fs::path& data_root, const fs::path& home
   }
   for (const auto& name : list(data_root / roots::kStaging))
     if (name.rfind("title-", 0) == 0) consider(data_root / roots::kStaging / name, &walk);
+  // The publishers' runtimes, installers and caches (runtime/publisher_runtime.h), which Playden made 0755 before #868
+  // reached them: each folder in publisher-work that isn't open is walked once.
+  for (const auto& name : list(data_root / kPublisherWork)) consider(data_root / kPublisherWork / name, &walk);
   for (const auto& name : list(data_root / roots::kGames)) {
     const auto dot = name.find('.');
     if (dot == std::string::npos) continue;  // a live bottle: its title shell wants it owner-only
@@ -284,7 +291,12 @@ bool BottleNeedsOpening(const fs::path& data_root) {
     if (::lstat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode) && (info.st_mode & 07777) != 0777) return true;
   }
   const auto lock = data_root / ".playden-control/publication.lock";
-  return ::lstat(lock.c_str(), &info) == 0 && S_ISREG(info.st_mode) && (info.st_mode & 07777) != 0600;
+  if (::lstat(lock.c_str(), &info) == 0 && S_ISREG(info.st_mode) && (info.st_mode & 07777) != 0600) return true;
+  // The session reports a title shell wrote 0600 before #868 reached them, in a bottle opened before Playden opened
+  // them too. Their counter is rewritten in place (it keeps the mode it has), so once open it stays open.
+  const auto counter = data_root / "library/logs/next.txt";
+  return ::lstat(counter.c_str(), &info) == 0 && S_ISREG(info.st_mode) && info.st_uid == ::geteuid() &&
+         (info.st_mode & 0066) != 0066;
 }
 
 SelfHealResult TightenBottleFiles(const fs::path& data_root, const Log& log, bool hives) {

@@ -267,6 +267,10 @@ std::vector<std::pair<std::string, FileRoot>> FilesApi::Roots(const FileGame& ga
       FileRoot root;
       root.path = game.bottle + "/" + below;
       root.create_from = game.bottle;
+      if (game.open_bottle) {
+        root.folder_mode = 0777;
+        root.file_mode = 0666;
+      }
       if (std::string(id) == "user") root.private_paths = config_.private_profile_paths;
       roots.emplace_back(id, std::move(root));
     };

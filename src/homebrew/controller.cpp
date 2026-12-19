@@ -2663,12 +2663,16 @@ void Controller::TickWebFiles() {
   if (runtime) {
     catalog.setting_up = runtime->preparing_app.has_value();
     for (const auto& install : runtime->installs) {
-      if (!install.prefix_root.empty()) entry(install.game).bottle = runtime_->HostFilePath(install.prefix_root);
+      if (install.prefix_root.empty()) continue;
+      auto& game = entry(install.game);
+      game.bottle = runtime_->HostFilePath(install.prefix_root);
+      game.open_bottle = install.opens_bottle;
     }
     for (const auto& kept : runtime->kept_bottles) {
       if (games.count(kept.game) && !games[kept.game].bottle.empty()) continue;
       auto& game = entry(kept.game);
       game.bottle = runtime_->HostFilePath(kept.data_root + "/library/prefixes/game");
+      game.open_bottle = true;  // no title uses a kept bottle, and Playden's start opens it whole
       if (game.name.empty()) game.name = kept.name;
       game.installed = !game.game_folder.empty();
     }
