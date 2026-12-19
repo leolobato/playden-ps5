@@ -180,7 +180,7 @@
     }
   },
   "prospero_win": {
-    "revision": "c4817cc86f2999c3f8fcf87f30d27a3dcd73a06a",
+    "revision": "10cd51803d1d622c0d38db497a7add0ff6860d82",
     "url": "https://github.com/leolobato/prospero-win.git",
     "default_source": "third_party/prospero-win",
     "published": false,
@@ -188,7 +188,7 @@
     "retained_runtime_artifact_revision": "bceed2d-kit-h-r1",
     "upstream_url": "https://github.com/mpereiraesaa/prospero-win.git",
     "branch": "main",
-    "note": "Up to 30455ad (the input map, Wine up to 1060: Denuvo games, code-signing roots, D3DX11 views, Syscall User Dispatch, [launcher] after, dialog boxes over games, shared runtime folders, large fixed reservations, hardware watchpoints for Steam CEG, the DXVK archive pin, video decoding without Direct3D 11, crash reporters left out of the exec chain): see this file's git history; those are in runtime kit 0.45. 96362cf9 adds left/right keyboard modifiers and USB HID (Wine 1061). c7b67d92 queues input independently (1062). 48a8b0a1 supports up to four USB HID controllers via auto or model filter (1063, usb-hid). 11721f43 opens a controller named in PW_USB_HID even with the system driver on it, and 991fd803 does the same for auto: the system reports a driver on every HID device, so PlayStation-style pads stay out by their vendor-defined descriptor fields, the Sony vendor ID and refused claims. 1502d1bb makes the game wait at start for each forwarded USB controller (1064), so a game that looks once finds it. 72562fff shows movies the EVR plays through the colour converter (1065). ca45bb67 builds Zink from PS5_Mesa 542a959c, which skips the acquire wait of a swapchain image never acquired, for windows that stack over a presenting one (PS5_Mesa 29821c8, RADV). fa5c94be gives the threads of drivers hosted in the game a TLS block (1066), so NW.js games start in keyboard mode. a7c93dd9 backports upstream Wine 91fabe0d (1067): the audio resampler keeps its time base in 64 bits, so movies with 48 kHz sound played through Media Foundation no longer stall black and silent. 854d7ec4 lets a media source stop while a sample request waits (1068), so a game that closes a movie mid-playback no longer hangs. cf5a7857 activates a window shown while none has the foreground (1070), so a game played with a controller keeps drawing after it changes the display mode. ca78f4c9 writes a game's session report and its helper's log 0666 in 0777 folders whatever the umask, so FTP can read them while the game runs (#868). cae3db77 keeps a texture's memory while a DC points at it (1071), so DirectDraw games drawn by the GDI renderer no longer show garbage and a shifted picture. c4817cc8 parks the descriptors of read-only data sections (1069) and reads their read-only views into memory instead of mapping them (1072), so a game that maps hundreds of archives, as Path of Exile 2 does, no longer runs out of open files."
+    "note": "Up to 30455ad (the input map, Wine up to 1060: Denuvo games, code-signing roots, D3DX11 views, Syscall User Dispatch, [launcher] after, dialog boxes over games, shared runtime folders, large fixed reservations, hardware watchpoints for Steam CEG, the DXVK archive pin, video decoding without Direct3D 11, crash reporters left out of the exec chain): see this file's git history; those are in runtime kit 0.45. 96362cf9 adds left/right keyboard modifiers and USB HID (Wine 1061). c7b67d92 queues input independently (1062). 48a8b0a1 supports up to four USB HID controllers via auto or model filter (1063, usb-hid). 11721f43 opens a controller named in PW_USB_HID even with the system driver on it, and 991fd803 does the same for auto: the system reports a driver on every HID device, so PlayStation-style pads stay out by their vendor-defined descriptor fields, the Sony vendor ID and refused claims. 1502d1bb makes the game wait at start for each forwarded USB controller (1064), so a game that looks once finds it. 72562fff shows movies the EVR plays through the colour converter (1065). ca45bb67 builds Zink from PS5_Mesa 542a959c, which skips the acquire wait of a swapchain image never acquired, for windows that stack over a presenting one (PS5_Mesa 29821c8, RADV). fa5c94be gives the threads of drivers hosted in the game a TLS block (1066), so NW.js games start in keyboard mode. a7c93dd9 backports upstream Wine 91fabe0d (1067): the audio resampler keeps its time base in 64 bits, so movies with 48 kHz sound played through Media Foundation no longer stall black and silent. 854d7ec4 lets a media source stop while a sample request waits (1068), so a game that closes a movie mid-playback no longer hangs. cf5a7857 activates a window shown while none has the foreground (1070), so a game played with a controller keeps drawing after it changes the display mode. ca78f4c9 writes a game's session report and its helper's log 0666 in 0777 folders whatever the umask, so FTP can read them while the game runs (#868). cae3db77 keeps a texture's memory while a DC points at it (1071), so DirectDraw games drawn by the GDI renderer no longer show garbage and a shifted picture. c4817cc8 parks the descriptors of read-only data sections (1069) and reads their read-only views into memory instead of mapping them (1072), so a game that maps hundreds of archives, as Path of Exile 2 does, no longer runs out of open files. 10cd5180 builds colorcnv and resampledmo into the kit, which left 1065 and 1067 out until then."
   },
   "prospero_bottle_preparation": {
     "hl2-fresh-v16": {
@@ -228,7 +228,7 @@
     "purpose": "Read-only native installed-title inventory; no native database writes"
   },
   "kit_radv": {
-    "ps5_mesa_revision": "f9de4cb273aa749eb178382416d582a507114dd6",
+    "ps5_mesa_revision": "29821c8c33f96b81ceebc9b9e9e719daff160370",
     "ps5_mesa_url": "https://github.com/leolobato/PS5_Mesa.git",
     "ps5_vulkan_revision": "8aee3af",
     "ps5_vulkan_url": "https://github.com/mpereiraesaa/PS5_Vulkan.git",
@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.46, installed as playden-kit. Kit 0.45 with Wine and the any-title shell of prospero-win 1502d1b. Wine 1061-1064 pass up to four USB HID game controllers (joysticks, flight sticks, wheels, RC radios in joystick mode) to a game as HID devices when its profile sets PW_USB_HID=auto or names them by VID:PID, and leave Sony devices, layouts with vendor-defined fields and interfaces the system won't release to the PS5, and the game waits at start until they are ready (#32; capability usb-hid; ntoskrnl.exe and winebus.sys/.prx). Wine 1061 also tells left and right Ctrl, Shift and Alt apart on a keyboard. RADV (PS5_Mesa f9de4cb) and DXVK (v2.6.2-fence-fix.2) are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "724653f10272a9eb5cacb0920b6cb018c83c8ce571329d27d7feb4344d0cd0ce",
-    "files_sha256": "1a3758e9e125301fbf0f2eafb4e1ddf641f9b0e5a0109c8138f3796373d993ec",
+    "status": "Kit 0.47, installed as playden-kit. Kit 0.46 with Wine and the any-title shell of prospero-win 10cd518, RADV from PS5_Mesa 29821c8 and Zink from PS5_Mesa 542a959c. Wine 1065 shows EVR movies played through the colour converter and 1066 gives threads of drivers hosted in the game a TLS block (NW.js games start in keyboard mode). 1067 and 1068 fix movies with 48 kHz sound and movies closed mid-playback. 1069 and 1072 keep mapped read-only sections from holding open files, reading their views into memory (Path of Exile 2). 1070 activates a window shown while none has the foreground, so a controller game keeps drawing after a display mode change, and 1071 fixes DirectDraw games drawn by GDI. The title shell writes session logs 0666 in 0777 folders (#868). RADV lets a new window go over a presenting one and Zink skips the acquire wait of an unacquired image (#792). DXVK (v2.6.2-fence-fix.2) is unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "f3d794dc55c1aa7a921f4cb874da2383ac6fe04a9b986c42db336e885e811a12",
+    "files_sha256": "23bc36c85a19fa1451e4c33f2453d7e1c6c16a2f89e45fd6d3f8244447de79e4",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -288,9 +288,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "1502d1bbfe0081a823f4e802a3005c0bc7a5e739",
-    "runtime_artifact_revision": "1502d1b-kit-0.46",
-    "runtime_inventory_source": "Kit 0.46: staged by kits/kit-0.46/stage.py in the kit archive: kit 0.45 with the modules that differ in a release cross build of 1502d1b with RADV from PS5_Mesa f9de4cb and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-046-4): the i386/x86_64 ntoskrnl.exe and winebus.sys and x86_64 winebus.prx; PE modules compared with kit 0.45's own cross build of 30455ad (wine-ps5-045-1). The any-title shell is a clean build of 1502d1b with kit 0.45's Lapy helper; template bottle, Wine Mono, Zink files and the built-in recipe are kit 0.45's.",
+    "wrapper_revision": "10cd51803d1d622c0d38db497a7add0ff6860d82",
+    "runtime_artifact_revision": "10cd518-kit-0.47",
+    "runtime_inventory_source": "Kit 0.47: staged by kits/kit-0.47/stage.py in the kit archive: kit 0.46 with the modules that differ in a release cross build of 10cd518 with RADV from PS5_Mesa 29821c8 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-047-2): i386/x86_64 colorcnv.dll, ntdll.dll, resampledmo.dll, wined3d.dll and winegstreamer.dll, and x86_64 libvulkan.prx, ntdll.prx, win32u.prx, winegstreamer.prx and wineserver.prx; PE modules compared with kit 0.46's own cross build of 1502d1b (wine-ps5-046-4). The any-title shell is a clean build of 10cd518 with kit 0.46's Lapy helper, its Zink files a build of PS5_Mesa 542a959c (tools/build_mesa_zink.sh); template bottle, Wine Mono and the built-in recipe are kit 0.46's.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
