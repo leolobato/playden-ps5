@@ -302,7 +302,7 @@ inline Layout parse(const uint8_t* p, size_t n) {
 // Would Playden pass this device through?
 //
 // Mirrors prospero-win wine/ps5/input/pw_usb_hid.c at the pin in
-// dependencies.lock.json (521150bb): reports() for the report descriptor, and
+// dependencies.lock.json (2692c7db): reports() for the report descriptor, and
 // pw_usb_hid_open_all() and find_interface() for the device. Keep every
 // rule in this one function. The Playden host test usb_studio_hid (tests/usb_studio_hid_test.cpp
 // with tests/usb_studio_pw_contract.c) compiles the pinned pw_usb_hid.c and compares
@@ -485,7 +485,7 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
     }
     // The desktop HID APIs don't expose the USB descriptors pw_usb_hid_open_all() and
     // find_interface() read.
-    r.notChecked = {"device class 0, HID or miscellaneous, with one configuration",
+    r.notChecked = {"device class 0, HID, miscellaneous or vendor-specific, with one configuration",
                     "exactly one HID interface, alternate setting 0, not in the boot protocol",
                     "interrupt IN endpoint with 1 to 1024-byte packets"};
     if (packetSize)
