@@ -948,16 +948,24 @@ int UnpackToTemporary(int source, std::uint64_t size, const fs::path& temporary,
 
 // Whether program is what unpacking original gives. A wrapper entered from a TLS callback keeps its section and the
 // callback once unpacked, so the program still reads as wrapped; a newer wrapped program from a game update is not
-// this. The check is left in a temporary file next to program and removed.
-bool UnpackedFrom(const fs::path& original, const fs::path& program, std::size_t chunk) {
+// this. The check is left in a temporary file next to program and removed. unsure, when given, says false came from a
+// check that could not be made (original unreadable, or a wrapper Playden can unpack whose unpack could not be written).
+bool UnpackedFrom(const fs::path& original, const fs::path& program, std::size_t chunk, bool* unsure = nullptr) {
+  if (unsure) *unsure = false;
   std::uint64_t size = 0;
   mode_t mode = 0600;
   const int source = OpenRegular(original, &size, &mode);
-  if (source < 0) return false;
+  if (source < 0) {
+    if (unsure) *unsure = true;
+    return false;
+  }
   const auto temporary = program.parent_path() / (".playden-" + program.filename().string() + ".check.tmp");
   const int file = UnpackToTemporary(source, size, temporary, mode, chunk);
   ::close(source);
-  if (file < 0) return false;
+  if (file < 0) {
+    if (unsure) *unsure = InspectSteamStub(original.string()).kind == SteamStubKind::kSupported;
+    return false;
+  }
   ::close(file);
   const bool same = SameFile(temporary, program, chunk);
   ::unlink(temporary.c_str());
@@ -1059,6 +1067,49 @@ SteamStubResult UnpackSteamStubPrograms(const std::string& install_root, const s
     ::close(source);
     if (file < 0) return fail("Playden could not unpack the game's " + relative + ".");
     if (!Commit(file, temporary, path)) return fail("Playden could not write the game's unpacked " + relative + ".");
+    result.changed.push_back(relative);
+  }
+  result.ok = true;
+  return result;
+}
+
+SteamStubResult RestoreSteamStubPrograms(const std::string& install_root, const std::vector<std::string>& programs,
+                                         std::size_t chunk_bytes) {
+  SteamStubResult result;
+  const auto fail = [&](std::string why) {
+    result.message = std::move(why);
+    return result;
+  };
+  const std::size_t chunk = std::max<std::size_t>(chunk_bytes / kAesBlock, 2) * kAesBlock;
+  const fs::path root(install_root);
+  for (const auto& relative : std::set<std::string>(programs.begin(), programs.end())) {
+    const auto path = root / relative;
+    const auto orig = fs::path(path.string() + ".orig");
+    if (!RegularSize(orig)) {
+      if (InspectSteamStub(path.string()).kind != SteamStubKind::kNone) result.found.push_back(relative);
+      continue;
+    }
+    result.found.push_back(relative);
+    if (SameFile(orig, path, chunk)) continue;
+    // Left as it is only when it is surely not Playden's unpack: a check that could not be made (no room for its
+    // temporary file) would otherwise start the unpacked program, which the game refuses.
+    bool unsure = false;
+    if (!UnpackedFrom(orig, path, chunk, &unsure)) {
+      if (unsure) return fail("Playden could not check the game's " + relative + " against its " + relative + ".orig.");
+      continue;
+    }
+    // The program is Playden's unpack of the .orig: the original's bytes take its place, through a copy next to it.
+    std::uint64_t size = 0, unused = 0;
+    mode_t mode = 0755;
+    const int current = OpenRegular(path, &unused, &mode);
+    if (current >= 0) ::close(current);
+    const int source = OpenRegular(orig, &size);
+    if (source < 0) return fail("Playden could not read the game's " + relative + ".orig.");
+    const auto temporary = path.parent_path() / (".playden-" + path.filename().string() + ".tmp");
+    const int file = CopyToTemporary(source, size, temporary, mode, chunk);
+    ::close(source);
+    if (file < 0 || !Commit(file, temporary, path))
+      return fail("Playden could not put back the game's original " + relative + ".");
     result.changed.push_back(relative);
   }
   result.ok = true;

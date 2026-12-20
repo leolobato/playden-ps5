@@ -67,7 +67,7 @@ void Parse() {
                             "\"prefix\": \"default\"", "\"detected\": \"unity\"", "\"dll_overrides\": \"d3d9=n\"",
                             "\"arguments\": \"-x\"", "\"resolution_arguments\": \"-w {width}\"",
                             "\"executable\": \"Darkwood.exe\"", "\"registry\": {}", "\"ini\": {}", "\"game_files\": []",
-                            "\"steam_api_copies\": []"}) {
+                            "\"steam_api_copies\": []", "\"keep_steam_stub\": true"}) {
     const std::string text = File(2, std::string("  ") + field + ",\n" + kSettings);
     const std::string name = std::string(field).substr(1, std::string(field).find('"', 1) - 1);
     CHECK(!ParseCommunityRecipe(text, &community, &reason) && Has(reason, "settings-only") && Has(reason, name));

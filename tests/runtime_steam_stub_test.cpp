@@ -353,6 +353,55 @@ int main() {
     CHECK(Read(root / "Game.exe") == expected && Read(root / "Game.exe.orig") == new_wrapped);
     CHECK(!fs::exists(root / ".playden-Game.exe.check.tmp"));
   }
+  {  // Kept wrapped (#1536): Playden's unpack gets the original's bytes back, mode and .orig kept; then nothing changes.
+     // A program that is not Playden's unpack (a newer one from an update, or one with no .orig) is left alone.
+    const auto root = base / "restore";
+    fx::Spec tls;
+    tls.tls = true;
+    for (const auto& wrapped : {fx::Build(), fx::Build(tls), fx::Build21()}) {
+      Write(root / "bin/Game.exe", wrapped, 0750);
+      CHECK(UnpackSteamStubPrograms(root.string(), {"bin/Game.exe"}).changed.size() == 1);
+      CHECK(Read(root / "bin/Game.exe") != wrapped);
+      auto result = RestoreSteamStubPrograms(root.string(), {"bin/Game.exe", "bin/Game.exe"});
+      CHECK(result.ok && result.changed == std::vector<std::string>{"bin/Game.exe"});
+      CHECK(result.found == std::vector<std::string>{"bin/Game.exe"});
+      CHECK(Read(root / "bin/Game.exe") == wrapped && Read(root / "bin/Game.exe.orig") == wrapped);
+      struct stat info {};
+      CHECK(::stat((root / "bin/Game.exe").c_str(), &info) == 0 && (info.st_mode & 07777) == 0750);
+      CHECK(!fs::exists(root / "bin/.playden-Game.exe.tmp") && !fs::exists(root / "bin/.playden-Game.exe.check.tmp"));
+      result = RestoreSteamStubPrograms(root.string(), {"bin/Game.exe"});
+      CHECK(result.ok && result.changed.empty() && Read(root / "bin/Game.exe") == wrapped);
+      // Unpacked again later (another Steam features mode): the .orig is the same, so it just unpacks.
+      result = UnpackSteamStubPrograms(root.string(), {"bin/Game.exe"});
+      CHECK(result.ok && result.changed.size() == 1 && Read(root / "bin/Game.exe.orig") == wrapped);
+      fs::remove_all(root);
+    }
+    fx::Spec first, update;
+    first.tls = update.tls = true;
+    update.app_id = first.app_id + 1;
+    Write(root / "Game.exe", fx::Build(first));
+    CHECK(UnpackSteamStubPrograms(root.string(), {"Game.exe"}).changed.size() == 1);
+    const auto newer = fx::Build(update);
+    Write(root / "Game.exe", newer);
+    auto result = RestoreSteamStubPrograms(root.string(), {"Game.exe"});
+    CHECK(result.ok && result.changed.empty() && Read(root / "Game.exe") == newer);
+    Write(root / "Plain.exe", "MZ not a program");
+    Write(root / "Wrapped.exe", fx::Build());
+    result = RestoreSteamStubPrograms(root.string(), {"Plain.exe", "Wrapped.exe", "missing.exe"});
+    CHECK(result.ok && result.changed.empty() && result.found == std::vector<std::string>{"Wrapped.exe"});
+    CHECK(Read(root / "Plain.exe") == "MZ not a program" && Read(root / "Wrapped.exe") == fx::Build());
+    // A check that can't be made (no temporary file in the folder) stops with a sentence, not a silent unpacked start.
+    Write(root / "locked/Game.exe", fx::Build());
+    CHECK(UnpackSteamStubPrograms(root.string(), {"locked/Game.exe"}).changed.size() == 1);
+    const auto unpacked = Read(root / "locked/Game.exe");
+    CHECK(::chmod((root / "locked").c_str(), 0555) == 0);
+    result = RestoreSteamStubPrograms(root.string(), {"locked/Game.exe"});
+    CHECK(::chmod((root / "locked").c_str(), 0755) == 0);
+    CHECK(!result.ok && result.message.find("could not check") != std::string::npos);
+    CHECK(Read(root / "locked/Game.exe") == unpacked && Read(root / "locked/Game.exe.orig") == fx::Build());
+    result = RestoreSteamStubPrograms(root.string(), {"locked/Game.exe"});
+    CHECK(result.ok && Read(root / "locked/Game.exe") == fx::Build());
+  }
   {  // A variant Playden doesn't unpack stops with a sentence and leaves the files alone.
     const auto root = base / "refused";
     fx::Spec spec;

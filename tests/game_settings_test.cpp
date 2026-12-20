@@ -3319,6 +3319,37 @@ int main(int argc, char** argv) {
     shared.replace(shared.size() - 1, 1, R"(,"executable":"g.exe","community":{"format_version":1,"status":"works"}})");
     CHECK(!ParseCommunityRecipe(shared, &community, &reason) && reason.find("steam_api_copies") != std::string::npos);
   }
+  // DAVE THE DIVER hashes its own program and steam_api64.dll on disk and quits when either isn't what Steam installed
+  // (#1536): Valve's client (Online) answers the SteamStub wrapper, so the program stays wrapped.
+  {
+    GameRecipe dave;
+    CHECK(ParseGameRecipe(ReadText(source / "runtime/recipes/steam-1868140-davethediver-v1.json"), &dave, &reason));
+    CHECK(dave.app_id == 1868140 && dave.launch_entries.size() == 1 && dave.launch_entries[0].executable == "DaveTheDiver.exe");
+    CHECK(dave.keep_steam_stub && dave.steam_api_copies.empty() && dave.defaults.at("steam_features") == "online");
+    CHECK(dave.locked.empty());  // the other modes stay a choice, though the game stops in them
+    GameRecipe again;
+    CHECK(ParseGameRecipe(SerializeGameRecipe(dave), &again, &reason) && again.keep_steam_stub);
+    const auto with_keep = [](const std::string& value, const std::string& id = "steam-1868140-test-v1") {
+      return R"({"recipe_id":")" + id + R"(","recipe_version":1,"app_id":1868140,"launch_entries":[{"id":"game","label":"G","executable":"g.exe"}],)"
+             R"("architecture":"pe64","runtime":"wine-wow64","prefix":"game","graphics":"dxvk","keep_steam_stub":)" + value + "}";
+    };
+    GameRecipe parsed;
+    CHECK(ParseGameRecipe(with_keep("false"), &parsed, &reason) && !parsed.keep_steam_stub);
+    CHECK(SerializeGameRecipe(parsed).find("keep_steam_stub") == std::string::npos);
+    CHECK(!ParseGameRecipe(with_keep("1"), &parsed, &reason) && reason == "keep_steam_stub must be true or false");
+    CHECK(!ParseGameRecipe(with_keep("\"yes\""), &parsed, &reason));
+    // A community recipe can't keep a program wrapped: the player can't see it in Game settings.
+    CHECK(!ParseGameRecipe(with_keep("true", "community-steam-1868140-test"), &parsed, &reason));
+    CommunityRecipe community;
+    auto shared = with_keep("true");
+    shared.replace(shared.size() - 1, 1, R"(,"executable":"g.exe","community":{"format_version":1,"status":"works"}})");
+    CHECK(!ParseCommunityRecipe(shared, &community, &reason) && reason.find("keep_steam_stub") != std::string::npos);
+    // Not even false: the field is Playden's own.
+    CHECK(!ParseGameRecipe(with_keep("false", "community-steam-1868140-test"), &parsed, &reason));
+    shared = with_keep("false");
+    shared.replace(shared.size() - 1, 1, R"(,"executable":"g.exe","community":{"format_version":1,"status":"works"}})");
+    CHECK(!ParseCommunityRecipe(shared, &community, &reason) && reason.find("keep_steam_stub") != std::string::npos);
+  }
   // Project Zomboid watches each of its folders, which the runtime kit now does without a file each. 42.22 signs the
   // game's classes, so the watcher that watched nothing, which Playden placed before, stops the game: it goes.
   {
@@ -3613,8 +3644,8 @@ int main(int argc, char** argv) {
   std::vector<SettingsPreset> loaded_presets;
   std::vector<GameRecipe> loaded_recipes;
   CHECK(LoadSettingsData((source / "runtime").string(), &loaded_presets, &loaded_recipes, &reason));
-  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 15 && loaded_recipes.front().app_id == 220 &&
-        loaded_recipes.back().id == "steam-1328670-masseffectle-v1");
+  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 16 && loaded_recipes.front().app_id == 220 &&
+        loaded_recipes.back().id == "steam-1868140-davethediver-v1");
   CHECK(!LoadSettingsData((source / "missing").string(), &loaded_presets, &loaded_recipes, &reason));
   // FINAL FANTASY VII REBIRTH (#1297): Steam starts it with -dx11, which stops with a fatal error, and with -dx12 it asks
   // D3D12CreateDevice for feature level 12_2. Its recipe starts -dx12 on vkd3d-proton at 12_2; every other vkd3d-proton

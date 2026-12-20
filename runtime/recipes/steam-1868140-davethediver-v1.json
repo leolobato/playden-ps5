@@ -1,0 +1,20 @@
+{
+  "recipe_id": "steam-1868140-davethediver-v1",
+  "recipe_version": 1,
+  "app_id": 1868140,
+  "name": "DAVE THE DIVER",
+  "launch_entries": [
+    {"id": "launch-1", "label": "DAVE THE DIVER", "executable": "DaveTheDiver.exe"}
+  ],
+  "arguments": "-force-d3d11 {resolution}",
+  "resolution_arguments": "-screen-width {w} -screen-height {h}",
+  "architecture": "pe64",
+  "runtime": "wine-wow64",
+  "prefix": "game",
+  "graphics": "dxvk",
+  "detected": "unity,d3d11,d3d12,d3d9,dxgi,opengl,vulkan,steam-stub graphics=dxvk",
+  "defaults": {
+    "steam_features": "online"
+  },
+  "keep_steam_stub": true
+}

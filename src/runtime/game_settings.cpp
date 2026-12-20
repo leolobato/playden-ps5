@@ -2906,7 +2906,7 @@ bool ParseRecipeFile(std::string_view text, GameRecipe* recipe, std::string* rea
         return fail(std::string("a settings-only recipe (community.format_version 2) can't carry ") + field +
                     ": Playden takes it from its own recipe for the copy");
     // What the bottle and the game folder get belongs to a recipe that names its program.
-    for (const char* field : {"registry", "ini", "game_files", "retired_game_files", "steam_api_copies"})
+    for (const char* field : {"registry", "ini", "game_files", "retired_game_files", "steam_api_copies", "keep_steam_stub"})
       if (root->get(field))
         return fail(std::string("a settings-only recipe (community.format_version 2) can't carry ") + field +
                     ": only a recipe with its own program (format_version 1) can");
@@ -2994,6 +2994,13 @@ bool ParseRecipeFile(std::string_view text, GameRecipe* recipe, std::string* rea
       if (!identities.insert(LowerAscii(*item.string())).second) return fail("steam_api_copies names a path twice");
       out.steam_api_copies.push_back(*item.string());
     }
+  }
+  if (const auto* keep = root->get("keep_steam_stub")) {
+    const auto value = keep->boolean();
+    if (!value) return fail("keep_steam_stub must be true or false");
+    // It changes the game's program in a way the player can't see in Game settings, so only Playden's own recipes do.
+    if (IsCommunityRecipeId(out.id)) return fail("a community recipe can't carry keep_steam_stub");
+    out.keep_steam_stub = *value;
   }
   if (const auto* game_files = root->get("game_files")) {
     if (!game_files->array()) return fail("game_files must be a list");
@@ -3304,6 +3311,7 @@ std::string SerializeGameRecipe(const GameRecipe& recipe) {
       text += (index ? "," : "") + quoted(recipe.steam_api_copies[index]);
     text += "]";
   }
+  if (recipe.keep_steam_stub) text += ",\"keep_steam_stub\":true";
   if (!recipe.game_files.empty()) {
     text += ",\"game_files\":[";
     for (std::size_t index = 0; index < recipe.game_files.size(); ++index)
@@ -6266,6 +6274,7 @@ bool ParseCommunityRecipe(std::string_view text, CommunityRecipe* community, std
   if (!ParseRecipeFile(text, &out.recipe, reason, settings_only)) return false;
   if (!out.recipe.steam_api_copies.empty()) return fail("a community recipe can't carry steam_api_copies");
   if (!out.recipe.game_files.empty()) return fail("a community recipe can't carry game_files");
+  if (root->get("keep_steam_stub")) return fail("a community recipe can't carry keep_steam_stub");
   if (!out.recipe.retired_game_files.empty()) return fail("a community recipe can't carry retired_game_files");
   if (out.recipe.launcher_chain_hops != 0) return fail("a community recipe can't carry launcher_chain_hops");
   // ParseGameRecipe read the game object's shape; app_id and steam_appid are refused there.

@@ -3766,6 +3766,139 @@ void UnpacksSteamStubProgramsALauncherStarts() {
   CHECK(chmod((game / "locked").c_str(), 0755) == 0);
 }
 
+// A game that hashes its own program on disk (DAVE THE DIVER, #1536) quits on the program Playden unpacks. Its shipped
+// recipe keeps the SteamStub wrapper with Steam features = Online, where Valve's client answers it: the program starts
+// as Steam installed it, Playden's unpack put back from the .orig. Other modes unpack it as before. A game prepared on
+// the recipe Playden generated takes the shipped recipe's choice too.
+void KeepsSteamStubProgramWithOnline() {
+  Fixture fixture;
+  auto config = fixture.Config();
+  const auto runtime = fixture.root / "runtime";
+  Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
+  for (const auto& entry : fs::directory_iterator(fs::path(g_runtime_dir) / "input"))
+    Write(runtime / "input" / entry.path().filename(), Read(entry.path()), 0644);
+  Write(runtime / "recipes/steam-220-hl2-v1.json", Read(fs::path(g_runtime_dir) / "recipes/steam-220-hl2-v1.json"), 0644);
+  Write(runtime / "recipes/recipes.lst", "steam-220-hl2-v1.json\n", 0644);
+  config.runtime_dir = runtime.string();
+  config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  config.host_namespace_prefix = fixture.root;
+  config.session_data_root = fixture.root / "data";
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  // Steam features = Online runs Valve's client beside the game (helper-process), which the preparation downloads.
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(kKitHelperProcess);
+  std::sort(kit.capabilities.begin(), kit.capabilities.end());
+  config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  const auto client_zip = playden::test::StoredZip({{"steamclient64.dll", "MZ valve steamclient64"}});
+  const std::string client_manifest = "\"win64\"\n{\n\t\"version\"\t\"1792618285\"\n\t\"bins_win64\"\n\t{\n\t\t\"file\"\t\"bins_win64.zip.t\"\n"
+                                      "\t\t\"size\"\t\"" + std::to_string(client_zip.size()) + "\"\n\t\t\"sha2\"\t\"" +
+                                      *HashArtifactBytes(client_zip) + "\"\n\t}\n}\n";
+  config.fetch_text = [&](const std::string&, std::size_t, const std::atomic<bool>&, std::string*) -> std::optional<std::string> {
+    return client_manifest;
+  };
+  config.fetch_range = [&](const std::string&, std::uint64_t offset, std::uint64_t length, const std::atomic<bool>&,
+                           std::string*) -> std::optional<std::string> { return client_zip.substr(offset, length); };
+  unsigned uuids = 0;
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    char id[37];
+    std::snprintf(id, sizeof(id), "00000000-0000-4000-8000-%012u", ++uuids);
+    return std::string(id);
+  };
+  config.unix_time = [] { return std::int64_t{1760000000}; };
+  const auto game = fixture.root / "data/homebrew/FAKE77031/games/4330";
+  const auto wrapped = steam_stub_fixture::Build();
+  Write(game / "Game.exe", wrapped, 0755);
+  // What the program is when the title starts: a later step must not be what changes it.
+  std::vector<std::string> programs_at_launch;
+  std::vector<std::vector<std::string>> launches;
+  config.launch_title = [&](const std::string&, const std::vector<std::string>& arguments) {
+    launches.push_back(arguments);
+    programs_at_launch.push_back(Read(game / "Game.exe"));
+    return TitleResult{true, 0, "launch"};
+  };
+  GameSettingsRecord saved;
+  std::mutex saved_lock;
+  config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+    std::lock_guard<std::mutex> lock(saved_lock);
+    return saved;
+  };
+  const auto set_features = [&](const char* value) {
+    std::lock_guard<std::mutex> lock(saved_lock);
+    saved.overrides["steam_features"] = value;
+    ++saved.revision;
+  };
+  const auto sessions = fixture.root / "data/playden/games/steam-4330/logs/sessions";
+  const auto play = [&](RuntimeHost& host) {
+    fixture.activity->store(static_cast<int>(NativeActivity::kStopped));
+    const auto before = launches.size();
+    host.Play(4330);
+    CHECK(WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30).handoff_ready);
+    CHECK(host.Handoff());
+    CHECK(launches.size() == before + 1);
+    const auto id = launches.back()[0].substr(launches.back()[0].find('=') + 1);
+    int revision = 0;
+    {
+      std::lock_guard<std::mutex> lock(saved_lock);
+      revision = saved.revision;
+    }
+    fs::create_directories(sessions);
+    CHECK(chmod(sessions.parent_path().c_str(), 0700) == 0 && chmod(sessions.c_str(), 0700) == 0);
+    Write(sessions / (id + ".json"),
+          R"({"schema_version":1,"session_id":")" + id + R"(","install_id":"steam-4330","title_id":"FAKE78001",)"
+          R"("origin":"playden","settings_revision":)" + std::to_string(revision) +
+          R"(,"runtime_bundle_id":"wine-wow64","phase":"exited"})" "\n", 0600);
+    WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kExited; }, 30);
+    return programs_at_launch.back();
+  };
+  auto unpacked = wrapped;
+  std::string why;
+  CHECK(UnpackSteamStub(&unpacked, &why));
+  {  // Prepared on the recipe Playden generates, as an install from before the shipped recipe: unpacked.
+    RuntimeHost host(config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    RuntimePrepareRequest request{4330, "/data/homebrew/FAKE77031/games/4330", "internal", "Kept Game"};
+    request.launches = {{"", "", "Game.exe", "", ""}};
+    host.Prepare(request);
+    const auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+      return !s.preparing_app && (s.refusals.count(4330) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+    }, 60);
+    if (done.refusals.count(4330)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4330).c_str());
+    CHECK(!done.refusals.count(4330) && Read(game / "Game.exe") == unpacked && Read(game / "Game.exe.orig") == wrapped);
+    host.Shutdown();
+  }
+  // The Playden update ships the game's recipe.
+  Write(runtime / "recipes/steam-4330-keptgame-v1.json", R"({
+  "recipe_id": "steam-4330-keptgame-v1", "recipe_version": 1, "app_id": 4330, "name": "Kept Game",
+  "launch_entries": [{"id": "launch-1", "label": "Kept Game", "executable": "Game.exe"}],
+  "architecture": "pe64", "runtime": "wine-wow64", "prefix": "game", "graphics": "dxvk",
+  "defaults": {"steam_features": "online"}, "keep_steam_stub": true
+})", 0644);
+  Write(runtime / "recipes/recipes.lst", "steam-220-hl2-v1.json\nsteam-4330-keptgame-v1.json\n", 0644);
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  // Settings the player never changed: the install takes the shipped recipe's Online, and the title starts the program
+  // as Steam installed it; again, nothing changes.
+  CHECK(play(host) == wrapped && Read(game / "Game.exe.orig") == wrapped);
+  CHECK(play(host) == wrapped);
+  // Offline emulation can't answer the wrapper: unpacked again, and back for Online.
+  set_features("emulate");
+  CHECK(play(host) == unpacked && Read(game / "Game.exe.orig") == wrapped);
+  set_features("online");
+  CHECK(play(host) == wrapped);
+  host.Shutdown();
+  const auto generated = Read(fixture.root / "data/runtime-state/recipe-steam-4330-auto.json");
+  CHECK(generated.find(R"("steam_features":"online")") != std::string::npos);
+}
+
 // Settings saved while the game is being prepared, after its profile was written, reach the title
 // as soon as it is ready instead of waiting for the next Playden start.
 void SettingsSavedDuringPrepareReachReadyTitle() {
@@ -15772,6 +15905,7 @@ int main(int argc, char** argv) {
   GeneratedRecipeGetsShippedGameFile();
   RunsSetupProgramOnce();
   UnpacksSteamStubProgramsALauncherStarts();
+  KeepsSteamStubProgramWithOnline();
   ShippedRecipeRequirementsFollowTheKit(false);
   ShippedRecipeRequirementsFollowTheKit(true);
   MigrationRewritesInstallPathsAndRepublishes();

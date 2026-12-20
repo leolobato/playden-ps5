@@ -145,6 +145,7 @@ Recipe fields:
 | `registry` | Values the bottle gets under `HKEY_CURRENT_USER` when the game's files are prepared, as a Steam install script's would be: `{"Software\\Wine\\AppDefaults\\game.exe\\Direct3D": {"VideoMemorySize": "4096"}}`. Only some keys are allowed; see [Registry values](#registry-values). |
 | `ini` | Values the game's own INI files get when the game's files are prepared, written only when the key is missing or empty: `{"BmGame/Config/UserEngine.ini": {"Engine.Engine": {"Language": "int"}}}`. See [INI values](#ini-values). |
 | `steam_api_copies` | Shipped recipes only. Paths in the game folder that get a copy of the game's own Steam library while the emulator answers the game: `["Sandfall/Binaries/Win64/steam_api64.dll"]`. See [Steam library copies](#steam-library-copies). |
+| `keep_steam_stub` | Shipped recipes only. `true` for a game that checks its own program's bytes and quits on the program Playden unpacks from SteamStub: with Steam features = Online, Valve's client answers the wrapper, so the program stays as Steam installed it (Playden puts back the original it kept as `<program>.orig`). Other Steam features modes still unpack it. DAVE THE DIVER sets it, with `"steam_features": "online"` in `defaults`. |
 | `game_files` | Shipped recipes only. Paths in the game folder that get a file Playden ships: `["zombie/DebugFileWatcher.class"]`. See [Game files](#game-files). |
 | `launcher_chain_hops` | Shipped recipes only. For a game that starts through a launcher: how many programs in a row the PS5 title restarts to run (1-4), for a game whose own program starts another one, such as a crash reporter, that must not run after the game ends: `1`. Written only when the runtime kit can read it (`launcher-chain-hops`). |
 | `retired_game_files` | Shipped recipes only. Files an earlier version of the recipe placed with `game_files`, each with the SHA-256 of the file Playden shipped: `{"zombie/DebugFileWatcher.class": "598b…5d44"}`. Playden removes its copy. See [Game files](#game-files). |
@@ -211,7 +212,7 @@ Each recipe field is one of three kinds:
 
 | From Playden's recipe for the copy | From the file | Refused |
 |---|---|---|
-| `launch_entries`, `architecture`, `runtime`, `prefix`, `detected`, `dll_overrides`, `arguments`, `resolution_arguments` | `defaults`, `locked` (empty, as in every community recipe), `requirements`, `name`, the `community` block | the fields in the first column, `executable`, `registry`, `ini`, `game_files`, `steam_api_copies` |
+| `launch_entries`, `architecture`, `runtime`, `prefix`, `detected`, `dll_overrides`, `arguments`, `resolution_arguments` | `defaults`, `locked` (empty, as in every community recipe), `requirements`, `name`, the `community` block | the fields in the first column, `executable`, `registry`, `ini`, `game_files`, `steam_api_copies`, `keep_steam_stub` |
 
 `graphics` may be in the file: when it is, it wins over Playden's; without it, or with `auto` (which an earlier
 Playden wrote when the player picked Automatic), Playden's applies. OpenGL is `"graphics": "opengl"`, not a default,

@@ -50,4 +50,12 @@ struct SteamStubResult {
 SteamStubResult UnpackSteamStubPrograms(const std::string& install_root, const std::vector<std::string>& programs,
                                         std::size_t chunk_bytes = kSteamStubChunkBytes);
 
+// The other way: each program Playden unpacked (it is what unpacking its <program>.orig gives) gets the
+// original's bytes back, for a game that checks its own program's bytes and runs with Valve's client to
+// answer the wrapper (GameRecipe::keep_steam_stub). The .orig stays, so a later unpack needs no copy. A
+// program that is not Playden's unpack (a newer one from a game update, or one with no .orig) is left
+// as it is. Idempotent; run while the game is stopped.
+SteamStubResult RestoreSteamStubPrograms(const std::string& install_root, const std::vector<std::string>& programs,
+                                         std::size_t chunk_bytes = kSteamStubChunkBytes);
+
 }  // namespace playden::runtime

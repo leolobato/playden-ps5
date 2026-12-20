@@ -1270,6 +1270,8 @@ struct RuntimeHost::GameFiles {
   const std::vector<rt::IniValue>* ini = nullptr;
   // Likewise, the steam_api DLL copies to keep.
   const std::vector<std::string>* steam_api_copies = nullptr;
+  // Likewise, whether the game's SteamStub programs stay wrapped with Steam features = Online (GameRecipe::keep_steam_stub).
+  bool keep_steam_stub = false;
   // Likewise, the files Playden ships for the game, and the recipe that names them.
   const rt::GameRecipe* game_files_recipe = nullptr;
   // What the game's title runtime can do (TitleKit).
@@ -1348,7 +1350,8 @@ void RuntimeHost::MediaStep(Composition& c, const rt::RuntimeInstall& record) {
 }
 
 // Steam-file step: a program wrapped in SteamStub can't start without the Steam client, whichever Steam
-// library the game uses, so it is unpacked first (runtime/steam_stub.h).
+// library the game uses, so it is unpacked first (runtime/steam_stub.h). With Steam features = Online, Valve's client
+// answers the wrapper: a game that checks its own program's bytes keeps it as Steam installed it (keep_steam_stub).
 std::string RuntimeHost::SteamStubStep(const GameFiles& files) {
   const auto& record = files.record;
   const auto log = [&](const rt::SteamStubResult& unpacked, const char* which) {
@@ -1359,6 +1362,12 @@ std::string RuntimeHost::SteamStubStep(const GameFiles& files) {
     Log("steamstub app=" + std::to_string(record.runtime_number) + which + " found=" + found + " changed=" +
         (changed.empty() ? "-" : changed) + (unpacked.ok ? std::string() : " failed=" + unpacked.message));
   };
+  const auto& features = files.settings.values.at("steam_features");
+  if (files.keep_steam_stub && features.available && features.value == "online") {
+    const auto kept = rt::RestoreSteamStubPrograms(files.root.string(), files.programs);
+    log(kept, " kept");
+    return kept.ok ? std::string() : kept.message;
+  }
   const auto unpacked = rt::UnpackSteamStubPrograms(files.root.string(), files.programs);
   log(unpacked, "");
   if (!unpacked.ok) return unpacked.message;
@@ -3472,6 +3481,7 @@ bool RuntimeHost::FillGameFiles(Composition& c, GameFiles& files, bool run_throu
   if (!files.recipe) return false;
   files.ini = &files.recipe->ini;
   files.steam_api_copies = &files.recipe->steam_api_copies;
+  files.keep_steam_stub = files.recipe->keep_steam_stub;
   files.game_files_recipe = files.recipe;
   if (rt::IsGeneratedRecipeId(files.recipe->id))
     for (const auto& candidate : c.recipes)
@@ -3479,6 +3489,7 @@ bool RuntimeHost::FillGameFiles(Composition& c, GameFiles& files, bool run_throu
           !rt::IsGeneratedRecipeId(candidate.id)) {
         files.ini = &candidate.ini;
         files.steam_api_copies = &candidate.steam_api_copies;
+        files.keep_steam_stub = candidate.keep_steam_stub;
         files.game_files_recipe = &candidate;
       }
   files.saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
@@ -6361,7 +6372,21 @@ void RuntimeHost::RefreshGeneratedRecipeDefaults(Composition& c, const rt::Runti
   for (auto& candidate : c.recipes) {
     if (candidate.id != record.recipe_id || !rt::RecipeForGame(candidate, record)) continue;
     auto refreshed = candidate;
-    if (!rt::RefreshRecipeDefaults(HostPath(record.install_path).string(), kit, &refreshed)) return;
+    bool changed = rt::RefreshRecipeDefaults(HostPath(record.install_path).string(), kit, &refreshed);
+    // A game whose shipped recipe keeps its SteamStub program (keep_steam_stub) starts only with Valve's client: an
+    // install set up before that recipe shipped takes Online as its default once, as a new install does. A value the
+    // player chose stays.
+    if (kit.helper_process)
+      for (const auto& shipped : c.recipes)
+        if (shipped.keep_steam_stub && !rt::IsGeneratedRecipeId(shipped.id) && rt::RecipeGame(shipped) == GameOf(record) &&
+            shipped.app_id == record.runtime_number) {
+          if (auto& features = refreshed.defaults["steam_features"]; features != "online") {
+            features = "online";
+            changed = true;
+          }
+          break;
+        }
+    if (!changed) return;
     // Settings older than the title's can't be published over it, and a forced publication skips them without a word:
     // the recipe would be marked as refreshed with the old profile still in place.
     const auto stored = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
