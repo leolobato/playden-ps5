@@ -302,7 +302,7 @@ inline Layout parse(const uint8_t* p, size_t n) {
 // Would Playden pass this device through?
 //
 // Mirrors prospero-win wine/ps5/input/pw_usb_hid.c at the pin in
-// dependencies.lock.json (991fd803): reports() for the report descriptor, and
+// dependencies.lock.json (521150bb): reports() for the report descriptor, and
 // pw_usb_hid_open_all() and find_interface() for the device. Keep every
 // rule in this one function. The Playden host test usb_studio_hid (tests/usb_studio_hid_test.cpp
 // with tests/usb_studio_pw_contract.c) compiles the pinned pw_usb_hid.c and compares
@@ -322,9 +322,15 @@ inline std::string hex4(unsigned v) {
 }
 // packetSize: the interrupt IN endpoint's wMaxPacketSize, or 0 when unknown.
 // vid: 0 when the device is unknown (an imported capture without its IDs).
+// PlayStation 3 instruments in legacy mode keep their vendor page 0xFF00 fields
+// (pw_usb_hid.c instrument()).
+inline bool ps3Instrument(uint16_t vid, uint16_t pid) {
+    return vid == 0x12ba && (pid == 0x0100 || pid == 0x0120 || pid == 0x0140 || pid == 0x0200 || pid == 0x0210);
+}
 inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetSize = 0,
                                uint16_t vid = 0, uint16_t pid = 0) {
     Passthrough r;
+    const bool vendorFields = ps3Instrument(vid, pid);
     auto skip = [&](std::string why) {
         r.result = Passthrough::Skip;
         r.rule = std::move(why);
@@ -378,6 +384,8 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
                 if (code != 1 && code != 4 && code != 5 && !(code >= 0x30 && code <= 0x3e) &&
                     !(code >= 0x90 && code <= 0x93))
                     return skip("Uses Generic Desktop usage 0x" + hex4(code) + ", which isn't a controller control");
+            } else if (group == 0xff00 && vendorFields) {
+                // a PlayStation 3 instrument's pressure and motion fields
             } else if (group != 2 && group != 4 && group != 5 && group != 9)
                 return skip("Uses a usage on page 0x" + hex4(group) + ", which isn't a controller page");
             if (depth && group == 1 && code < 0x30) {
@@ -478,7 +486,7 @@ inline Passthrough passthrough(const uint8_t* d, size_t length, unsigned packetS
     // The desktop HID APIs don't expose the USB descriptors pw_usb_hid_open_all() and
     // find_interface() read.
     r.notChecked = {"device class 0, HID or miscellaneous, with one configuration",
-                    "exactly one HID interface, alternate setting 0, no boot subclass or protocol",
+                    "exactly one HID interface, alternate setting 0, not in the boot protocol",
                     "interrupt IN endpoint with 1 to 1024-byte packets"};
     if (packetSize)
         r.notChecked.pop_back();

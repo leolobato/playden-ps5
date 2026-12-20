@@ -4,7 +4,8 @@
 #include <cstring>
 #include <string>
 
-extern "C" int pw_contract_reports(const uint8_t* descriptor, unsigned length, unsigned packet_size);
+extern "C" int pw_contract_reports(const uint8_t* descriptor, unsigned length, unsigned packet_size, uint16_t vid,
+                                   uint16_t pid);
 
 #define CHECK(condition)                                                                                     \
     do {                                                                                                     \
@@ -286,7 +287,14 @@ int main() {
         Bytes d;
         unsigned packet;
         const char* rule; // nullptr: passes
+        uint16_t vid = 0, pid = 0;
     };
+    // Stage Tour guitar in legacy PlayStation 3 mode (12ba:0100), from its USB Studio capture.
+    const Bytes guitar = hex("05010905a101150025013500450175019 50d0509190129 0d8102950381010501"
+                             "2507463b017504950165140939814265 00950181012 6ff0046ff0009300931 09"
+                             "3209357508950481 02 0600ff0920092109220923092409250926092709280929"
+                             "092a092b950c8102 0a2126 9508b102 0a2126 9102 26ff0346ff03092c092d092e"
+                             "092f751095048102c0");
     const Bytes joystick = hex("05010904a1010930150026ff00750895018102c0");
     std::vector<Case> cases = {
         {"radio", radio, 64, nullptr},
@@ -341,18 +349,24 @@ int main() {
          "Uses item 0x39, which Playden doesn't accept"},
         {"numbered 1025", hex("05010904a10185010930150026ff007508960004 8102c0"), 1024,
          "Report 1 needs 1025 bytes, more than the endpoint's 1024-byte packets"},
+        // Rules from prospero-win 521150bb: PlayStation 3 instruments keep their vendor fields.
+        {"ps3 guitar", guitar, 64, nullptr, 0x12ba, 0x0100},
+        {"ps3 drums", guitar, 64, nullptr, 0x12ba, 0x0210},
+        {"ps3-style pad", guitar, 64, "Uses a usage on page 0xFF00, which isn't a controller page", 0x1209, 0x0100},
+        {"ps3 guitar other page", hex("05010905a101 0601ff0920 150026ff00750895018102c0"), 64,
+         "Uses a usage on page 0xFF01, which isn't a controller page", 0x12ba, 0x0100},
     };
     for (auto& c : cases) {
-        auto r = check(c.d, c.packet);
+        auto r = check(c.d, c.packet, c.vid, c.pid);
         bool passes = r.result != hid::Passthrough::Skip;
-        bool console = pw_contract_reports(c.d.data(), unsigned(c.d.size()), c.packet) != 0;
+        bool console = pw_contract_reports(c.d.data(), unsigned(c.d.size()), c.packet, c.vid, c.pid) != 0;
         if (passes != console || passes != !c.rule || (c.rule && r.rule != c.rule)) {
             std::fprintf(stderr, "passthrough case %s: studio %d (%s), pw_usb_hid.c %d\n", c.name, passes,
                          r.rule.c_str(), console);
             return 1;
         }
         // Without the endpoint size the descriptor rules still decide.
-        auto unknown = check(c.d);
+        auto unknown = check(c.d, 0, c.vid, c.pid);
         if (c.rule && std::strstr(c.rule, "1025 bytes"))
             CHECK(unknown.result == hid::Passthrough::Skip && unknown.rule == "Report 1 needs 1025 bytes, more than the endpoint's largest packets");
         else if (c.rule && std::strstr(c.rule, "packets"))

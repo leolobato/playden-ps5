@@ -22,14 +22,17 @@ int sceKernelDlsym(int32_t module, const char *name, void **address)
 #include "wine/ps5/input/pw_usb_hid.c"
 
 /* find_interface() keeps the descriptor only when it fits, then calls reports(). */
-int pw_contract_reports(const uint8_t *descriptor, unsigned length, unsigned packet_size)
+int pw_contract_reports(const uint8_t *descriptor, unsigned length, unsigned packet_size, uint16_t vid,
+                        uint16_t pid)
 {
     static PwUsbHid hid;
     memset(&hid, 0, sizeof(hid));
+    hid.vid = vid;
+    hid.pid = pid;
     if (!length || length > sizeof(hid.descriptor) || !packet_size || packet_size > PW_USB_PACKET_MAX)
         return 0;
     memcpy(hid.descriptor, descriptor, length);
     hid.length = (uint16_t)length;
     hid.packet_size = (uint16_t)packet_size;
-    return reports(&hid);
+    return reports(&hid) == NULL;
 }
