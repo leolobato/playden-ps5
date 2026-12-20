@@ -97,7 +97,10 @@ void Walk(const fs::path& root, const std::string& relative, int depth, std::vec
   std::error_code error;
   for (fs::directory_iterator it(root / relative, error), last; !error && it != last; it.increment(error)) {
     const auto name = it->path().filename().string();
-    if (name.empty() || name[0] == '.') continue;
+    // Folders starting with a dot are the game's too (an Electron game built with Vite keeps steamworks.js under
+    // resources/app.asar.unpacked/.vite, #1533). Playden's own (.playden-update/staging, the download journal) are not.
+    const auto lower = Lower(name);
+    if (name.empty() || name == "." || name == ".." || lower.rfind(".playden", 0) == 0) continue;
     const auto status = it->symlink_status(error);
     if (error) { error.clear(); continue; }
     if (fs::is_symlink(status)) continue;
@@ -105,7 +108,6 @@ void Walk(const fs::path& root, const std::string& relative, int depth, std::vec
     if (fs::is_directory(status)) {
       if (depth < kMaxDepth) Walk(root, path, depth + 1, found);
     } else if (fs::is_regular_file(status)) {
-      const auto lower = Lower(name);
       if (lower == "steam_api.dll" || lower == "steam_api64.dll") found->push_back(path);
     }
   }

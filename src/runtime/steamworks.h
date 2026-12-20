@@ -122,7 +122,8 @@ struct SteamworksResult {
 };
 
 // steam_api.dll / steam_api64.dll below install_root (any case, at most 10 folders deep, no
-// links, no hidden folders), relative with '/' separators, sorted.
+// links, folders starting with a dot included but none of Playden's own ".playden*", any case),
+// relative with '/' separators, sorted.
 std::vector<std::string> FindSteamApi(const std::string& install_root);
 
 // Swaps every found DLL for the emulator and writes its steam_settings/. A DLL that already is

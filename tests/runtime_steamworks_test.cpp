@@ -81,12 +81,14 @@ int main(int argc, char** argv) {
   CHECK((clients(" SteamClient020 ") == std::vector<std::string>{"SteamClient020"}));
   CHECK((clients(" SteamClient012 ") == std::vector<std::string>{"SteamClient012"}));
 
-  // Discovery: any case, nested, no links, no hidden folders, nothing else.
+  // Discovery: any case, nested, no links, nothing in Playden's own folders (an update staged in .playden-update, any
+  // case), nothing else.
   const auto own64 = GameDll(true, "own64");
   const auto own32 = GameDll(false, "own32");
   Write(root / "Game_Data/Plugins/x86_64/Steam_API64.dll", own64);
   Write(root / "bin/steam_api.dll", own32);
-  Write(root / ".hidden/steam_api.dll", own32);
+  Write(root / ".playden-update/staging/steam_api.dll", own32);
+  Write(root / ".Playden-download/steam_api64.dll", own64);
   Write(root / "steam_api64.dll.orig.bak", own64);
   fs::create_symlink(root / "bin/steam_api.dll", root / "steam_api.dll");
   CHECK((FindSteamApi(root.string()) ==
@@ -113,6 +115,23 @@ int main(int argc, char** argv) {
     none = EmulateSteamworks(bare.string(), emulator, identity);
     CHECK(none.ok && none.found.size() == 1 && none.changed.empty() && !none.answers);
     fs::remove_all(bare);
+  }
+  // A folder whose name starts with a dot is the game's (#1533): an Electron game built with Vite keeps steamworks.js,
+  // and Valve's library with it, under resources/app.asar.unpacked/.vite. The emulator goes in there, and back out.
+  {
+    const auto electron = root.parent_path() / (root.filename().string() + "-electron");
+    fs::remove_all(electron);
+    const std::string module = "resources/app.asar.unpacked/.vite/build/node_modules/steamworks.js/dist/win64";
+    Write(electron / module / "steam_api64.dll", own64);
+    CHECK((FindSteamApi(electron.string()) == std::vector<std::string>{module + "/steam_api64.dll"}));
+    auto vite = EmulateSteamworks(electron.string(), emulator, identity);
+    CHECK(vite.ok && vite.changed == std::vector<std::string>{module + "/steam_api64.dll"} && vite.answers);
+    CHECK(Read(electron / module / "steam_api64.dll") == emulator64);
+    CHECK(Read(electron / module / "steam_api64.dll.orig") == own64);
+    CHECK(Read(electron / module / "steam_settings/steam_appid.txt") == "2062430");
+    vite = RestoreSteamworks(electron.string());
+    CHECK(vite.ok && vite.changed.size() == 1 && Read(electron / module / "steam_api64.dll") == own64);
+    fs::remove_all(electron);
   }
   const auto plugin = root / "Game_Data/Plugins/x86_64";
   CHECK(Read(plugin / "Steam_API64.dll") == emulator64 && Read(plugin / "Steam_API64.dll.orig") == own64);
@@ -151,7 +170,9 @@ int main(int argc, char** argv) {
   CHECK(Read(plugin / "steam_settings/steam_interfaces.txt") ==
         "STEAMAPPS_INTERFACE_VERSION008\nSTEAMCONTROLLER_INTERFACE_VERSION\nSteamClient020\nSteamUser021\n");
   CHECK(Read(plugin / "steam_interfaces.txt") == Read(plugin / "steam_settings/steam_interfaces.txt"));
-  CHECK(!fs::exists(root / ".hidden/steam_api.dll.orig"));
+  CHECK(!fs::exists(root / ".playden-update/staging/steam_api.dll.orig"));
+  CHECK(Read(root / ".playden-update/staging/steam_api.dll") == own32);
+  CHECK(!fs::exists(root / ".Playden-download/steam_api64.dll.orig"));
   // No Steam Input map: no controller folder, so the emulator reports no Steam Input controller.
   CHECK(!fs::exists(plugin / "steam_settings/controller"));
   // With the game's Steam Input map, each action set gets its file.
