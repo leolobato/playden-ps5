@@ -1,6 +1,6 @@
 # Compatibility
 
-Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-19.
+Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-20.
 
 > [!NOTE]
 > Games were checked on runtime kit **0.10**, the first stable kit, unless the Kit column names a newer one.
@@ -831,6 +831,7 @@ their reports.
 | [Paragnosia](https://store.steampowered.com/app/3017580) | ✅ Works | 0.18 | — | Default settings, DualSense. ([#497](https://github.com/leolobato/playden-ps5/pull/497), firmware 12.40) |
 | Paratopic - Overdub (imported) | ✅ Works | 0.28 | Unity · D3D11 · DXVK | Community recipe: Game settings › Controller preset = Gamepad, Touchpad hold = Switch to mouse. ([recipes#49](https://github.com/leolobato/playden-ps5-recipes/pull/49), firmware 13.60) | 1 |
 | [Party Animals](https://store.steampowered.com/app/1260320) | ✅ Works | 0.28 | — | Changed Game settings: Steam features Online (experimental). (player reports, firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221260320%22) |
+| [Path of Exile 2](https://store.steampowered.com/app/2694490) | ✅ Works | 0.47 | D3D12 · vkd3d-proton · 64-bit | Changed Game settings: Steam features Online (experimental). ([#165](https://github.com/leolobato/playden-ps5-compat/issues/165), firmware 13.00; [#247](https://github.com/leolobato/playden-ps5-compat/issues/247), firmware 13.60 and 13.42) | |
 | [Pathfinder: Wrath of the Righteous - Enhanced Edition](https://store.steampowered.com/app/1184370) | ✅ Works | 0.28 | — | Default settings. (player reports, firmware 13.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221184370%22) |
 | [PAYDAY 2](https://store.steampowered.com/app/218620) | ✅ Works | 0.44 | — | Changed Game settings: Steam features Online (experimental). (player reports, firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22218620%22) |
 | [PAYDAY: The Heist](https://store.steampowered.com/app/24240) | ✅ Works | 0.18 | — | DualSense with the Mouse preset. The game has no controller support. ([#601](https://github.com/leolobato/playden-ps5/issues/601), firmware 12.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%2224240%22) |
@@ -1540,7 +1541,6 @@ their reports.
 | [OMORI](https://store.steampowered.com/app/1150690) | ❌ Broken | 0.19 | RPG Maker (NW.js) · 32-bit | Opens a black window. |
 | [One More Lawn](https://store.steampowered.com/app/5378110) | ❌ Broken | 0.28 | Electron · 64-bit | Closes about a second after start, before any window: its Electron main process hits an error, and Node.js can't open the standard error stream to report it (`Error: open EBADF`). Tracked in [#1062](https://github.com/leolobato/playden-ps5/issues/1062). ([#1028](https://github.com/leolobato/playden-ps5/issues/1028), firmware 13.20 and 7.00) | [2](https://github.com/leolobato/playden-ps5/issues?q=%225378110%22) |
 | [Overwatch](https://store.steampowered.com/app/2357570) | ❌ Broken | 0.36 | — · D3D12 · 64-bit | Online-only and needs a Battle.net account, which Playden doesn't support: crashes at start, before any frame, right after it loads `Overwatch_loader.dll`. ([#183](https://github.com/leolobato/playden-ps5/pull/183), firmware 13.00; [#35](https://github.com/leolobato/playden-ps5-compat/issues/35), firmware 13.40) | |
-| [Path of Exile 2](https://store.steampowered.com/app/2694490) | ❌ Broken | 0.47 | D3D12 · vkd3d-proton · 64-bit | Signs in and reaches the character list, then closes when it loads an area: it runs out of direct memory. ([#165](https://github.com/leolobato/playden-ps5-compat/issues/165), firmware 13.00; [#247](https://github.com/leolobato/playden-ps5-compat/issues/247), firmware 13.60 and 13.42) | |
 | [Persona 3 Reload](https://store.steampowered.com/app/2161700) | ❌ Broken | 0.36 | Unreal · 64-bit | Uses Denuvo: `P3R.exe` faults before it draws anything. ([#45](https://github.com/leolobato/playden-ps5-compat/issues/45), firmware 13.60) | |
 | [Persona 4 Arena Ultimax](https://store.steampowered.com/app/1602010) | ❌ Broken | 0.32 | — | Uses Denuvo: `P4U2.exe` faults before it draws anything. ([#1219](https://github.com/leolobato/playden-ps5/issues/1219), firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221602010%22) |
 | [Persona 4 Golden](https://store.steampowered.com/app/1113000) | ❌ Broken | 0.25 | — | Uses Denuvo: `P4G.exe` faults before it draws anything. ([#886](https://github.com/leolobato/playden-ps5/issues/886), firmware 9.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%221113000%22) |
