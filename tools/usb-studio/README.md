@@ -4,6 +4,11 @@ USB Studio records input from a selected USB HID controller on macOS, Windows or
 You can send **one .playdenhid file** to a maintainer. Normal play on PS5 does not depend
 on running this program.
 
+The macOS download is for Apple silicon Macs with macOS 12 or later. It isn't notarized, so
+macOS may refuse to open it the first time. Open it once, then choose **Open Anyway** for
+PlaydenUSBStudio under System Settings › Privacy & Security (on macOS 12, System Preferences ›
+Security & Privacy › General) and confirm.
+
 ## Record a device
 
 1. Plug the device directly into the computer in the mode you use for the game.
@@ -139,5 +144,10 @@ Set CMAKE_PREFIX_PATH to the Qt installation if needed. For an optional end-to-e
 test, configure with -DSTUDIO_RADIO_PACKAGE=/absolute/path/to/radio.playdenhid using the
 415-report Radio recording. The smoke test enumerates devices without starting a recording.
 Use macdeployqt or windeployqt with the matching Qt version before distributing a build.
+The macOS build targets macOS 12, the minimum the Qt 6.9 frameworks are built for
+(STUDIO_MACOS_TARGET in CMakeLists.txt), and the macos_target test checks the built app. Qt frameworks keep their own
+minimum, and Homebrew's Qt needs the Mac it was built for. Bundle Qt from the Qt online
+installer and run `tools/usb-studio/check-macos-target.sh` on the deployed app before
+packaging it. It fails on any file that needs a newer macOS.
 The Linux executable requires the matching Qt runtime and udev. Keep Qt dynamically linked
 and include dependency notices with redistributable builds.
