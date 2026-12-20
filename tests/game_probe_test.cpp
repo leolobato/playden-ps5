@@ -2706,6 +2706,17 @@ int main() {
     CHECK(take().empty());
     std::ofstream(prefix / ".pw-exec-refused", std::ios::binary) << "something else\n";
     CHECK(take().empty() && !fs::exists(prefix / ".pw-exec-refused"));
+    // The program the title starts, started again by itself (Path of Exile 2 uploading crash reports), in any spelling:
+    // not a launcher's. Another program the game starts still is.
+    const auto take_as = [&](const std::string& own) {
+      return TakeRefusedGameProgram(prefix.string(), "/data/games/1", (root / "game").string(), own);
+    };
+    note("Z:\\data\\games\\1\\bin\\Game.exe");
+    CHECK(take_as("bin/Game.exe").empty() && !fs::exists(prefix / ".pw-exec-refused"));
+    note("Z:\\data\\games\\1\\bin\\Game.exe");
+    CHECK(take_as(".\\BIN//./game.exe").empty());
+    note("Z:\\data\\games\\1\\bin\\Game.exe");
+    CHECK(take_as("Launcher.exe") == "bin/Game.exe");
   }
 
   // The player's words for what was found.

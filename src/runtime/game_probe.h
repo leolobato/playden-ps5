@@ -134,9 +134,10 @@ bool ProgramUsesPhysx(const std::string& install_root, const std::string& execut
 // folder (console_root on the console, host_root as seen here) that draws or has an engine, so a crash reporter or an
 // updater isn't taken for the game. The note names one run: this removes it. A title with [steam] shows the game in
 // the bottle's steamapps\common through the links it wrote there (any of their names: the bottle is the game's own),
-// so a program named there counts too.
+// so a program named there counts too. The program the title starts itself (own_program, relative to host_root) is not
+// a launcher's next one: Path of Exile 2 starts itself again to upload crash reports and keeps running.
 std::string TakeRefusedGameProgram(const std::string& prefix_dir, const std::string& console_root,
-                                   const std::string& host_root);
+                                   const std::string& host_root, const std::string& own_program = {});
 
 // The program that starts an Unreal game when executable (relative to install_root, '/' separators) is its root
 // launcher, which only starts that one as a child process, which the console cannot do; relative to install_root,

@@ -1035,8 +1035,22 @@ static std::vector<std::string> SteamLibraryLinks(const std::string& prefix_dir)
   return names;
 }
 
+// A path relative to the install root in one spelling: '/' separators, no "." or empty parts, lower case.
+static std::string SameProgramKey(std::string path) {
+  std::replace(path.begin(), path.end(), '\\', '/');
+  std::string key;
+  std::size_t at = 0;
+  while (at <= path.size()) {
+    const auto end = std::min(path.find('/', at), path.size());
+    const auto part = path.substr(at, end - at);
+    if (!part.empty() && part != ".") key += (key.empty() ? "" : "/") + Lower(part);
+    at = end + 1;
+  }
+  return key;
+}
+
 std::string TakeRefusedGameProgram(const std::string& prefix_dir, const std::string& console_root,
-                                   const std::string& host_root) {
+                                   const std::string& host_root, const std::string& own_program) {
   const auto note = fs::path(prefix_dir) / ".pw-exec-refused";
   std::error_code error;
   if (!fs::is_regular_file(fs::symlink_status(note, error))) return {};
@@ -1080,6 +1094,8 @@ std::string TakeRefusedGameProgram(const std::string& prefix_dir, const std::str
     const auto facts = ReadPe(path.string(), true);
     if (!facts.valid) return {};  // stays: the drive may answer at a later start
     if (ProgramLooksLikeGame(host_root, named, facts)) program = named;
+    // The game starting its own program again: a helper run of it, not a launcher handing over.
+    if (!own_program.empty() && SameProgramKey(named) == SameProgramKey(own_program)) program.clear();
   }
   // One that can't be removed would say the same at every start, without another failed run.
   if (!fs::remove(note, error) || error) return {};

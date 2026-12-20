@@ -10402,7 +10402,8 @@ bool RuntimeHost::RunServices() {
         for (const auto& record : c.repository.Snapshot()) {
           if (record.state != rt::PreparationState::kReady || record.install_path.empty()) continue;
           const auto program = rt::TakeRefusedGameProgram((HostPath(record.data_root) / "library/prefixes/game").string(),
-                                                          record.install_path, HostPath(record.install_path).string());
+                                                          record.install_path, HostPath(record.install_path).string(),
+                                                          record.launch_path);
           if (program.empty()) continue;
           // A publisher's own launcher installer (a Rockstar game that started without its sign-in asks for it) is
           // the pack's job: started through it, the game only runs the installer and ends. Whether the pack covers
