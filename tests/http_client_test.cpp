@@ -1,5 +1,6 @@
 #include "steam/backend/http_client.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -131,6 +132,44 @@ int main(int argc, char** argv) {
               Header(sent, "X-Fixture-Connection") != previous, "POST and PUT always open fresh connections");
         previous = Header(sent, "X-Fixture-Connection");
       }
+      // The same from a source, read block by block; more than curl's own buffer.
+      HttpRequest source = upload;
+      source.body.clear();
+      source.timeout_ms = 0;
+      source.stall_timeout_ms = 5000;
+      std::string sent_text;
+      for (int i = 0; sent_text.size() < 300'000; ++i) sent_text += std::to_string(i) + ",";
+      std::size_t at = 0;
+      source.body_source_bytes = sent_text.size();
+      source.body_source = [&](std::uint8_t* data, std::size_t size) {
+        const auto length = std::min<std::size_t>({size, 7000, sent_text.size() - at});
+        std::copy_n(sent_text.data() + at, length, data);
+        at += length;
+        return length;
+      };
+      auto streamed = persistent.Perform(source, cancel);
+      Check(streamed.ok() && Text(streamed.body) == ":" + sent_text, "a body source arrives whole and in order");
+      source.body_source_bytes = sent_text.size() + 1;
+      at = 0;
+      Check(persistent.Perform(source, cancel).error == HttpError::kSinkFailed, "a source that ends early fails the request");
+      HttpRequest early = source;
+      early.url = base_url + "/early";
+      early.body_source_bytes = 64 * 1024 * 1024;
+      early.body_source = [](std::uint8_t* data, std::size_t size) {
+        std::fill_n(data, size, std::uint8_t{'x'});
+        return size;
+      };
+      Check(!persistent.Perform(early, cancel).ok(), "an upload accepted before it was all sent has failed");
+      for (int wrong = 0; wrong < 5; ++wrong) {
+        HttpRequest invalid = source;
+        if (wrong == 0) invalid.body_source_bytes = 0;
+        if (wrong == 1) invalid.body_source_bytes = playden::steam::kMaxHttpCloudSaveBytes + 1;
+        if (wrong == 2) invalid.stall_timeout_ms = 0;
+        if (wrong == 3) invalid.body = {'x'};
+        if (wrong == 4) invalid.method = HttpMethod::kGet;
+        Check(persistent.Perform(invalid, cancel).error == HttpError::kInvalidRequest, "a body source has its limits");
+      }
+
       auto after = persistent.Perform(keep, cancel);
       Check(after.ok() && Text(after.body) == "fixture-ok" &&
             Header(after, "X-Fixture-Connection") != previous, "GET after upload does not reuse upload connection");
@@ -411,6 +450,10 @@ int main(int argc, char** argv) {
     invalid_stream = missing;
     invalid_stream.max_response_bytes = playden::steam::kMaxHttpStreamResponseBytes + 1;
     Check(client.Perform(invalid_stream, cancel).error == HttpError::kInvalidRequest, "a stream's size has a cap");
+    invalid_stream.cloud_save = true;
+    Check(client.Perform(invalid_stream, cancel).ok(), "a Cloud save may be larger");
+    invalid_stream.max_response_bytes = playden::steam::kMaxHttpCloudSaveBytes + 1;
+    Check(client.Perform(invalid_stream, cancel).error == HttpError::kInvalidRequest, "a Cloud save's size has a cap");
     invalid_stream = missing;
     invalid_stream.depot_manifest = true;
     Check(client.Perform(invalid_stream, cancel).error == HttpError::kInvalidRequest,

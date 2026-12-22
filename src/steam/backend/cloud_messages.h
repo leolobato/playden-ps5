@@ -19,7 +19,9 @@ inline constexpr const char* kClientDeleteFile = "Cloud.ClientDeleteFile#1";
 inline constexpr const char* kCompleteAppUploadBatchBlocking = "Cloud.CompleteAppUploadBatchBlocking#1";
 
 inline constexpr std::size_t kMaxRemoteFiles = 100'000;
-inline constexpr std::uint64_t kMaxRemoteFileBytes = 64ULL * 1024 * 1024;
+// The largest save Playden syncs. Saves move between disk and network in small blocks, so memory doesn't set this: it
+// stops a runaway file. A larger one is left out of the sync (CloudPlan::left_out), and the others still sync.
+inline constexpr std::uint64_t kMaxRemoteFileBytes = 1024ULL * 1024 * 1024;
 
 enum class RemoteState { kPresent, kForgotten, kDeleted };
 
@@ -75,7 +77,7 @@ struct BatchStart {
 
 std::vector<std::uint8_t> EncodeChangelistRequest(std::uint32_t app_id, std::uint64_t synced_change_number);
 // Fails (nullopt) on a delta list, a missing change number, an unknown prefix index, duplicate or
-// invalid names, an unknown persist state, or a present file without its size and SHA-1.
+// invalid names, an unknown persist state, or a present file without its size and SHA-1. A file over kMaxRemoteFileBytes is listed.
 std::optional<RemoteFileList> DecodeChangelistResponse(const std::vector<std::uint8_t>& body);
 // Only the app's current change number, from a full or a delta list; for the quick check, which
 // compares it with the number recorded at the last sync.

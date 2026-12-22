@@ -147,6 +147,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
             self._reply(404, b"missing")
 
     def do_POST(self):
+        if self.path == "/early":  # accepts an upload it has not read
+            self._reply(200, b"early")
+            time.sleep(0.5)
+            self.close_connection = True
+            return
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length)
         marker = self.headers.get("X-Playden-Test", "").encode("ascii")

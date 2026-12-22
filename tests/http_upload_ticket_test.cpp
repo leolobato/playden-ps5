@@ -21,6 +21,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -165,7 +166,9 @@ int main(int argc, char** argv) {
   const std::string fixtures = argv[1];
   Check(psa_crypto_init() == PSA_SUCCESS, "psa");
   Server server(fixtures);
-  const std::vector<std::size_t> sizes = {600 * 1024, 1897451, 3 * 1024 * 1024};
+  // The last three are sent from a body source (#1541: large Cloud saves).
+  const std::vector<std::size_t> sizes = {600 * 1024, 1897451, 3 * 1024 * 1024, 600 * 1024, 1897451, 3 * 1024 * 1024};
+  std::size_t index = 0;
   std::thread serving([&] {
     for (std::size_t i = 0; i < sizes.size(); ++i) server.ServeOne();
   });
@@ -185,10 +188,23 @@ int main(int argc, char** argv) {
       seed = seed * 1103515245u + 12345u;
       byte = static_cast<std::uint8_t>(seed >> 16);
     }
+    const auto sent = request.body;
+    std::size_t at = 0;
+    if (++index > 3) {
+      request.body.clear();
+      request.stall_timeout_ms = 30'000;
+      request.body_source_bytes = sent.size();
+      request.body_source = [&](std::uint8_t* data, std::size_t room) {
+        const auto length = std::min(room, sent.size() - at);
+        std::memcpy(data, sent.data() + at, length);
+        at += length;
+        return length;
+      };
+    }
     const auto response = http.Perform(request, cancel);
     Check(response.ok() && response.status_code == 200, "upload answered");
     const std::string got(response.body.begin(), response.body.end());
-    if (got != Sha1Hex(request.body)) {
+    if (got != Sha1Hex(sent)) {
       std::fprintf(stderr, "upload of %zu bytes arrived damaged\n", size);
       ++damaged;
     }

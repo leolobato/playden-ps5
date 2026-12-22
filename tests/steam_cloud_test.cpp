@@ -9,7 +9,13 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <atomic>
+#include <algorithm>
+#include <chrono>
+#include <thread>
 #include <filesystem>
+#include <functional>
 #include <fstream>
 #include <iterator>
 #include <map>
@@ -30,7 +36,24 @@ using namespace playden::steam::cloud;
     }                                                                                     \
   } while (false)
 
+// The largest single allocation the sync under test makes; the fake server's own are not counted.
+std::atomic<bool> g_count_allocations{false};
+std::atomic<std::size_t> g_largest_allocation{0};
+
+void* operator new(std::size_t size) {
+  if (g_count_allocations && size > g_largest_allocation) g_largest_allocation = size;
+  if (void* memory = std::malloc(size ? size : 1)) return memory;
+  std::abort();
+}
+void operator delete(void* memory) noexcept { std::free(memory); }
+void operator delete(void* memory, std::size_t) noexcept { std::free(memory); }
+
 namespace {
+
+struct PauseCounting {
+  bool counted = g_count_allocations.exchange(false);
+  ~PauseCounting() { g_count_allocations = counted; }
+};
 
 constexpr std::uint32_t kApp = 4242;
 constexpr std::uint64_t kSteamId = 76561197960287930ULL;
@@ -171,6 +194,14 @@ struct FakeCloud {
   long upload_status = 200;  // another status refuses every upload block
   long download_status = 200;  // another status refuses every download
   int download_transport_code = 0;  // nonzero fails every download in transport with this curl code
+  bool download_cut = false;  // half of every download arrives, then the connection drops
+  HttpError download_cut_error = HttpError::kProtocolError;
+  std::function<void()> on_begin_batch;
+  std::function<void(std::size_t)> on_upload;  // before a block of an upload is read, with how much was
+  std::function<void()> after_upload;  // once all of an upload is read
+  std::string short_download;  // this file arrives cut, as a complete response
+  std::string slow_download;  // this file's download pauses for longer than the keep-alive interval
+  std::map<std::string, std::uint64_t> listed_sizes;  // a size the list gives instead of the file's own
   std::string download_blocked_address;  // nonempty: every download's host resolves to this unusable address
   std::uint64_t next_batch = 700;
   std::map<std::string, std::vector<std::uint8_t>> pending;  // uploads in the open batch
@@ -195,13 +226,14 @@ struct FakeCloud {
       }
       item.AddBytes(2, Sha1(file.data));
       item.AddVarint(3, file.time);
-      item.AddVarint(4, file.data.size());
+      item.AddVarint(4, listed_sizes.contains(name) ? listed_sizes.at(name) : file.data.size());
       body.AddMessage(2, item);
     }
     return body.bytes();
   }
 
   CmError Call(const std::string& method, const std::vector<std::uint8_t>& request, std::vector<std::uint8_t>* reply, int* eresult) {
+    const PauseCounting pause;
     ++service_calls;
     methods.push_back(method);
     if (eresult) *eresult = 1;
@@ -234,6 +266,7 @@ struct FakeCloud {
     } else if (method == kBeginAppUploadBatch) {
       pending.clear();
       pending_deletes.clear();
+      if (on_begin_batch) on_begin_batch();
       proto::Writer body;
       body.AddVarint(1, ++next_batch);
       body.AddVarint(4, change + 1);
@@ -273,7 +306,58 @@ struct FakeCloud {
     return CmError::kNone;
   }
 
+  // Runs the caller's side of a transfer, whose allocations count.
+  template <typename Work>
+  static void Counted(Work work) {
+    g_count_allocations = counting;
+    work();
+    g_count_allocations = false;
+  }
+  static inline bool counting = false;
+
+  // An upload's body, taken from its source as HttpClient does; nothing when the source fails.
+  std::optional<std::vector<std::uint8_t>> Take(const HttpRequest& request) {
+    if (!request.body_source) return request.body;
+    CHECK(request.body.empty() && request.body_source_bytes >= 1 && request.body_source_bytes <= kMaxHttpCloudSaveBytes);
+    CHECK(request.stall_timeout_ms >= 1 && request.stall_timeout_ms <= kMaxHttpStallTimeoutMs);
+    std::vector<std::uint8_t> body(static_cast<std::size_t>(request.body_source_bytes));
+    for (std::size_t at = 0; at < body.size();) {
+      if (on_upload) on_upload(at);
+      std::size_t got = 0;
+      const auto room = std::min<std::size_t>(64 * 1024, body.size() - at);
+      Counted([&] { got = request.body_source(body.data() + at, room); });
+      if (got == 0) return std::nullopt;
+      CHECK(got <= room);
+      at += got;
+    }
+    if (after_upload) after_upload();
+    return body;
+  }
+
+  // Hands a download over as HttpClient does: it refuses a request outside its limits, and a streamed 2xx body
+  // reaches only the sink.
+  static void Deliver(const HttpRequest& request, HttpResponse* response) {
+    if (!request.body_sink) {
+      CHECK(request.timeout_ms >= 1 && request.timeout_ms <= kMaxHttpTimeoutMs);
+      CHECK(request.max_response_bytes >= 1 && request.max_response_bytes <= kMaxHttpResponseBytes);
+      CHECK(response->body.size() <= request.max_response_bytes);
+      return;
+    }
+    CHECK(request.stall_timeout_ms >= 1 && request.stall_timeout_ms <= kMaxHttpStallTimeoutMs);
+    CHECK(request.timeout_ms <= kMaxHttpStreamTimeoutMs && !request.depot_manifest);
+    CHECK(request.sink_status == 200);
+    CHECK(request.max_response_bytes >= 1 && request.cloud_save && request.max_response_bytes <= kMaxHttpCloudSaveBytes);
+    if (!response->ok() || response->status_code != 200) return;
+    CHECK(response->body.size() <= request.max_response_bytes);
+    constexpr std::size_t kBlock = 16 * 1024;
+    for (std::size_t at = 0; at < response->body.size(); at += kBlock)
+      Counted([&] { CHECK(request.body_sink(response->body.data() + at, std::min(kBlock, response->body.size() - at))); });
+    response->body.clear();
+  }
+
   HttpResponse Http(const HttpRequest& request) {
+    counting = g_count_allocations;
+    const PauseCounting pause;
     HttpResponse response;
     response.status_code = 200;
     const std::string base = "https://cloud.test";
@@ -305,10 +389,20 @@ struct FakeCloud {
         response.status_code = 0;
         response.body.clear();
       }
+      if (download_cut) response.body.resize(response.body.size() / 2);
+      if (!slow_download.empty() && path.substr(4) == slow_download)
+        std::this_thread::sleep_for(std::chrono::milliseconds(5'100));
+      if (!short_download.empty() && path.substr(4) == short_download) response.body.resize(response.body.size() / 2);
+      Deliver(request, &response);
+      if (download_cut) {
+        response.error = download_cut_error;
+        response.status_code = 0;
+      }
     } else if (path.rfind("/up/", 0) == 0) {
       CHECK(request.method == HttpMethod::kPut);
       if (upload_status != 200) response.status_code = upload_status;
-      else pending[path.substr(4)] = request.body;
+      else if (auto body = Take(request)) pending[path.substr(4)] = std::move(*body);
+      else response.error = HttpError::kSinkFailed;
     } else {
       response.status_code = 404;
     }
@@ -773,6 +867,284 @@ void DamagedCloudCopyDoesNotBlockUploads() {
   std::filesystem::remove_all(base);
 }
 
+struct SaveFixture {
+  std::filesystem::path base;
+  GameSaveLocation location;
+  std::filesystem::path docs;
+  StoredSession session{kSteamId, "account", "refresh", "access", {}};
+  std::atomic<bool> cancel{false};
+  static constexpr const char* kFolder = "%WinMyDocuments%My Games/Cloud Game/";
+
+  explicit SaveFixture(const char* name)
+      : base(std::filesystem::temp_directory_path() / ("playden-cloud-" + std::string(name) + "-" + std::to_string(::getpid()))),
+        location{kApp, (base / "game").string(), (base / "prefix").string(), (base / "state").string()},
+        docs(base / "prefix/drive_c/users/prospero/Documents/My Games/Cloud Game") {
+    std::filesystem::remove_all(base);
+    std::filesystem::create_directories(location.game_root);
+  }
+  ~SaveFixture() { std::filesystem::remove_all(base); }
+  std::filesystem::path Backup(const char* kind) const {
+    return base / "state/backup/1800000000" / kind / "prefix/drive_c/users/prospero/Documents/My Games/Cloud Game";
+  }
+  bool NoPartials() const {
+    for (const auto& entry : std::filesystem::recursive_directory_iterator(base))
+      if (entry.path().string().find(".playden-partial") != std::string::npos) return false;
+    return true;
+  }
+};
+
+std::vector<std::uint8_t> Large(std::size_t size, std::uint64_t seed) {
+  std::vector<std::uint8_t> data(size);
+  for (std::size_t at = 0; at < size; at += 8) {
+    seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+    const auto value = seed ^ (seed >> 29);
+    std::memcpy(data.data() + at, &value, std::min<std::size_t>(8, size - at));
+  }
+  return data;
+}
+
+bool Same(const std::filesystem::path& path, const std::vector<std::uint8_t>& data) {
+  const auto text = ReadText(path);
+  return text.size() == data.size() && std::memcmp(text.data(), data.data(), data.size()) == 0;
+}
+
+// #1541: large Cloud saves download and upload, in blocks: no part of a sync holds a save in memory whole, because the
+// console's heap can be as small as 128 MiB.
+void LargeCloudSavesSync() {
+  SaveFixture test("large");
+  const std::string folder = SaveFixture::kFolder;
+  const auto plain = Large(70 * 1024 * 1024, 1);
+  const auto zipped = Large(20 * 1024 * 1024 + 3, 2);
+  FakeCloud cloud;
+  cloud.files[folder + "plain.sav"] = {plain, 1'000, false};
+  cloud.files[folder + "zipped.sav"] = {zipped, 1'100, true};
+  int kept = 0;
+  auto hooks = cloud.Hooks();
+  hooks.keep_session = [&](std::uint32_t deadline_ms) {
+    CHECK(deadline_ms > 0);
+    ++kept;
+  };
+  CloudSync sync(hooks);
+  const auto check = [&] { return sync.Check(test.session, test.location, test.cancel); };
+  const auto apply = [&](const CloudPlan& plan, Resolution resolution = Resolution::kAutomatic) {
+    std::uint64_t last = 0;
+    g_largest_allocation = 0;
+    g_count_allocations = true;
+    auto outcome = sync.Apply(test.session, test.location, plan, resolution, true, test.cancel,
+                              [&](std::uint64_t done, std::uint64_t total) {
+                                CHECK(done >= last && done <= total);
+                                last = done;
+                              });
+    g_count_allocations = false;
+    if (g_largest_allocation > 1024 * 1024) std::fprintf(stderr, "allocated %zu bytes at once\n", g_largest_allocation.load());
+    CHECK(g_largest_allocation <= 1024 * 1024);
+    CHECK(test.NoPartials());
+    return outcome;
+  };
+  auto plan = check();
+  CHECK(plan.status == PlanStatus::kReady && plan.downloads == 2);
+  // A transfer that takes longer than the keep-alive interval keeps the Steam session open.
+  cloud.slow_download = folder + "plain.sav";
+  auto outcome = apply(plan);
+  if (!outcome.ok) std::fprintf(stderr, "apply: %s (%s)\n", outcome.message.c_str(), outcome.detail.c_str());
+  CHECK(outcome.ok && outcome.downloaded == 2 && kept >= 1);
+  cloud.slow_download.clear();
+  CHECK(Same(test.docs / "plain.sav", plain) && Same(test.docs / "zipped.sav", zipped));
+
+  // An upload of a large save replaces a large Cloud copy, which is backed up first.
+  const auto progress = Large(66 * 1024 * 1024, 3);
+  { std::ofstream(test.docs / "plain.sav", std::ios::binary).write(reinterpret_cast<const char*>(progress.data()), static_cast<std::streamsize>(progress.size())); }
+  outcome = apply(check(), Resolution::kUseLocal);
+  if (!outcome.ok) std::fprintf(stderr, "apply: %s (%s)\n", outcome.message.c_str(), outcome.detail.c_str());
+  CHECK(outcome.ok && outcome.uploaded == 1);
+  CHECK(cloud.files.at(folder + "plain.sav").data == progress && Same(test.Backup("cloud") / "plain.sav", plain));
+
+  // A download that stops part way (dropped, or canceled) replaces nothing here, and leaves no partial or damaged copy.
+  cloud.files[folder + "zipped.sav"] = {Bytes("newer"), 2'000, false};
+  ++cloud.change;
+  cloud.download_cut = true;
+  for (const auto error : {HttpError::kProtocolError, HttpError::kCanceled}) {
+    cloud.download_cut_error = error;
+    plan = check();
+    CHECK(plan.status == PlanStatus::kReady && plan.downloads == 1);
+    outcome = apply(plan);
+    CHECK(!outcome.ok && outcome.canceled == (error == HttpError::kCanceled));
+    CHECK(Same(test.docs / "zipped.sav", zipped) && !std::filesystem::exists(test.base / "state/cloud-damaged"));
+  }
+  cloud.download_cut = false;
+  // Neither does one whose local copy can't be backed up.
+  const auto blocked = test.base / "state/backup/1800000000/prefix";
+  std::filesystem::remove_all(blocked);
+  WriteText(blocked, "in the way");
+  outcome = apply(check());
+  CHECK(!outcome.ok && Same(test.docs / "zipped.sav", zipped));
+  std::filesystem::remove(blocked);
+  CHECK(apply(check()).ok && ReadText(test.docs / "zipped.sav") == "newer");
+
+  // An upload does not go on without a whole copy of what it replaces.
+  WriteText(test.docs / "plain.sav", "more progress");
+  plan = check();
+  CHECK(plan.status == PlanStatus::kReady && plan.uploads == 1);
+  cloud.download_cut = true;
+  cloud.download_cut_error = HttpError::kProtocolError;
+  CHECK(!apply(plan).ok && cloud.files.at(folder + "plain.sav").data == progress);
+  cloud.download_cut = false;
+  // A save that changes once the batch is open, to the same size or a smaller one, is not uploaded.
+  for (const char* text : {"changed again", "short"}) {
+    WriteText(test.docs / "plain.sav", "more progress");
+    plan = check();
+    cloud.on_begin_batch = [&] { WriteText(test.docs / "plain.sav", text); };
+    outcome = apply(plan);
+    CHECK(!outcome.ok && outcome.message == "A local save changed since the check. Check again.");
+    CHECK(cloud.files.at(folder + "plain.sav").data == progress);
+  }
+}
+
+// #1541: a save Playden can't sync is left alone on both sides, and the others still sync. Taken for missing, the
+// Cloud's copy would replace the one here.
+void SavesLeftOutStayAsTheyAre() {
+  SaveFixture test("left-out");
+  const std::string folder = SaveFixture::kFolder;
+  FakeCloud cloud;
+  cloud.files[folder + "huge-here.sav"] = {Bytes("small"), 1'000, false};
+  cloud.files[folder + "huge-cloud.sav"] = {Bytes("listed as huge"), 1'000, false};
+  cloud.files[folder + "locked.sav"] = {Bytes("older"), 1'000, false};
+  cloud.files[folder + "fine.sav"] = {Bytes("fine"), 1'000, false};
+  cloud.listed_sizes[folder + "huge-cloud.sav"] = kMaxRemoteFileBytes + 1;
+  WriteText(test.docs / "huge-here.sav", "");
+  std::filesystem::resize_file(test.docs / "huge-here.sav", kMaxRemoteFileBytes + 1);  // sparse
+  WriteText(test.docs / "locked.sav", "newer");
+  std::filesystem::permissions(test.docs / "locked.sav", std::filesystem::perms::none);
+  const bool locked = ::geteuid() != 0;  // root reads it anyway
+  CloudSync sync(cloud.Hooks());
+  for (const auto resolution : {Resolution::kUseCloud, Resolution::kUseLocal}) {
+    const auto plan = sync.Check(test.session, test.location, test.cancel);
+    if (locked)
+      CHECK(plan.left_out == "2 saves are too large to sync · 1 save here can't be read" &&
+            plan.message.find(plan.left_out) != std::string::npos);
+    const auto outcome = sync.Apply(test.session, test.location, plan, resolution, true, test.cancel);
+    if (!outcome.ok) std::fprintf(stderr, "apply: %s (%s)\n", outcome.message.c_str(), outcome.detail.c_str());
+    CHECK(outcome.ok && outcome.message.find(plan.left_out) != std::string::npos);
+    CHECK(ReadText(test.docs / "fine.sav") == "fine" && !std::filesystem::exists(test.docs / "huge-cloud.sav"));
+    CHECK(std::filesystem::file_size(test.docs / "huge-here.sav") == kMaxRemoteFileBytes + 1);
+    CHECK(cloud.files.size() == 4 && cloud.files.at(folder + "huge-here.sav").data == Bytes("small"));
+    if (!locked) break;
+  }
+  std::filesystem::permissions(test.docs / "locked.sav", std::filesystem::perms::owner_all);
+  if (locked) CHECK(ReadText(test.docs / "locked.sav") == "newer");
+}
+
+// What the check saw must still hold when a transfer replaces or removes a save, and a part of a save is never taken for
+// the whole of it.
+void ChangedSavesAreNotReplaced() {
+  SaveFixture test("changed");
+  const std::string folder = SaveFixture::kFolder;
+  constexpr const char* kChanged = "A local save changed since the check. Check again.";
+  FakeCloud cloud;
+  cloud.files[folder + "one.sav"] = {Bytes("cloud one"), 1'000, false};
+  cloud.files[folder + "two.sav"] = {Bytes("cloud two"), 1'000, true};
+  CloudSync sync(cloud.Hooks());
+  const auto check = [&] { return sync.Check(test.session, test.location, test.cancel); };
+  const auto apply = [&](const CloudPlan& plan, Resolution resolution) {
+    return sync.Apply(test.session, test.location, plan, resolution, true, test.cancel);
+  };
+  // A save that appears, or changes, before the download that would replace it.
+  auto plan = check();
+  CHECK(plan.downloads == 2);
+  WriteText(test.docs / "one.sav", "just played");
+  auto outcome = apply(plan, Resolution::kAutomatic);
+  CHECK(!outcome.ok && outcome.message == kChanged && ReadText(test.docs / "one.sav") == "just played");
+  plan = check();
+  WriteText(test.docs / "one.sav", "played more");
+  outcome = apply(plan, Resolution::kUseCloud);
+  CHECK(!outcome.ok && outcome.message == kChanged && ReadText(test.docs / "one.sav") == "played more");
+  std::filesystem::remove(test.docs / "one.sav");
+  CHECK(apply(check(), Resolution::kUseCloud).ok && ReadText(test.docs / "two.sav") == "cloud two");
+
+  // Deleted in the Cloud, changed here before the delete reaches this device; and one that can't be deleted.
+  auto one = cloud.files.at(folder + "one.sav");
+  cloud.files.erase(folder + "one.sav");
+  ++cloud.change;
+  plan = check();
+  WriteText(test.docs / "one.sav", "played more");
+  outcome = apply(plan, Resolution::kUseCloud);
+  CHECK(!outcome.ok && outcome.message == kChanged && ReadText(test.docs / "one.sav") == "played more");
+  WriteText(test.docs / "one.sav", "cloud one");
+  if (::geteuid() != 0) {
+    std::filesystem::permissions(test.docs, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+    outcome = apply(check(), Resolution::kUseCloud);
+    std::filesystem::permissions(test.docs, std::filesystem::perms::owner_all);
+    CHECK(!outcome.ok && outcome.removed_local == 0 && ReadText(test.docs / "one.sav") == "cloud one");
+  }
+  cloud.files[folder + "one.sav"] = one;
+  ++cloud.change;
+  CHECK(apply(check(), Resolution::kUseLocal).ok);
+
+  // Deleted here, and back before the delete reaches the Cloud.
+  std::filesystem::remove(test.docs / "one.sav");
+  plan = check();
+  WriteText(test.docs / "one.sav", "restored");
+  outcome = apply(plan, Resolution::kUseLocal);
+  CHECK(!outcome.ok && outcome.message == kChanged && cloud.files.contains(folder + "one.sav"));
+
+  // The copy an upload replaces arrives cut, plain or zipped, as if it were whole: nothing is replaced.
+  for (const char* name : {"one.sav", "two.sav"}) {
+    WriteText(test.docs / name, "new progress");
+    cloud.short_download = folder + name;
+    const auto before = cloud.files.at(folder + name).data;
+    outcome = apply(check(), Resolution::kUseLocal);
+    CHECK(!outcome.ok && outcome.detail.find("short body=") != std::string::npos);
+    CHECK(cloud.files.at(folder + name).data == before && !std::filesystem::exists(test.Backup("cloud-damaged")));
+    cloud.short_download.clear();
+  }
+
+  // Written to while it is sent, and put back before the end: the bytes Steam got are not the save.
+  const auto save = Large(300 * 1024, 9);
+  const auto write = [&](std::uint8_t last) {
+    std::fstream file(test.docs / "one.sav", std::ios::binary | std::ios::in | std::ios::out);
+    file.seekp(static_cast<std::streamoff>(save.size() - 1));
+    file.put(static_cast<char>(last));
+  };
+  { std::ofstream(test.docs / "one.sav", std::ios::binary).write(reinterpret_cast<const char*>(save.data()), static_cast<std::streamsize>(save.size())); }
+  const auto before = cloud.files.at(folder + "one.sav").data;
+  plan = check();
+  cloud.on_upload = [&](std::size_t at) {
+    if (at == 0) write(static_cast<std::uint8_t>(save.back() ^ 1));
+  };
+  cloud.after_upload = [&] { write(save.back()); };
+  outcome = apply(plan, Resolution::kUseLocal);
+  CHECK(!outcome.ok && outcome.message == kChanged && cloud.files.at(folder + "one.sav").data == before);
+  cloud.on_upload = nullptr;
+  cloud.after_upload = nullptr;
+  CHECK(apply(check(), Resolution::kUseLocal).ok && cloud.files.at(folder + "one.sav").data == save);
+}
+
+// Two rules for one folder: a file's Cloud name can't be told from here, but the Cloud's list gives it. The file here is
+// seen, not taken for missing.
+void AmbiguousNamesStillSeeTheLocalSave() {
+  SaveFixture test("ambiguous");
+  std::string text = kAppInfo;
+  const std::string mark = "\"4\" { \"root\" \"LinuxHome\"";
+  CHECK(text.find(mark) != std::string::npos);
+  text.insert(text.find(mark), "\"5\" { \"root\" \"WinSavedGames\" \"path\" \"Shared/x\" \"pattern\" \"*.sav\" }\n"
+                               "\"6\" { \"root\" \"WinAppDataLocalLow\" \"path\" \"x\" \"pattern\" \"*.sav\" }\n");
+  const std::string overrides = "\"rootoverrides\"\n\t\t{\n";
+  CHECK(text.find(overrides) != std::string::npos);
+  text.insert(text.find(overrides) + overrides.size(), "\"2\" { \"root\" \"WinAppDataLocalLow\" \"os\" \"Windows\" "
+                                                       "\"useinstead\" \"WinSavedGames\" \"addpath\" \"Shared\" }\n");
+  FakeCloud cloud;
+  cloud.app_info = text.c_str();
+  const std::string name = "%WinAppDataLocalLow%x/slot.sav";
+  const std::string path = "drive_c/users/prospero/Saved Games/Shared/x/slot.sav";
+  const SavePaths paths(BuildSaveMapping(ParseAppInfo(kApp, text)->cloud, kApp, kSteamId));
+  CHECK(paths.LocalFor(name) && paths.LocalFor(name)->path == path && !paths.RemoteFor(*paths.LocalFor(name)));
+  cloud.files[name] = {Bytes("from the Cloud"), 1'000, false};
+  WriteText(test.base / "prefix" / path, "played here");
+  CloudSync sync(cloud.Hooks());
+  const auto plan = sync.Check(test.session, test.location, test.cancel);
+  CHECK(plan.status == PlanStatus::kConflict && plan.conflicts == 1 && plan.downloads == 0);
+}
+
 // A game synced here before, uninstalled with its bottle and installed again, but not set up yet (#1395): its
 // Cloud saves are not deleted here, the bottle just isn't there. The check offers no choice (one that could not
 // be applied, and "Use this console's" would delete the Cloud copies); it waits until the game is set up.
@@ -898,7 +1270,8 @@ void QuickCheckAndIndex() {
   auto outcome = sync.Apply(session, location, plan, Resolution::kUseLocal, false, cancel,
                             [&](std::uint64_t done, std::uint64_t total) { steps.emplace_back(done, total); });
   CHECK(outcome.ok && outcome.uploaded == 1);
-  CHECK(steps.size() == 2 && steps.front().first == 0 && steps.back().first == 14 && steps.back().second == 14);
+  CHECK(steps.size() >= 2 && steps.front().first == 0 && steps.back().first == 14 && steps.back().second == 14 &&
+        std::is_sorted(steps.begin(), steps.end()));
   // The Apply refreshed the index: in step again.
   CHECK(sync.QuickCheck(session, {location}, cancel) == std::vector<Drift>{Drift::kUnchanged});
   // The web page's previous versions and temporary files beside a save are not saves.
@@ -1353,6 +1726,10 @@ int main() {
   ProfileSaveFoldersStayInUserFolder();
   SyncEndToEnd();
   DamagedCloudCopyDoesNotBlockUploads();
+  LargeCloudSavesSync();
+  SavesLeftOutStayAsTheyAre();
+  ChangedSavesAreNotReplaced();
+  AmbiguousNamesStillSeeTheLocalSave();
   ConflictReasonsMatchWhatApplyDoes();
   QuickCheckAndIndex();
   OnlineGameUsesClientSteamStorage();

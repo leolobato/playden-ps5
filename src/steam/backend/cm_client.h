@@ -326,6 +326,11 @@ class CmClient final : public AcquisitionSource {
   CmError WithServiceSession(const StoredSession& session, std::uint32_t deadline_ms, const std::atomic<bool>& cancel,
                              const std::function<CmError(const ServiceCall& call, std::uint64_t steam_id)>& work);
 
+  // From inside WithServiceSession's `work`, on its thread, while it does something long that is not a service call (a
+  // large transfer): answers Steam, sends the heartbeat when it is due, and gives the session another `deadline_ms`.
+  // Takes up to 100 ms. A session Steam closed meanwhile fails at the next service call.
+  void KeepServiceSession(std::uint32_t deadline_ms);
+
   // Where this client's last call stopped: the session open, or (FetchAppInfo) its PICS requests.
   // Cleared when a call starts. Read it from the thread that made the call.
   CmFailure last_failure() const { return last_failure_; }
@@ -369,6 +374,7 @@ class CmClient final : public AcquisitionSource {
   std::optional<cm::DeviceIdentity> device_;
   std::unique_ptr<HttpClient> http_;
   CmFailure last_failure_;
+  Session* service_session_ = nullptr;  // during WithServiceSession's work
 };
 
 // Adapts CM renewal to the auth worker: a refused CM logon means the credentials are gone; network

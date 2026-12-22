@@ -30,7 +30,7 @@ enum class HttpError {
   kResponseTooLarge,
   kResponseHeadersTooLarge,
   kProtocolError,
-  kSinkFailed,  // HttpRequest::body_sink returned false
+  kSinkFailed,  // HttpRequest::body_sink returned false, or body_source had no more bytes
 };
 
 const char* HttpErrorName(HttpError error);
@@ -41,6 +41,9 @@ inline constexpr std::size_t kMaxHttpResponseBytes = 16 * 1024 * 1024;
 inline constexpr std::size_t kMaxHttpManifestResponseBytes = 64 * 1024 * 1024;
 // A streamed body (HttpRequest::body_sink): its byte cap, the longest stall it may set, and its total deadline cap.
 inline constexpr std::size_t kMaxHttpStreamResponseBytes = 64 * 1024 * 1024;
+// A Steam Cloud save, streamed to or from a file (HttpRequest::cloud_save, body_source): Playden's own limit of 1 GiB
+// (cloud::kMaxRemoteFileBytes), with room for a zip that is a little larger than the save in it.
+inline constexpr std::uint64_t kMaxHttpCloudSaveBytes = (1024ULL + 16) * 1024 * 1024;
 // A streamed request's non-2xx body: the first this many bytes are kept, whatever max_response_bytes says.
 inline constexpr std::size_t kMaxHttpStreamErrorBodyBytes = 64 * 1024;
 inline constexpr std::uint32_t kMaxHttpStallTimeoutMs = 120'000;
@@ -74,6 +77,14 @@ struct HttpRequest {
   // - connect_timeout_ms 0 means stall_timeout_ms.
   std::function<bool(const std::uint8_t* data, std::size_t size)> body_sink;
   std::uint32_t stall_timeout_ms = 0;
+  // With a body_sink: a Steam Cloud save on its way to a file, so max_response_bytes may be up to kMaxHttpCloudSaveBytes.
+  bool cloud_save = false;
+  // POST and PUT only, instead of `body`: sends body_source_bytes (1..kMaxHttpCloudSaveBytes) read block by block. It
+  // puts up to `size` bytes at `data` and returns how many; 0 fails the request with kSinkFailed. The response is kept
+  // in HttpResponse::body. The rules for stall_timeout_ms (here: no byte taken and no answer), timeout_ms and
+  // connect_timeout_ms are those of a body_sink.
+  std::function<std::size_t(std::uint8_t* data, std::size_t size)> body_source;
+  std::uint64_t body_source_bytes = 0;
   // With a body_sink: the one 2xx status whose body may reach the sink (206 for a range request); 0: any 2xx. A server
   // that ignores Range answers 200 with the whole file: that body is then kept as an error's is, and the sink never
   // sees a byte of it.

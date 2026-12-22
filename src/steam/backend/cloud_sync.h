@@ -23,6 +23,8 @@ struct CloudHooks {
   std::function<std::optional<CloudSaveInfo>(const StoredSession&, std::uint32_t app_id, const std::atomic<bool>&,
                                              CmError* error)> app_info;
   std::function<HttpResponse(const HttpRequest&, const std::atomic<bool>&)> http;
+  // Optional: keeps the open session alive during long work between its calls, and restarts its deadline.
+  std::function<void(std::uint32_t deadline_ms)> keep_session;
   // Unix time for baselines and backup folder names.
   std::function<std::int64_t()> now;
   // Optional step markers for diagnosing failures on the console (no names or identifiers).
@@ -91,6 +93,8 @@ struct CloudPlan {
   std::string account_key;
   bool requires_account_confirmation = false;
   std::vector<Decision> decisions;
+  // "1 save is too large to sync" and the like: files on either side this sync does not touch (kUnavailable). Empty: none.
+  std::string left_out;
   std::size_t downloads = 0, uploads = 0, local_deletes = 0, remote_deletes = 0, conflicts = 0;
   // For the conflict dialog: what each side holds.
   std::size_t local_files = 0, remote_files = 0;
@@ -127,7 +131,7 @@ struct CloudOutcome {
 };
 
 inline constexpr std::size_t kMaxLocalSaveFiles = 10'000;
-inline constexpr std::uint64_t kMaxLocalSaveBytes = 512ULL * 1024 * 1024;
+inline constexpr std::uint64_t kMaxLocalSaveBytes = 8ULL * 1024 * 1024 * 1024;
 inline constexpr const char* kMachineName = "Playden";
 
 std::string AccountKey(std::uint64_t steam_id);

@@ -115,8 +115,7 @@ std::optional<RemoteFileList> DecodeChangelistResponse(const std::vector<std::ui
       case 2: file.state = RemoteState::kDeleted; break;
       default: return std::nullopt;
     }
-    if (file.state == RemoteState::kPresent &&
-        (!raw.has_raw_size || file.sha1.size() != 20 || file.raw_size > kMaxRemoteFileBytes))
+    if (file.state == RemoteState::kPresent && (!raw.has_raw_size || file.sha1.size() != 20))
       return std::nullopt;
     list.files.push_back(std::move(file));
   }

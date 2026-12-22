@@ -6,6 +6,7 @@
 #include "steam/backend/native_resolution_cache.h"
 
 #include <curl/curl.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <chrono>
@@ -33,7 +34,7 @@ CurlGlobal& GlobalCurl() {
 
 struct TransferBuffer {
   HttpResponse response;
-  std::size_t body_limit = 0;
+  std::uint64_t body_limit = 0;
   std::size_t header_bytes = 0;
   std::size_t header_count = 0;
   bool body_overflow = false;
@@ -51,6 +52,9 @@ struct TransferBuffer {
   Clock::time_point last_activity;
   bool sink_failed = false;
   bool canceled = false;
+  // HttpRequest::body_source, and what it still has to give.
+  const std::function<std::size_t(std::uint8_t*, std::size_t)>* source = nullptr;
+  std::uint64_t source_left = 0;
   bool error_body_cut = false;  // a non-2xx body reached kMaxHttpStreamErrorBodyBytes: stopped, status kept
 };
 
@@ -141,6 +145,32 @@ size_t StreamBody(TransferBuffer& transfer, const char* bytes, size_t size, size
   }
   transfer.streamed += length;
   // Stamped after the sink returns: time spent in the sink (a disk write) is not a network stall.
+  transfer.last_activity = Clock::now();
+  return length;
+}
+
+// Cloud saves move over one connection, often to a distant server. The console's default socket buffers hold about
+// 64 KiB, so that is all that can be under way at a time: 0.55 MB/s was measured. A system with a lower limit may refuse
+// a size instead of giving what it can.
+int EnlargeSocketBuffers(void*, curl_socket_t socket, curlsocktype) {
+  for (const int option : {SO_RCVBUF, SO_SNDBUF})
+    for (int wanted = 1024 * 1024; wanted > 64 * 1024; wanted /= 2)
+      if (::setsockopt(socket, SOL_SOCKET, option, &wanted, sizeof wanted) == 0) break;
+  return CURL_SOCKOPT_OK;
+}
+
+size_t ReadBody(char* bytes, size_t size, size_t count, void* context) {
+  auto& transfer = *static_cast<TransferBuffer*>(context);
+  std::size_t room = 0;
+  if (!MultiplyWithin(size, count, std::numeric_limits<std::size_t>::max(), room)) return CURL_READFUNC_ABORT;
+  room = static_cast<std::size_t>(std::min<std::uint64_t>(room, transfer.source_left));
+  if (room == 0) return 0;
+  const auto length = (*transfer.source)(reinterpret_cast<std::uint8_t*>(bytes), room);
+  if (length == 0 || length > room) {
+    transfer.sink_failed = true;
+    return CURL_READFUNC_ABORT;
+  }
+  transfer.source_left -= length;
   transfer.last_activity = Clock::now();
   return length;
 }
@@ -239,12 +269,23 @@ bool ValidUrl(const std::string& url, bool allow_plain_http) {
 bool ValidStreamRequest(const HttpRequest& request) {
   return request.method == HttpMethod::kGet && !request.depot_manifest && request.stall_timeout_ms != 0 &&
          request.stall_timeout_ms <= kMaxHttpStallTimeoutMs && request.timeout_ms <= kMaxHttpStreamTimeoutMs &&
-         request.max_response_bytes != 0 && request.max_response_bytes <= kMaxHttpStreamResponseBytes;
+         request.max_response_bytes != 0 && !request.body_source &&
+         request.max_response_bytes <= (request.cloud_save ? kMaxHttpCloudSaveBytes : kMaxHttpStreamResponseBytes);
+}
+
+bool ValidSourceRequest(const HttpRequest& request) {
+  return (request.method == HttpMethod::kPost || request.method == HttpMethod::kPut) && request.body.empty() &&
+         request.body_source_bytes != 0 && request.body_source_bytes <= kMaxHttpCloudSaveBytes &&
+         request.stall_timeout_ms != 0 && request.stall_timeout_ms <= kMaxHttpStallTimeoutMs &&
+         request.timeout_ms <= kMaxHttpStreamTimeoutMs && request.max_response_bytes != 0 &&
+         request.max_response_bytes <= kMaxHttpResponseBytes;
 }
 
 bool ValidRequest(const HttpRequest& request) {
   if (request.body_sink) {
     if (!ValidStreamRequest(request)) return false;
+  } else if (request.body_source) {
+    if (!ValidSourceRequest(request)) return false;
   } else if (request.timeout_ms == 0 || request.timeout_ms > kMaxHttpTimeoutMs || request.max_response_bytes == 0 ||
              request.max_response_bytes > (request.depot_manifest ? kMaxHttpManifestResponseBytes : kMaxHttpResponseBytes)) {
     return false;
@@ -343,7 +384,7 @@ class HttpClient::Impl {
     if (!ValidRequest(request)) return {HttpError::kInvalidRequest, 0, {}, {}};
     const auto request_start = Clock::now();
     // A streamed request may have no total deadline (timeout_ms 0); a stall limit bounds it instead.
-    const bool streaming = static_cast<bool>(request.body_sink);
+    const bool streaming = request.body_sink || request.body_source;
     const bool has_deadline = request.timeout_ms != 0;
     const auto deadline = has_deadline ? request_start + std::chrono::milliseconds(request.timeout_ms)
                                        : Clock::time_point::max();
@@ -359,7 +400,11 @@ class HttpClient::Impl {
     auto transfer_buffer = std::make_unique<TransferBuffer>();
     auto& transfer = *transfer_buffer;
     transfer.body_limit = request.max_response_bytes;
-    if (streaming) {
+    if (request.body_source) {
+      transfer.source = &request.body_source;
+      transfer.source_left = request.body_source_bytes;
+    }
+    if (request.body_sink) {
       transfer.sink = &request.body_sink;
       transfer.sink_status = request.sink_status;
       if (!request.sink_range.empty()) transfer.sink_range = &request.sink_range;
@@ -378,7 +423,7 @@ class HttpClient::Impl {
       if (!appended) goto cleanup;
       request_headers = appended;
     }
-    if (request.method == HttpMethod::kPut) {
+    if (request.method == HttpMethod::kPut || request.body_source) {
       // A signed upload carries exactly the headers it was given: drop curl's form Content-Type and
       // the Expect: 100-continue handshake unless the caller set them.
       bool has_content_type = false;
@@ -406,6 +451,7 @@ class HttpClient::Impl {
     PLAYDEN_SETOPT(CURLOPT_REDIR_PROTOCOLS_STR, "https");
     PLAYDEN_SETOPT(CURLOPT_NOSIGNAL, 1L);
     PLAYDEN_SETOPT(CURLOPT_TCP_KEEPALIVE, 1L);
+    if (request.cloud_save || request.body_source) PLAYDEN_SETOPT(CURLOPT_SOCKOPTFUNCTION, EnlargeSocketBuffers);
     if (request.method != HttpMethod::kGet) {
       PLAYDEN_SETOPT(CURLOPT_FRESH_CONNECT, 1L);
       PLAYDEN_SETOPT(CURLOPT_FORBID_REUSE, 1L);
@@ -418,10 +464,15 @@ class HttpClient::Impl {
     if (request.method == HttpMethod::kPost || request.method == HttpMethod::kPut) {
       PLAYDEN_SETOPT(CURLOPT_POST, 1L);
       if (request.method == HttpMethod::kPut) PLAYDEN_SETOPT(CURLOPT_CUSTOMREQUEST, "PUT");
-      PLAYDEN_SETOPT(CURLOPT_POSTFIELDS,
-                     request.body.empty() ? "" : reinterpret_cast<const char*>(request.body.data()));
+      if (request.body_source) {
+        PLAYDEN_SETOPT(CURLOPT_READFUNCTION, ReadBody);
+        PLAYDEN_SETOPT(CURLOPT_READDATA, &transfer);
+      } else {
+        PLAYDEN_SETOPT(CURLOPT_POSTFIELDS,
+                       request.body.empty() ? "" : reinterpret_cast<const char*>(request.body.data()));
+      }
       PLAYDEN_SETOPT(CURLOPT_POSTFIELDSIZE_LARGE,
-                     static_cast<curl_off_t>(request.body.size()));
+                     static_cast<curl_off_t>(request.body_source ? request.body_source_bytes : request.body.size()));
     } else {
       PLAYDEN_SETOPT(CURLOPT_HTTPGET, 1L);
       if (request.method == HttpMethod::kDelete) PLAYDEN_SETOPT(CURLOPT_CUSTOMREQUEST, "DELETE");
@@ -539,6 +590,10 @@ class HttpClient::Impl {
     curl_slist_free_all(request_headers);
     canceled = canceled || transfer.canceled;
     transfer.response.error = MapError(result, transfer, canceled);
+    // Accepted before the whole body_source was sent: the server can't have all of it.
+    if (transfer.response.ok() && transfer.source_left != 0 && transfer.response.status_code >= 200 &&
+        transfer.response.status_code < 300)
+      transfer.response.error = HttpError::kProtocolError;
     if (!transfer.response.ok()) {
       transfer.response.transport_code = result == CURLE_OK ? 0 : static_cast<int>(result);
       // Clearing both caches covers transport failure and abandonment before curl consumes

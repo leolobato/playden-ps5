@@ -182,12 +182,13 @@ add_library(playden_steam_cm STATIC
     "${CMAKE_SOURCE_DIR}/src/steam/backend/cloud_messages.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/cloud_mapping.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/cloud_sync.cpp"
+    "${CMAKE_SOURCE_DIR}/src/steam/backend/zip_file.cpp"
     "${CMAKE_SOURCE_DIR}/src/steam/backend/steam_cloud_runner.cpp")
 target_include_directories(playden_steam_cm PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_steam_cm PUBLIC cxx_std_17)
 target_link_libraries(playden_steam_cm PUBLIC
     playden_steam_http playden_steam_protocol playden_steam_cm_codec playden_depot_codec playden_steam_core
-    playden_runtime_steamworks)
+    playden_runtime_steamworks playden_miniz)
 if(PLAYDEN_PLATFORM_PS5)
     target_compile_definitions(playden_steam_cm PRIVATE PLAYDEN_PLATFORM_PS5=1)
     target_compile_options(playden_steam_cm PRIVATE -fno-exceptions -fno-rtti)
@@ -407,6 +408,9 @@ function(playden_register_steam_backend_tests)
         target_link_libraries(steam_cloud_test PRIVATE playden_steam_cm)
         target_compile_features(steam_cloud_test PRIVATE cxx_std_20)
         add_test(NAME steam_cloud COMMAND steam_cloud_test)
+        add_executable(steam_zip_file_test "${CMAKE_SOURCE_DIR}/tests/steam_zip_file_test.cpp")
+        target_link_libraries(steam_zip_file_test PRIVATE playden_steam_cm)
+        add_test(NAME steam_zip_file COMMAND steam_zip_file_test)
         add_executable(cdn_client_test "${CMAKE_SOURCE_DIR}/tests/cdn_client_test.cpp")
         target_link_libraries(cdn_client_test PRIVATE playden_steam_cm)
         add_test(NAME cdn_client COMMAND cdn_client_test)

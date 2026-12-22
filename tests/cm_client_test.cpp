@@ -652,6 +652,29 @@ void HeartbeatIsSentOnTheServerInterval() {
   assert(heartbeat);
 }
 
+// #1541: a long transfer inside a service session sends the heartbeats Steam expects, and the call after it still has
+// time, although the transfer outlasted the session's deadline.
+void KeepServiceSessionOutlastsItsDeadline() {
+  auto script = std::make_shared<Script>();
+  script->on_logon = {ServerFrame(cm::kEMsgClientLogOnResponse, LogonResponseBody(1, 1))};
+  script->on_service = {ServerFrame(cm::kEMsgServiceMethodResponse, {}, std::nullopt, 1)};
+  auto client = MakeClient(script);
+  client.KeepServiceSession(1000);  // no session: nothing happens
+  std::atomic<bool> cancel{false};
+  const auto result = client.WithServiceSession(Session(), 1000, cancel, [&](const CmClient::ServiceCall& call, std::uint64_t) {
+    for (int i = 0; i < 5; ++i) {
+      std::this_thread::sleep_for(300ms);
+      client.KeepServiceSession(1000);
+    }
+    std::vector<std::uint8_t> reply;
+    return call("Cloud.Ping#1", {}, &reply, nullptr);
+  });
+  assert(result == CmError::kNone);
+  std::lock_guard<std::mutex> lock(script->mutex);
+  assert(std::any_of(script->sent.begin(), script->sent.end(),
+                     [](const cm::Frame& frame) { return frame.emsg == cm::kEMsgClientHeartBeat; }));
+}
+
 void MissingSessionOrEndpointsFailEarly() {
   auto script = HappyScript();
   auto client = MakeClient(script);
@@ -1866,6 +1889,7 @@ int main(int argc, char** argv) {
   ResetCmBackoff();
   AcquisitionDatesFromGzipMultiLicensesAndMultipartPics();
   PackageZeroCounts();
+  KeepServiceSessionOutlastsItsDeadline();
   ResetCmBackoff();
   BorrowedLicensesAreShared();
   LicenseWithoutOwnerIsLogged();

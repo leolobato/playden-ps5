@@ -567,6 +567,13 @@ class CmClient::Session {
   // means the session is still fine.
   CmError Idle() { return WaitFor([] { return false; }); }
 
+  // One short idle turn, then the call goes on with a new deadline.
+  void KeepAlive(Clock::time_point deadline) {
+    deadline_ = Clock::now() + std::chrono::milliseconds(100);
+    Idle();
+    deadline_ = deadline;
+  }
+
   // The shared session only, with online-steam: keeps the friends list Steam pushes after logon and asks
   // for the friends' persona states. Set before the logon.
   void EnableFriends() { friends_enabled_ = true; }
@@ -1426,9 +1433,15 @@ CmError CmClient::WithServiceSession(const StoredSession& stored, std::uint32_t 
     if (eresult) *eresult = session->last_eresult();
     return error;
   };
+  service_session_ = session;
   const auto result = work(call, session->steam_id());
+  service_session_ = nullptr;
   Release(&lease, result);
   return result;
+}
+
+void CmClient::KeepServiceSession(std::uint32_t deadline_ms) {
+  if (service_session_) service_session_->KeepAlive(Clock::now() + std::chrono::milliseconds(deadline_ms));
 }
 
 AppInfoBuffers CmClient::FetchAppInfo(const StoredSession& stored,
