@@ -244,8 +244,8 @@ std::vector<SettingDefinition> BuildCatalogue() {
                         "xinput"));
   {
     auto usb = Choice("usb_controllers", "USB controllers",
-                      "Connect USB controllers before starting the game. Restart after reconnecting. Joysticks "
-                      "and other HID devices don’t reach games that only read Xbox controllers (XInput).",
+                      "Connect USB controllers and turn them on before starting the game. Restart after reconnecting. "
+                      "Joysticks and other HID devices don’t reach games that only read Xbox controllers (XInput).",
                       "", G::kControls,
                       {{"off", "Off", "Leave USB controllers with the PS5."},
                        {"on", "On", "Read up to four compatible devices. PS5 pads and some third-party gamepads are skipped."}},
