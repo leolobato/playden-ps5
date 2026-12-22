@@ -228,7 +228,7 @@
     "purpose": "Read-only native installed-title inventory; no native database writes"
   },
   "kit_radv": {
-    "ps5_mesa_revision": "29821c8c33f96b81ceebc9b9e9e719daff160370",
+    "ps5_mesa_revision": "e9b8b93203c171494853d0f98063f09f04ac5e50",
     "ps5_mesa_url": "https://github.com/leolobato/PS5_Mesa.git",
     "ps5_vulkan_revision": "8aee3af",
     "ps5_vulkan_url": "https://github.com/mpereiraesaa/PS5_Vulkan.git",
@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.48, installed as playden-kit. Kit 0.47 with Wine and the any-title shell of prospero-win 2692c7d; RADV from PS5_Mesa 29821c8 and Zink from PS5_Mesa 542a959c are 0.47's. Wine 1059 emulates more instructions through a watched page's alias and no longer reads execute-only code (Steam CEG watchpoints: Duke Nukem Forever). 1073 reads read-only file views in on demand instead of whole when mapped, so Path of Exile 2 loads an area without running the direct memory pool out. 1074 logs why a USB controller is skipped and forwards boot-interface radios and PS3 instruments; 1076 and 1077 pass wired Xbox 360 USB controllers through as title controllers with their XInput subtype. 1075 lets advapi32 keep credentials without a mount manager, so Xbox Live sign-ins last. DXVK (v2.6.2-fence-fix.2) is unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "35f59562df711d7ed5fba87b8ab0fac0b0ee8d204dd8b85f6935da2a681047d6",
-    "files_sha256": "d23971698d4b5058fd229442208650d931c531352cb19a9207485ae68c6ea7a7",
+    "status": "Kit 0.49, installed as playden-kit. Kit 0.48 with RADV from PS5_Mesa e9b8b93; Wine and the any-title shell of prospero-win 2692c7d and Zink from PS5_Mesa 542a959c are 0.48's. RADV keeps sparse buffers with nothing bound off the CPU page tables once the driver needs more than 10,240 of the about 16,380 a title gets, so FINAL FANTASY VII REBIRTH no longer runs out of them and closes. DXVK (v2.6.2-fence-fix.2) is unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "5f01be263794f45d6b443b981d6b54652ab6f7dee6b9a810e122835790f7f12e",
+    "files_sha256": "6166c87af49b479148d8f81981b544f67888318dd5bbf630e5c8fd8b7306a214",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -289,8 +289,8 @@
       "wow64_i386"
     ],
     "wrapper_revision": "2692c7db5ccd39f1698cdf112faa1285abafbda8",
-    "runtime_artifact_revision": "2692c7d-kit-0.48",
-    "runtime_inventory_source": "Kit 0.48: staged by kits/kit-0.48/stage.py in the kit archive: kit 0.47 with the modules that differ in a release cross build of 2692c7d with RADV from PS5_Mesa 29821c8 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-048-1): i386/x86_64 advapi32.dll, xinput1_1.dll, xinput1_2.dll, xinput1_3.dll, xinput1_4.dll and xinputuap.dll, and x86_64 ntdll.prx, winebus.prx and xinput1_3.prx; PE modules compared with kit 0.47's own cross build of 10cd518 (wine-ps5-047-2). The any-title shell is a clean build of 2692c7d with kit 0.47's Lapy helper; its Zink files, template bottle, Wine Mono and the built-in recipe are kit 0.47's.",
+    "runtime_artifact_revision": "2692c7d-kit-0.49",
+    "runtime_inventory_source": "Kit 0.49: staged by kits/kit-0.49/stage.py in the kit archive: kit 0.48 with the one module that differs in a release cross build of 2692c7d with RADV from PS5_Mesa e9b8b93 and FreeType 2.15.0 (scripts/build-kit-cross.sh --no-reuse, kit-h/work/wine-ps5-049-1): x86_64 libvulkan.prx; PE modules compared with kit 0.48's own cross build of 2692c7d (wine-ps5-048-1). The any-title shell, its Zink files, the template bottle, Wine Mono and the built-in recipe are kit 0.48's.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
