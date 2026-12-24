@@ -4150,12 +4150,17 @@ class Render::Impl
                                                 Compatibility::Untested : rating->second;
         const bool installed = installation != nullptr && installation->installed_bytes > 0;
         // One size for a game: what it takes on the drive (installed, or the install estimate).
+        std::optional<std::uint64_t> scanned_bytes;  // an imported game playing in place: its folder's size
+        for (const auto &candidate : state.import_candidates)
+            if (candidate.imported == game->id && candidate.total_bytes > 0)
+                scanned_bytes = candidate.total_bytes;
         // Not installed: as the Install button says it, what the install sheet will say.
         const auto install_row = std::find_if(view.rows.begin(), view.rows.end(), [](const ViewRow &row) { return row.key == "details-install"; });
         const auto bare_bytes = uninstalled_size(*game, state.jobs);
         const std::string size = installed ? short_size(installation->installed_bytes) :
             install_row != view.rows.end() && !install_row->value.empty() && install_row->value != "Size unknown" ? install_row->value :
-            bare_bytes ? short_size(*bare_bytes) : std::string("Unknown");
+            bare_bytes ? short_size(*bare_bytes) :
+            scanned_bytes ? short_size(*scanned_bytes) : std::string("Unknown");
         // Played from its Home tile, or for less than a minute: when is known, not for how long, so no Playtime (#446).
         const bool timed = game->playtime_minutes && *game->playtime_minutes > 0;
         const bool show_playtime = timed || !game->played_here;

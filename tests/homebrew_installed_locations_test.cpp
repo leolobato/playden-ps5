@@ -681,12 +681,18 @@ void ImportedGamePlaysInPlace() {
                  const std::function<void(const std::function<bool()>&)>& tick_until) {
     // The three folders on the drive are candidates: Rally with its game first and the redistributable
     // flagged, and the two whose names the PS5 can't play from.
+    // Their sizes follow, a folder at a time.
+    tick_until([&] {
+      const auto& found = model.state().import_candidates;
+      return std::all_of(found.begin(), found.end(), [](const hb::LiveImportCandidate& c) { return c.total_bytes > 0; });
+    });
     const auto& candidates = model.state().import_candidates;
     const auto rally = std::find_if(candidates.begin(), candidates.end(), [](const hb::LiveImportCandidate& c) { return c.title == "Rally"; });
     CHECK(rally != candidates.end() && rally->volume_id == "usb0" && rally->folder == "playden/import/Rally");
     CHECK(rally->ascii_ok && !rally->imported.valid() && rally->programs.size() == 2);
     CHECK(rally->programs[0].path == "Bin/x64/Shipping/Win64/Release/Rally.exe" && !rally->programs[0].helper && rally->programs[1].helper);
     CHECK(rally->gap == hb::ImportScanGap::None);
+    CHECK(rally->total_bytes == 2 * pe.size() + 4096 + 4);  // both programs and data.pak
     const auto cafe = std::find_if(candidates.begin(), candidates.end(),
                                    [](const hb::LiveImportCandidate& c) { return c.folder == "playden/import/Caf\xc3\xa9"; });
     CHECK(cafe != candidates.end() && !cafe->ascii_ok);

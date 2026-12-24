@@ -254,8 +254,14 @@ void LocalLibrarySource::Run() {
     Job job;
     {
       std::unique_lock<std::mutex> lock(mutex_);
-      wake_.wait(lock, [this] { return stopping_ || !pending_.empty(); });
+      wake_.wait(lock, [this] { return stopping_ || !pending_.empty() || measured_ < candidates_.size(); });
       if (stopping_) return;
+      // Sizes are measured a folder at a time, when nothing else waits.
+      if (pending_.empty()) {
+        lock.unlock();
+        MeasureNext();
+        continue;
+      }
       // A scan can take a while on a full drive: library loads, adds and removes go first.
       auto next = std::find_if(pending_.begin(), pending_.end(), [](const Job& waiting) {
         return waiting.command != Command::kScan && waiting.command != Command::kCheckVolumes;
@@ -658,6 +664,22 @@ void LocalLibrarySource::Scan() {
   }
   Log("import scan candidates=" + std::to_string(candidates.size()));
   candidates_ = std::move(candidates);
+  measured_ = 0;
+}
+
+// The copy plan's walk opens every file, so it isn't part of the search: the rows show first.
+void LocalLibrarySource::MeasureNext() {
+  auto& candidate = candidates_[measured_++];
+  if (candidate.programs.empty()) return;  // can't be added: no size to show
+  const auto started = std::chrono::steady_clock::now();
+  const auto build = BuildCopyPlan(HostPath(candidate.path));
+  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
+  Log("import measure folder=" + candidate.path +
+      (build.ok ? " bytes=" + std::to_string(build.plan.total) : " failed: " + build.failure) +
+      " ms=" + std::to_string(elapsed.count()));
+  if (!build.ok) return;
+  candidate.total_bytes = build.plan.total;
+  Project();
 }
 
 void LocalLibrarySource::Project() {

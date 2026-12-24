@@ -222,6 +222,29 @@ struct Fixture {
   }
 };
 
+// The Import sheet's sizes follow the search: what a copy of each folder takes, none for a folder a copy refuses.
+void CandidatesAreMeasured() {
+  Fixture fixture;
+  const auto linked = fixture.root / "mnt/usb0/playden/import/Linked";
+  Write(linked / "Game.exe", "MZ");
+  fs::create_symlink("Game.exe", linked / "again.lnk");
+  fixture.Start();
+  const auto size = [&](const std::string& folder) -> std::uint64_t {
+    for (const auto& candidate : fixture.local->Snapshot()->candidates)
+      if (candidate.folder == "playden/import/" + folder) return candidate.total_bytes;
+    return 0;
+  };
+  WaitFor([&] {
+    return size("Rally") > 0 && fixture.Logged("import measure folder=/mnt/usb0/playden/import/Linked failed: ");
+  }, "the folders' sizes");
+  const auto before = size("Rally");
+  CHECK(before == BuildCopyPlan(fixture.source.string()).plan.total && size("Linked") == 0);
+  // Look for games measures again.
+  Write(fixture.source / "data/added.pak", "more");
+  fixture.local->LookForGames();
+  WaitFor([&] { return size("Rally") == before + 4; }, "the size after another look");
+}
+
 void PlanLeavesOutTheWebPagesTemporaryFiles() {
   Fixture fixture;
   const auto base = fixture.source / "saves";
@@ -1206,6 +1229,7 @@ void DropFolderCopyFreesTheDropFolder() {
 int main() {
   UsbDriveChangesPlaces();
   PlanCoversTheTree();
+  CandidatesAreMeasured();
   PlanLeavesOutTheWebPagesTemporaryFiles();
   LinksAreRefused();
   CopiesIntoPlayden();
