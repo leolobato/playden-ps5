@@ -57,7 +57,7 @@ unpack_sdk() {
 
 unpack_sdk "$deps/ps5-payload-sdk" "$(lock ps5_payload_sdk url)" "$(lock ps5_payload_sdk sha256)" \
     "ps5-payload-sdk-$(lock ps5_payload_sdk version).zip"
-# The Lapy helper is built against the older SDK its foundation pins.
+# The Lapy helper has its own SDK pin, so it can stay on another release than the rest.
 unpack_sdk "$deps/ps5-payload-sdk-helper" "$(lock prospero_launcher_helper payload_sdk url)" \
     "$(lock prospero_launcher_helper payload_sdk sha256)" \
     "ps5-payload-sdk-$(lock prospero_launcher_helper payload_sdk version).zip"

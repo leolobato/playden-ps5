@@ -116,7 +116,7 @@ You need:
   | --- | --- | --- |
   | [kstuff](https://github.com/EchoStretch/kstuff-lite) | kstuff-lite 1.11 | Required: without it every title fails with CE-100008-9. Denuvo games need [kstuff-ng with Syscall User Dispatch](https://github.com/EchoStretch/kstuff-ng/pull/9) (EchoStretch/kstuff-ng#9, not merged yet). |
   | [ShadowMountPlus](https://github.com/drakmor/ShadowMountPlus) | v1.7beta12 (v1.7-beta5fix1 also works) | Registers folder titles under `/data/homebrew`. |
-  | [elfldr](https://github.com/ps5-payload-dev/elfldr) | v0.26 | ELF loader on port 9021; runs the root helper. |
+  | [elfldr](https://github.com/ps5-payload-dev/elfldr) | v0.26 | ELF loader on port 9021; runs the root helper. It stops at firmware 13.60: 14.00 and 14.10 need v0.27, 14.20 and 14.22 v0.28 (not tested). |
   | [zftpd](https://github.com/seregonwar/zftpd) | 1.6.0 | FTP on port 2120; the console tools use it. |
   | [ps5-web-file-manager](https://github.com/owendswang/ps5-web-file-manager) | v1.9 | Port 8888; useful for recovery. |
 - The Mac and the PS5 on the same network. Pass the PS5's address to the console tools with `--host <PS5 IP>`.
