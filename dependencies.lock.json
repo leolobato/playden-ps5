@@ -1,8 +1,8 @@
 {
   "ps5_payload_sdk": {
-    "version": "v0.43",
-    "url": "https://github.com/ps5-payload-dev/sdk/releases/download/v0.43/ps5-payload-sdk.zip",
-    "sha256": "a9cc9929f21b2b2c5d5b309f3bab4997067c45281c0622cf4838b1aecba66fcb"
+    "version": "v0.45",
+    "url": "https://github.com/ps5-payload-dev/sdk/releases/download/v0.45/ps5-payload-sdk.zip",
+    "sha256": "5fac64093d0e3e69f2584ce7935f24f703f622d9681f1495c85b9f00d1291a2c"
   },
   "prospero_launcher_helper": {
     "base_revision": "b48b7d7236eca25c7b9dfd6c040c763ae05dde80",
@@ -10,17 +10,17 @@
     "foundation_revision": "9c0b994a048521af6fb84c73ded364504fe250e9",
     "protocol_sha256": "bb02c4aa814eaba7a7a423a31b29ff41f786212c2953678cf29434e85fa0f869",
     "variants": {
-      "FAKE77031": "910f12157ea9ddcb3fd1c84864b02a0eee95d33133bafdf9058426f66d3dd316"
+      "FAKE77031": "d2e33fbf254a3432d6ccd47d3b9e47f66676fb79838cfb60ae0cbe967add0fc3"
     },
     "payload_sdk": {
-      "version": "v0.42",
-      "url": "https://github.com/ps5-payload-dev/sdk/releases/download/v0.42/ps5-payload-sdk.zip",
-      "sha256": "8cfbc7cd5811e719eb4f0c47eea668d3dc7b40bc8ab11c4a5031d40c23ec02da"
+      "version": "v0.45",
+      "url": "https://github.com/ps5-payload-dev/sdk/releases/download/v0.45/ps5-payload-sdk.zip",
+      "sha256": "5fac64093d0e3e69f2584ce7935f24f703f622d9681f1495c85b9f00d1291a2c"
     },
     "source": "third_party/PS5-Lapy-JB-Daemon submodule, fork branch main at owned_title_revision; build with scripts/build-lapy-helper.sh"
   },
   "title_remover": {
-    "sha256": "9a334f2d45b1c72d859e6e4394b37aef229937a6278b8d5ca1af60e37d55b3b0",
+    "sha256": "50f46e7c8c6143584054b24e6b0b6aa6c07fb13277cdbf76c8c4ce1ef672dc46",
     "payload_sdk": "ps5_payload_sdk",
     "source": "tools/title-remover/main.c; build with scripts/build-title-remover.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021)"
   },
@@ -34,7 +34,7 @@
     "purpose": "Reads release zips for Playden's self-update; writing APIs left out"
   },
   "self_update_relaunch": {
-    "sha256": "e32c635cca2d67b0a94b388e17711748c9f4955238a02914135b432d529396e2",
+    "sha256": "163825de77bbf0115b0eeebc418f67b6cb7f61e60fed7d64c0052a75762fb055",
     "payload_sdk": "ps5_payload_sdk",
     "source": "tools/self-update-relaunch/main.c; build with scripts/build-self-update-relaunch.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 when it quits to finish an update)"
   },
