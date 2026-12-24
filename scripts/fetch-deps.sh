@@ -55,12 +55,23 @@ unpack_sdk() {
     echo "Ready: $target"
 }
 
+# overlay_crt1 <sdk directory>: the SDK release stops at firmware 14.22; this crt1.o also knows 14.23.
+# Checked on every run, so an SDK unpacked before the overlay gets it too.
+overlay_crt1() {
+    local source="$root/third_party/ps5-payload-sdk-crt1-14.23/crt1.o" target="$1/target/lib/crt1.o" expected
+    expected=$(lock ps5_payload_sdk_crt1 sha256)
+    [[ $(sha256 "$source") == "$expected" ]] || { echo "crt1.o hash mismatch" >&2; exit 1; }
+    cmp -s "$source" "$target" || cp "$source" "$target"
+}
+
 unpack_sdk "$deps/ps5-payload-sdk" "$(lock ps5_payload_sdk url)" "$(lock ps5_payload_sdk sha256)" \
     "ps5-payload-sdk-$(lock ps5_payload_sdk version).zip"
+overlay_crt1 "$deps/ps5-payload-sdk"
 # The Lapy helper has its own SDK pin, so it can stay on another release than the rest.
 unpack_sdk "$deps/ps5-payload-sdk-helper" "$(lock prospero_launcher_helper payload_sdk url)" \
     "$(lock prospero_launcher_helper payload_sdk sha256)" \
     "ps5-payload-sdk-$(lock prospero_launcher_helper payload_sdk version).zip"
+overlay_crt1 "$deps/ps5-payload-sdk-helper"
 
 gl_version=$(lock ps5_opengl version)
 gl_sha=$(lock ps5_opengl sdk_sha256)
