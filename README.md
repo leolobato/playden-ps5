@@ -130,8 +130,9 @@ you sign in:
 
 ## Requirements
 
-- **A jailbroken PS5** (for example with the WebKit autoloader). We test on firmware 13.60. Playden does not block
-  other firmware versions, but they are untested. Please give your firmware in a test report.
+- **A jailbroken PS5** (for example with the WebKit autoloader). I test on firmware 13.60. Playden does not block
+  other firmware versions, and players run it on others. Firmware 14.00 to 14.42 needs Playden 0.14.0-beta.9 or newer:
+  a player confirmed 14.00, the newer ones are not confirmed yet. Please give your firmware in a test report.
 - **These payloads loaded after each boot:**
   - [kstuff](https://github.com/EchoStretch/kstuff-lite) — required. Without it, every game fails with error
     CE-100008-9. Denuvo games also need [kstuff-ng with Syscall User Dispatch](https://github.com/EchoStretch/kstuff-ng/pull/9) instead.

@@ -109,7 +109,8 @@ Epic library (`MakeEpicServices` returns none).
 
 You need:
 
-- A jailbroken PS5 (for example with the WebKit autoloader). We test on firmware 13.60; other versions are untested.
+- A jailbroken PS5 (for example with the WebKit autoloader). We test on firmware 13.60. The helpers also know
+  firmware 14.00 to 14.42; a player confirmed 14.00.
 - These payloads loaded after each boot. The versions are the ones we test with:
 
   | Payload | Version | What it is for |
