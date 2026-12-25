@@ -1,8 +1,8 @@
 {
   "ps5_payload_sdk": {
-    "version": "v0.50",
-    "url": "https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip",
-    "sha256": "2993a69e52fea04a32bf1753318fc60b3f918ab635bdf946870e7d1849557bb2"
+    "version": "master-dfcd88c5",
+    "url": "https://github.com/leolobato/ps5-opengl/releases/download/build-inputs/ps5-payload-sdk-master-dfcd88c5.zip",
+    "sha256": "523c315edfd47edbd8d96c50f144cb056406182a14b0efd588a301384a958f77"
   },
   "prospero_launcher_helper": {
     "base_revision": "b48b7d7236eca25c7b9dfd6c040c763ae05dde80",
@@ -10,17 +10,17 @@
     "foundation_revision": "9c0b994a048521af6fb84c73ded364504fe250e9",
     "protocol_sha256": "bb02c4aa814eaba7a7a423a31b29ff41f786212c2953678cf29434e85fa0f869",
     "variants": {
-      "FAKE77031": "7333f035c60471f2a6e016b35fb4faf865b4b682424707b78702ef092db45cd0"
+      "FAKE77031": "51b8a072a6d9741580ab1662ddaac64107d02b52abd3889177218c29280ed58d"
     },
     "payload_sdk": {
-      "version": "v0.50",
-      "url": "https://github.com/ps5-payload-dev/sdk/releases/download/v0.50/ps5-payload-sdk.zip",
-      "sha256": "2993a69e52fea04a32bf1753318fc60b3f918ab635bdf946870e7d1849557bb2"
+      "version": "master-dfcd88c5",
+      "url": "https://github.com/leolobato/ps5-opengl/releases/download/build-inputs/ps5-payload-sdk-master-dfcd88c5.zip",
+      "sha256": "523c315edfd47edbd8d96c50f144cb056406182a14b0efd588a301384a958f77"
     },
     "source": "third_party/PS5-Lapy-JB-Daemon submodule, fork branch main at owned_title_revision; build with scripts/build-lapy-helper.sh"
   },
   "title_remover": {
-    "sha256": "ee31bfe8da41da58264931477052a164e5ec43f11b3a705468f4acb8f67fa2a1",
+    "sha256": "6c8dbb0356388143be9595c00b53ff0a2595a0319323712e7feea44cd7bc3957",
     "payload_sdk": "ps5_payload_sdk",
     "source": "tools/title-remover/main.c; build with scripts/build-title-remover.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021)"
   },
@@ -34,7 +34,7 @@
     "purpose": "Reads release zips for Playden's self-update; writing APIs left out"
   },
   "self_update_relaunch": {
-    "sha256": "dad106038dffb60a6f67a9764396fa2b4a58c60840591bbab10637633fe7d5fd",
+    "sha256": "84de15e21df907133afa93103e4e8078a716456880c39bd41c9d1e3007fda741",
     "payload_sdk": "ps5_payload_sdk",
     "source": "tools/self-update-relaunch/main.c; build with scripts/build-self-update-relaunch.sh (reproducible; sent by Playden to the payload loader on 127.0.0.1:9021 when it quits to finish an update)"
   },
@@ -125,7 +125,7 @@
       "libmbedx509.a": "38903b35e1a79b449dcfe6c67b65c570338201f0a6da300f7c82521c4fb4ad63",
       "libp256m.a": "412e12a472d4b2a3377760ccea57c87609831197c9183736ccd848d23b27da02"
     },
-    "ps5_build_flags": "-ffile-prefix-map=<source root>/= (relative source paths; byte-reproducible with SDK v0.50 and LLVM 18.1.8)"
+    "ps5_build_flags": "-ffile-prefix-map=<source root>/= (relative source paths; byte-reproducible with SDK master dfcd88c5 and LLVM 18.1.8)"
   },
   "homebrew_ui": {
     "revision": "635d165ac095f3937b0553877028ee1ee99defcf",
