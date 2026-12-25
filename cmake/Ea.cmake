@@ -5,6 +5,7 @@ add_library(playden_ea STATIC
     "${CMAKE_SOURCE_DIR}/src/ea/api.cpp"
     "${CMAKE_SOURCE_DIR}/src/ea/install_manifest.cpp"
     "${CMAKE_SOURCE_DIR}/src/ea/installer.cpp"
+    "${CMAKE_SOURCE_DIR}/src/ea/touchup_data.cpp"
     "${CMAKE_SOURCE_DIR}/src/ea/zip.cpp")
 target_include_directories(playden_ea PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_compile_features(playden_ea PUBLIC cxx_std_17)
@@ -26,6 +27,10 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
     add_executable(ea_install_manifest_test "${CMAKE_SOURCE_DIR}/tests/ea_install_manifest_test.cpp")
     target_link_libraries(ea_install_manifest_test PRIVATE playden_ea)
     add_test(NAME ea_install_manifest COMMAND ea_install_manifest_test)
+
+    add_executable(ea_touchup_data_test "${CMAKE_SOURCE_DIR}/tests/ea_touchup_data_test.cpp")
+    target_link_libraries(ea_touchup_data_test PRIVATE playden_ea)
+    add_test(NAME ea_touchup_data COMMAND ea_touchup_data_test)
 
     add_executable(ea_installer_test "${CMAKE_SOURCE_DIR}/tests/ea_installer_test.cpp")
     target_link_libraries(ea_installer_test PRIVATE playden_ea)

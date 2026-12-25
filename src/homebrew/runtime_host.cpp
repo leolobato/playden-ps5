@@ -6,6 +6,7 @@
 #include "homebrew/gog_icon.hpp"
 #include "ea/install_manifest.h"
 #include "ea/installer.h"
+#include "ea/touchup_data.h"
 #include "gog/dependencies.h"
 #include "gog/install_script.h"
 #include "gog/installer.h"
@@ -2501,8 +2502,10 @@ static std::string EaInstallLocale(const installs::InstalledRecord& installed) {
 // EA step: what EA's installer (Touchup) writes into the registry at install, which Playden doesn't run: the game's key
 // from its installerdata.xml (ea::TouchupRegistryFor) with its folder as Wine sees it, so a move is followed, and the
 // language the install record holds, so the game starts in the language installed. Both registry views. Only a game
-// Playden installed (its record has `ea`); a manifest without a key writes nothing. An unchanged hive is not written,
-// and one the bottle doesn't have yet gets the values on the next start. A hive that can't be written refuses the start.
+// Playden installed (its record has `ea`). A manifest without a key (older builds such as Dead Space 2) falls back to
+// the key its __Installer/Touchup.dat names (ea::TouchupDataRegistryFor); with neither, nothing is written. An
+// unchanged hive is not written, and one the bottle doesn't have yet gets the values on the next start. A hive that
+// can't be written refuses the start.
 std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
   const auto& record = files.record;
   if (GameOf(record).store != Store::kEa) return {};
@@ -2525,9 +2528,22 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
     Log("ea registry app=" + std::to_string(record.runtime_number) + " manifest=refused");
     return {};
   }
-  const auto touchup = ea::TouchupRegistryFor(manifest, locale, *windows_app);
+  auto touchup = ea::TouchupRegistryFor(manifest, locale, *windows_app);
+  std::string from;
   if (touchup.key.empty()) {
-    // Its manifest names no registry key (older manifests): its language reaches it another way, such as the pack.
+    // Its manifest names no registry key (older manifests): Touchup's own data may.
+    const auto path = ea::TouchupDataPath(files.root.string());
+    FILE* in = path ? std::fopen(path->c_str(), "rb") : nullptr;
+    if (in) {
+      std::string data(ea::kMaxTouchupDataBytes + 1, '\0');
+      data.resize(std::fread(data.data(), 1, data.size(), in));
+      std::fclose(in);
+      touchup = ea::TouchupDataRegistryFor(data, locale, *windows_app);
+      from = " key=touchup";
+    }
+  }
+  if (touchup.key.empty()) {
+    // Neither names one: its language reaches it another way, such as the pack.
     Log("ea registry app=" + std::to_string(record.runtime_number) + " key=none");
     return {};
   }
@@ -2540,7 +2556,7 @@ std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
   if (::lstat((files.prefix + "/system.reg").c_str(), &info) == 0 &&
       !rt::ApplyBottleRegistryValues(machine, files.prefix, config_.unix_time(), "system.reg", &reason))
     failure = reason;
-  Log("ea registry app=" + std::to_string(record.runtime_number) + " values=" + std::to_string(touchup.values.size()) +
+  Log("ea registry app=" + std::to_string(record.runtime_number) + from + " values=" + std::to_string(touchup.values.size()) +
       " locale=" + (locale.empty() ? std::string("none") : locale) +
       (failure.empty() ? std::string() : " failed=" + failure));
   if (!failure.empty()) return "The EA game's registry values could not be written: " + failure + ".";

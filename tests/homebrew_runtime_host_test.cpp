@@ -7,6 +7,7 @@
 #include "runtime_host_fixture.h"
 #include "steam_stub_fixture.h"
 #include "msi_fixture.h"
+#include "ea_touchup_data_builder.h"
 #include "stored_zip.h"
 #include "runtime/steam_client_install.h"
 #include "platform/managed_directory.h"
@@ -12559,6 +12560,8 @@ void EaInstallWritesTouchupRegistry() {
   <locales>en_US,fr_FR</locales>
 </DiPManifest>
 )", 0644);
+  // A Touchup.dat naming another key: the manifest's key wins.
+  Write(root / "__installer/Touchup.dat", playden::ea::test::TouchupData("Other", "Game"), 0644);
   const auto write_record = [&](const std::string& locale, const std::string& language) {
     playden::installs::EaRecord record;
     record.offer_id = "Origin.OFR.50.0001452";
@@ -12603,6 +12606,7 @@ void EaInstallWritesTouchupRegistry() {
     CHECK(holds(system, key, R"("Install Dir"="Z:\\data\\playden-games\\ea-1039093\\")"));
     CHECK(holds(system, key, R"("Locale"="fr_FR")"));
   }
+  CHECK(system.find("Other") == std::string::npos);
   CHECK(move.Logged("ea registry app=" + app + " values=2 locale=fr_FR"));
   CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=fr_FR\r\n");
   CHECK(move.Logged("publisher stage app=" + app + " publisher=ea locale=fr_FR changed="));
@@ -12628,6 +12632,97 @@ void EaInstallWritesTouchupRegistry() {
   const auto blank = WaitFor(host, [again](const RuntimeSnapshot& s) { return s.maintenance_handled > again; }, 60);
   CHECK(blank.maintenance.at(number).ok);
   CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=\r\n");
+  host.Shutdown();
+}
+
+// An older EA game whose installerdata.xml names no registry key (Dead Space 2, Bejeweled 3) gets the key its
+// __Installer/Touchup.dat names, found without case, with the same values in both registry views. Without one,
+// nothing is written.
+void EaOlderInstallWritesTouchupDataRegistry() {
+  using playden::GameId;
+  const auto ea_game = GameId::Ea("1002974");
+  Fixture fixture;
+  GamesMove move;
+  const auto kit = SyntheticKit(fixture.root / "kit");
+  unsigned uuids = 0;
+  auto config = MoveConfig(fixture, kit, &uuids, move);
+  const auto pack = fixture.root / "ea-pack";
+  Write(pack / "stage.json", R"({ "version": 1, "titles": {},
+  "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ] })", 0644);
+  Write(pack / "wintrust.dll", "stand-in", 0644);
+  config.publisher_release = [pack](Publisher publisher) {
+    if (publisher != Publisher::kEA) return PublisherReleaseResult{false, {}, "no pack"};
+    return PublisherReleaseResult{true, pack.string(), {}};
+  };
+  const std::string console_root = "/data/playden-games/ea-1002974";
+  const auto root = fixture.root / fs::path(console_root).relative_path();
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  Write(root / "Game.exe", pe, 0644);
+  fs::create_directories(root / "__Installer");
+  Write(root / "__Installer/installerdata.xml", R"(<?xml version="1.0" encoding="utf-8"?>
+<game gameVersion="1.0.941.0" manifestVersion="2.1">
+  <contentIDs><contentID>1002974</contentID></contentIDs>
+  <metadata>
+    <localeInfo locale="en_US"><title>Synthetic Game</title></localeInfo>
+    <localeInfo locale="fr_FR"><title>Synthetic Game</title></localeInfo>
+  </metadata>
+  <executable><filePath>/__Installer/touchup.exe</filePath></executable>
+</game>
+)", 0644);
+  Write(root / "__Installer/TOUCHUP.DAT", playden::ea::test::TouchupData("EA Games", "Synthetic Game"), 0644);
+  playden::installs::EaRecord record;
+  record.offer_id = "OFB-EAST:55619";
+  record.build_id = "build-1";
+  record.version = "1.0.941.0";
+  record.locale = "fr_FR";
+  record.content_ids = {"1002974"};
+  Write(root / playden::installs::kInstallRecordName,
+        playden::installs::FormatEaInstallRecord(ea_game, 4096, 2, "french", record, {{"Game.exe", "", "", "Game"}}),
+        0644);
+  CHECK(chmod(root.c_str(), 0777) == 0);
+
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  const auto number = *host.RuntimeNumberFor(ea_game);
+  const auto app = std::to_string(number);
+  RuntimePrepareRequest request{number, console_root, "internal", "Synthetic Game (EA)"};
+  request.game = ea_game;
+  request.launches = {{"", "Game", "Game.exe", "", ""}};
+  host.Prepare(request);
+  const auto ready = WaitFor(host, [number](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(number) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (ready.refusals.count(number)) std::fprintf(stderr, "Prepare refused: %s\n", ready.refusals.at(number).c_str());
+  CHECK(!ready.refusals.count(number) && ready.installs.size() == 1);
+  fs::path prefix;
+  for (const auto& entry : fs::directory_iterator(fixture.root / "data/playden/games"))
+    if (fs::is_regular_file(entry.path() / "library/prefixes/game/system.reg")) prefix = entry.path() / "library/prefixes/game";
+  CHECK(!prefix.empty());
+  const auto holds = [](const std::string& text, const std::string& key, const std::string& line) {
+    const auto header = text.find("\n[" + key + "] ");
+    if (header == std::string::npos) return false;
+    const auto end = text.find("\n[", header + 1);
+    const auto at = text.find("\n" + line + "\n", header);
+    return at != std::string::npos && (end == std::string::npos || at < end);
+  };
+  const auto system = Read(prefix / "system.reg");
+  for (const auto* key : {"SOFTWARE\\\\EA Games\\\\Synthetic Game", "Software\\\\Wow6432Node\\\\EA Games\\\\Synthetic Game"}) {
+    CHECK(holds(system, key, R"("Install Dir"="Z:\\data\\playden-games\\ea-1002974\\")"));
+    CHECK(holds(system, key, R"("Locale"="fr_FR")"));
+  }
+  CHECK(move.Logged("ea registry app=" + app + " key=touchup values=2 locale=fr_FR"));
+
+  // No Touchup.dat: no key, as before.
+  fs::remove(root / "__Installer/TOUCHUP.DAT");
+  fixture.activity->store(static_cast<int>(NativeActivity::kStopped));
+  const auto handled = host.Snapshot().maintenance_handled;
+  host.Maintain(number, RuntimeMaintenance::kApplySettings);
+  const auto applied = WaitFor(host, [handled](const RuntimeSnapshot& s) { return s.maintenance_handled > handled; }, 60);
+  CHECK(applied.maintenance.at(number).ok);
+  CHECK(move.Logged("ea registry app=" + app + " key=none"));
   host.Shutdown();
 }
 
@@ -15835,6 +15930,7 @@ int main(int argc, char** argv) {
   PausedQueueHoldsGogPreparation();
   GogScriptSetsRegistryAtEachStart();
   EaInstallWritesTouchupRegistry();
+  EaOlderInstallWritesTouchupDataRegistry();
   GogRedistInstallsAtPlay();
   OlderTitleKeepsItsMount();
   PreparesGameOnUnownedDrive();

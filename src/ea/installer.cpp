@@ -1185,15 +1185,21 @@ std::optional<std::string> FindEntryNoCase(const std::string& folder, std::strin
   return found;
 }
 
-}  // namespace
-
-std::optional<std::string> InstallManifestPath(const std::string& root) {
+std::optional<std::string> InstallerFilePath(const std::string& root, std::string_view name) {
   const auto folder = FindEntryNoCase(root, "__installer", S_IFDIR);
   if (!folder) return std::nullopt;
-  const auto file = FindEntryNoCase(Join(root, *folder), "installerdata.xml", S_IFREG);
+  const auto file = FindEntryNoCase(Join(root, *folder), name, S_IFREG);
   if (!file) return std::nullopt;
   return Join(root, *folder) + "/" + *file;
 }
+
+}  // namespace
+
+std::optional<std::string> InstallManifestPath(const std::string& root) {
+  return InstallerFilePath(root, "installerdata.xml");
+}
+
+std::optional<std::string> TouchupDataPath(const std::string& root) { return InstallerFilePath(root, "touchup.dat"); }
 
 const char* EaInstallErrorName(Error error) {
   switch (error) {
