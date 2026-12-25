@@ -237,9 +237,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.50, installed as playden-kit. Kit 0.49 with the any-title shell's root helper built by ps5-payload-sdk v0.50 instead of v0.42, so it starts on firmware 14.00 to 14.22; everything else is 0.49's (Wine and the shell of prospero-win 2692c7d, RADV from PS5_Mesa e9b8b93, Zink from PS5_Mesa 542a959c, DXVK v2.6.2-fence-fix.2). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "e16d603372a42e49789d036cfecacdd59a3c5681eff3089dbb9484bb9f27d539",
-    "files_sha256": "1c3868c8afeffde7ada14b3af2ca0ca00edde235db25275327cd812dea5f661c",
+    "status": "Kit 0.51, installed as playden-kit. Kit 0.50 with the any-title shell's root helper built by ps5-payload-sdk master dfcd88c5 instead of v0.50, so it starts on firmware 14.00 to 14.42; everything else is kit 0.49's (Wine and the shell of prospero-win 2692c7d, RADV from PS5_Mesa e9b8b93, Zink from PS5_Mesa 542a959c, DXVK v2.6.2-fence-fix.2). Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "17c958a4e83a3445a72d89432d058d2e7bcbd8a31e62f7e8d9979d7250485047",
+    "files_sha256": "895bd225f1650a0ec02a6535b1a89eca8b73e159aec21c58f813fd5d49bbe0b5",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -289,8 +289,8 @@
       "wow64_i386"
     ],
     "wrapper_revision": "2692c7db5ccd39f1698cdf112faa1285abafbda8",
-    "runtime_artifact_revision": "2692c7d-kit-0.50",
-    "runtime_inventory_source": "Kit 0.50: staged by kits/kit-0.50/stage.py in the kit archive: kit 0.49 with the title's lapy.elf and lapy-manifest.json from Lapy 66ab4f1 built with ps5-payload-sdk v0.50. Packaged with prospero-win e15fc3a's tools/package_playden_kit.py, which pins that helper.",
+    "runtime_artifact_revision": "2692c7d-kit-0.51",
+    "runtime_inventory_source": "Kit 0.51: staged by kits/kit-0.51/stage.py in the kit archive: kit 0.50 with the title's lapy.elf and lapy-manifest.json from Lapy 66ab4f1 built with ps5-payload-sdk master dfcd88c5. Packaged with prospero-win 88f9c6c's tools/package_playden_kit.py, which pins that helper.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
