@@ -622,6 +622,7 @@ struct LiveImportCandidate {
     std::vector<LiveImportProgram> programs;  // ranked: the likely game first
     bool ascii_ok = false;  // can play in place
     ImportScanGap gap = ImportScanGap::None;
+    std::uint64_t total_bytes = 0;  // what a copy takes; 0 until measured
     GameId imported;        // already in the library as this game; invalid when not
     bool operator==(const LiveImportCandidate&) const = default;
 };

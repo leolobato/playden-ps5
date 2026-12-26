@@ -2444,6 +2444,7 @@ void Controller::TickImports() {
     live.path = candidate.path;
     live.title = candidate.title;
     live.ascii_ok = candidate.ascii_ok;
+    live.total_bytes = candidate.total_bytes;
     switch (candidate.gap) {
       case stores::local::ScanGap::kNone: live.gap = ImportScanGap::None; break;
       case stores::local::ScanGap::kFailed: live.gap = ImportScanGap::Failed; break;

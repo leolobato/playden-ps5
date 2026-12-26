@@ -5124,7 +5124,7 @@ void live_import_sheet_sends_requests() {
           "the focus stays on Look for games when the scan ends");
     check(has_row(model, "import-group-usb0") && has_row(model, "import-group-internal") &&
               find_row(model, "import-candidate-usb0:playden/import/Delores")->value.empty(),
-          "candidates are listed by drive, without a size (the scan doesn't measure folders)");
+          "candidates are listed by drive, without a size until measured");
     const auto gap_text = [&](const char* folder) {
         const auto* row = find_row(model, std::string("import-candidate-usb0:playden/import/") + folder);
         return row && !row->enabled ? row->subtitle : std::string("enabled");
@@ -5159,6 +5159,15 @@ void live_import_sheet_sends_requests() {
     check(model.view().surface == "import-games" && model.state().navigation.focus_key == "import-look",
           "a folder that went away closes its wizard");
     check(model.action("circle") && model.state().navigation.modals.empty(), "the sheet closes");
+    model.UpdateVolumes({{"internal", "Console storage", true, 500'000'000, 0}}, "internal");
+    delores.total_bytes = 938'000'000;
+    model.UpdateImportCandidates({delores}, false);
+    activate(model, "startup-import");
+    check(find_row(model, "import-candidate-usb0:playden/import/Delores")->value == "938 MB", "the measured size shows");
+    activate(model, "import-candidate-usb0:playden/import/Delores");
+    activate(model, "import-copy");
+    check(!find_row(model, "volume-internal")->enabled && find_row(model, "volume-internal")->subtitle == "Not enough space",
+          "a drive without room for it is said before the copy is queued");
 }
 
 // Live (#1034): a folder with a playden/recipe.json added from the Import sheet. The controller hands the store's outcome over

@@ -46,6 +46,7 @@ struct ImportCandidate {
   bool ascii_ok = false;  // IsPlayableInPlace path: can play in place
   ScanGap gap = ScanGap::kNone;  // why the programs may be incomplete
   ScanStatus status = ScanStatus::kOk;
+  std::uint64_t total_bytes = 0;  // what a copy takes (copy_plan.h); 0 until measured, or when it can't be
   std::string imported_id;  // already in the library as this game; empty when not
 };
 
@@ -227,6 +228,7 @@ class LocalLibrarySource final : public LibrarySource {
   bool CheckPresence();  // true when the present volumes changed
   void FollowUsbDrives();  // games on a USB drive that changed places: their folder says where they are now
   void Scan();
+  void MeasureNext();  // the size of the next candidate that has none yet
   void Project();
   void Outcome(const Job& job, bool ok, std::string id, std::string message, FolderRecipeKept recipe = {},
                std::vector<std::string> art_problems = {});
@@ -246,6 +248,7 @@ class LocalLibrarySource final : public LibrarySource {
   std::set<std::string> present_;
   std::map<std::string, std::string> also_on_;  // a game's ID: another USB drive with the same folder
   std::vector<ImportCandidate> candidates_;
+  std::size_t measured_ = 0;  // candidates_ before this one have been measured
   std::vector<ImportOutcome> outcomes_;
   std::uint64_t games_revision_ = 0;
 
