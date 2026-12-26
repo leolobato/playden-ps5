@@ -256,7 +256,7 @@ void LocalLibrarySource::Run() {
       std::unique_lock<std::mutex> lock(mutex_);
       wake_.wait(lock, [this] { return stopping_ || !pending_.empty() || measured_ < candidates_.size(); });
       if (stopping_) return;
-      // Sizes are measured a folder at a time, when nothing else waits.
+      // Sizes are measured a folder at a time, when nothing else waits; a folder stopped for a job is measured again.
       if (pending_.empty()) {
         lock.unlock();
         MeasureNext();
@@ -669,17 +669,30 @@ void LocalLibrarySource::Scan() {
 
 // The copy plan's walk opens every file, so it isn't part of the search: the rows show first.
 void LocalLibrarySource::MeasureNext() {
-  auto& candidate = candidates_[measured_++];
-  if (candidate.programs.empty()) return;  // can't be added: no size to show
+  auto& candidate = candidates_[measured_];
+  if (candidate.programs.empty()) {  // can't be added: no size to show
+    ++measured_;
+    return;
+  }
+  Log("import measure folder=" + candidate.path + " start");
   const auto started = std::chrono::steady_clock::now();
-  const auto build = BuildCopyPlan(HostPath(candidate.path));
+  const auto build = BuildCopyPlan(HostPath(candidate.path), kMaxCopyFiles, kMaxCopyBytes, [this] { return MeasureMustStop(); });
   const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - started);
   Log("import measure folder=" + candidate.path +
-      (build.ok ? " bytes=" + std::to_string(build.plan.total) : " failed: " + build.failure) +
+      (build.ok ? " bytes=" + std::to_string(build.plan.total) : build.stopped ? std::string(" stopped") : " failed: " + build.failure) +
       " ms=" + std::to_string(elapsed.count()));
+  if (build.stopped) return;
+  ++measured_;
   if (!build.ok) return;
   candidate.total_bytes = build.plan.total;
   Project();
+}
+
+// The drive check doesn't count: it is queued every few seconds, so a large folder would never be measured to its end.
+bool LocalLibrarySource::MeasureMustStop() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return stopping_ || std::any_of(pending_.begin(), pending_.end(),
+                                  [](const Job& job) { return job.command != Command::kCheckVolumes; });
 }
 
 void LocalLibrarySource::Project() {

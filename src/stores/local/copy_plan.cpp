@@ -175,7 +175,8 @@ bool PlanHasFile(const CopyPlan& plan, const std::string& path) {
   return std::any_of(plan.files.begin(), plan.files.end(), [&](const CopyFile& file) { return file.path == path; });
 }
 
-CopyPlanBuild BuildCopyPlan(const std::string& source_path, std::size_t max_files, std::uint64_t max_bytes) {
+CopyPlanBuild BuildCopyPlan(const std::string& source_path, std::size_t max_files, std::uint64_t max_bytes,
+                            const std::function<bool()>& stop) {
   const auto source = Trimmed(source_path);
   const int root = platform::OpenDirectoryWalk(source);
   if (root < 0) {
@@ -198,6 +199,11 @@ CopyPlanBuild BuildCopyPlan(const std::string& source_path, std::size_t max_file
     return Failed(std::move(failure), error);
   };
   while (!stack.empty()) {
+    if (stop && stop()) {
+      auto stopped = fail({}, 0);
+      stopped.stopped = true;
+      return stopped;
+    }
     Frame& frame = stack.back();
     errno = 0;
     const auto* entry = ::readdir(frame.listing);

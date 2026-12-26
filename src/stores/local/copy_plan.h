@@ -19,6 +19,7 @@
 // holding it as Playden's own, so a partial copy can be cancelled or uninstalled.
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <optional>
 #include <string>
 #include <vector>
@@ -48,6 +49,7 @@ struct CopyPlan {
 
 struct CopyPlanBuild {
   bool ok = false;
+  bool stopped = false;  // `stop` ended the walk: not ok, and no failure
   CopyPlan plan;
   std::string failure;  // a sentence for the player, naming the path when one is at fault
   int error = 0;        // errno of the failure, when there was one
@@ -60,8 +62,9 @@ struct CopyPlanBuild {
 // Playden's own names at the top level (the copy journal, the install record and file list, the
 // download journal): never copied over Playden's, and never deleted from a drop folder. The web page's
 // temporary files are left out at any depth; its previous versions are copied with their files.
+// `stop` is asked before each entry; true ends the walk there.
 CopyPlanBuild BuildCopyPlan(const std::string& source, std::size_t max_files = kMaxCopyFiles,
-                            std::uint64_t max_bytes = kMaxCopyBytes);
+                            std::uint64_t max_bytes = kMaxCopyBytes, const std::function<bool()>& stop = {});
 
 bool PlanHasFile(const CopyPlan& plan, const std::string& path);
 

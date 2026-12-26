@@ -229,6 +229,7 @@ class LocalLibrarySource final : public LibrarySource {
   void FollowUsbDrives();  // games on a USB drive that changed places: their folder says where they are now
   void Scan();
   void MeasureNext();  // the size of the next candidate that has none yet
+  bool MeasureMustStop() const;  // closing, or a job waits that shouldn't wait for a folder to be measured
   void Project();
   void Outcome(const Job& job, bool ok, std::string id, std::string message, FolderRecipeKept recipe = {},
                std::vector<std::string> art_problems = {});

@@ -216,6 +216,13 @@ struct Fixture {
     CHECK(entry.has_value());
     return entry->state;
   }
+  // The size Import games shows for a folder on the drive; 0 while it has none.
+  std::uint64_t Size(const std::string& folder) const {
+    const auto snapshot = local->Snapshot();
+    for (const auto& candidate : snapshot->candidates)
+      if (candidate.folder == "playden/import/" + folder) return candidate.total_bytes;
+    return 0;
+  }
   bool Logged(const std::string& part) {
     std::lock_guard<std::mutex> lock(log_mutex);
     return std::any_of(log.begin(), log.end(), [&](const std::string& line) { return Has(line, part); });
@@ -229,11 +236,7 @@ void CandidatesAreMeasured() {
   Write(linked / "Game.exe", "MZ");
   fs::create_symlink("Game.exe", linked / "again.lnk");
   fixture.Start();
-  const auto size = [&](const std::string& folder) -> std::uint64_t {
-    for (const auto& candidate : fixture.local->Snapshot()->candidates)
-      if (candidate.folder == "playden/import/" + folder) return candidate.total_bytes;
-    return 0;
-  };
+  const auto size = [&](const std::string& folder) { return fixture.Size(folder); };
   WaitFor([&] {
     return size("Rally") > 0 && fixture.Logged("import measure folder=/mnt/usb0/playden/import/Linked failed: ");
   }, "the folders' sizes");
@@ -243,6 +246,64 @@ void CandidatesAreMeasured() {
   Write(fixture.source / "data/added.pak", "more");
   fixture.local->LookForGames();
   WaitFor([&] { return size("Rally") == before + 4; }, "the size after another look");
+}
+
+// Measuring a folder gives way: Playden closing or a job waiting stops it, and the folder is measured after the job. The
+// drive check, queued every few seconds, doesn't stop it.
+void MeasuringGivesWay() {
+  Fixture fixture;
+  int entries = 0;
+  const auto part = BuildCopyPlan(fixture.source.string(), kMaxCopyFiles, kMaxCopyBytes, [&] { return ++entries > 3; });
+  CHECK(!part.ok && part.stopped && part.failure.empty() && entries == 4);
+
+  // Runs on the store's worker as it starts to measure the folder, once.
+  std::function<void()> on_start;
+  std::mutex on_start_mutex;
+  fixture.options.log = [&, log = fixture.options.log](const std::string& line) {
+    log(line);
+    if (!Has(line, "import measure folder=/mnt/usb0/playden/import/Rally start")) return;
+    std::function<void()> run;
+    {
+      std::lock_guard<std::mutex> lock(on_start_mutex);
+      run = std::exchange(on_start, nullptr);
+    }
+    if (run) run();
+  };
+  const auto measure = [&](std::function<void()> run) {
+    {
+      std::lock_guard<std::mutex> lock(fixture.log_mutex);
+      fixture.log.clear();
+    }
+    {
+      std::lock_guard<std::mutex> lock(on_start_mutex);
+      on_start = std::move(run);
+    }
+    fixture.local->LookForGames();
+  };
+  const std::string stopped = "import measure folder=/mnt/usb0/playden/import/Rally stopped";
+  const std::string measured = "import measure folder=/mnt/usb0/playden/import/Rally bytes=";
+  fixture.Start();
+  WaitFor([&] { return fixture.Size("Rally") > 0; }, "the first size");
+
+  std::atomic<std::uint64_t> request{0};
+  measure([&] { request = fixture.local->OpenForPlay(kId); });
+  WaitFor([&] { return request.load() != 0; }, "the job");
+  CHECK(fixture.Outcome(request).ok);
+  WaitFor([&] { return fixture.Logged(measured) && fixture.Size("Rally") > 0; }, "the size after the job");
+  CHECK(fixture.Logged(stopped));
+
+  measure([&] { fixture.local->CheckVolumes(); });
+  WaitFor([&] { return fixture.Logged(measured) || fixture.Logged(stopped); }, "the size despite a drive check");
+  CHECK(!fixture.Logged(stopped));
+
+  std::atomic<bool> measuring{false};
+  measure([&] {
+    measuring = true;
+    std::this_thread::sleep_for(std::chrono::seconds(1));  // Shutdown is called meanwhile
+  });
+  WaitFor([&] { return measuring.load(); }, "measuring");
+  fixture.local->Shutdown();
+  CHECK(fixture.Logged(stopped) && !fixture.Logged(measured));
 }
 
 void PlanLeavesOutTheWebPagesTemporaryFiles() {
@@ -1230,6 +1291,7 @@ int main() {
   UsbDriveChangesPlaces();
   PlanCoversTheTree();
   CandidatesAreMeasured();
+  MeasuringGivesWay();
   PlanLeavesOutTheWebPagesTemporaryFiles();
   LinksAreRefused();
   CopiesIntoPlayden();
