@@ -105,6 +105,9 @@ struct RuntimeInstall {
   // "denuvo", or "none". Empty while Playden hasn't read the page. Game settings › DRM system calls = Automatic then
   // turns them on for the game. Stored only when set.
   std::string store_drm;
+  // For an Epic game, whose programs are read instead: the kDenuvoLayoutRule that found "none". An older one's (0: before
+  // rules were recorded) is read again at the next Play. Stored only when set; older readers ignore it.
+  unsigned store_drm_rule = 0;
 };
 
 // The title range reserved for Playden games; excludes the launcher itself.
@@ -139,6 +142,7 @@ struct ReserveRequest {
   std::string steam_install_dir;  // RuntimeInstall::steam_install_dir; empty when unknown
   std::string store_publisher;    // RuntimeInstall::store_publisher; empty when unknown
   std::string store_drm;          // RuntimeInstall::store_drm; empty when unknown
+  unsigned store_drm_rule = 0;    // RuntimeInstall::store_drm_rule
   std::vector<std::string> kit_title_variants;
 };
 

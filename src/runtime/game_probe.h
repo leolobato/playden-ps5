@@ -105,10 +105,14 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
 // Bounded walk; skips symlinks and redistributable folders.
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root);
 // Whether a Windows program is laid out the way Denuvo's protector leaves it: at least 4 of the section names it draws
-// from, and an entry point outside ".text". Reads only the program's headers. path is a host path.
+// from and an entry point outside ".text", or sections without names that the program starts in, after the compiler's
+// own, with its import and exception tables moved to new ones. Reads only the program's headers. path is a host path.
 bool HasDenuvoLayout(const std::string& path);
+// Which HasDenuvoLayout read a program: raised when it learns another layout, so what an earlier one missed is read again
+// (RuntimeInstall::store_drm_rule).
+inline constexpr unsigned kDenuvoLayoutRule = 2;
 // The Windows programs under install_root that HasDenuvoLayout picks, walked like FindSteamCegExecutables. complete,
-// when given, is false when the walk left programs unread (more than 64).
+// when given, is false when the walk left programs unread (more than 64, or one that can't be read).
 std::vector<std::string> FindDenuvoExecutables(const std::string& install_root, bool* complete = nullptr);
 
 // Whether a game's program may sign in to Epic (Epic Online Services), so it should get the arguments Epic's launcher

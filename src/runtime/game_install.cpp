@@ -215,6 +215,7 @@ bool ValidRecord(const RuntimeInstall& record) {
   if (!record.steam_install_dir.empty() && !IsProsperoSteamInstallDir(record.steam_install_dir)) return false;
   if (!record.store_publisher.empty() && !IsStorePublisher(record.store_publisher)) return false;
   if (!record.store_drm.empty() && !IsStoreDrm(record.store_drm)) return false;
+  if (record.store_drm_rule > 0xffff) return false;
   return true;
 }
 
@@ -321,6 +322,11 @@ std::optional<RuntimeInstall> ParseRecord(const JsonValue& value, RepositoryErro
     if (!drm->is_string() || drm->text().empty()) return std::nullopt;
     record.store_drm = drm->text();
   }
+  if (const auto* rule = value.Find("store_drm_rule")) {
+    const auto number = rule->AsUint64();
+    if (!number || *number == 0 || *number > 0xffff) return std::nullopt;
+    record.store_drm_rule = static_cast<unsigned>(*number);
+  }
   if (!ValidRecord(record)) return std::nullopt;
   return record;
 }
@@ -374,6 +380,7 @@ void WriteRecord(TextOutput& output, const RuntimeInstall& record) {
     output << ',';
     StringField(output, "store_drm", record.store_drm, false);
   }
+  if (record.store_drm_rule) output << ",\"store_drm_rule\":" << record.store_drm_rule;
   output << '}';
 }
 
@@ -724,6 +731,7 @@ RepositoryResult<RuntimeInstall> RuntimeInstallRepository::Reserve(const Reserve
   candidate.steam_install_dir = request.steam_install_dir;
   candidate.store_publisher = request.store_publisher;
   candidate.store_drm = request.store_drm;
+  candidate.store_drm_rule = request.store_drm_rule;
   if (!NormalizeLaunchPaths(candidate))
     return RepositoryResult<RuntimeInstall>::Failure(RepositoryError::kInvalidRecord,
         "launch paths must remain within the game install");

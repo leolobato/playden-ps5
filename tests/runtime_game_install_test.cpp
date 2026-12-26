@@ -577,7 +577,14 @@ void MovedRecordsRewriteTogetherAndKeepTheirMark() {
   CHECK(by_page.Update(drm).ok());
   RuntimeInstallRepository by_drm(storage, "installs.json", Free);
   CHECK(by_drm.Load().ok() && by_drm.Find("install-a")->store_drm == "denuvo" && by_drm.Find("install-b")->store_drm.empty());
-  drm.store_drm.clear();
+  CHECK(by_drm.Find("install-a")->store_drm_rule == 0);
+  // And which rule found "none" (an Epic game's programs), written only when set.
+  drm.store_drm = "none"; drm.store_drm_rule = 2;
+  CHECK(by_drm.Update(drm).ok());
+  RuntimeInstallRepository by_rule(storage, "installs.json", Free);
+  CHECK(by_rule.Load().ok() && by_rule.Find("install-a")->store_drm == "none" &&
+        by_rule.Find("install-a")->store_drm_rule == 2 && by_rule.Find("install-b")->store_drm_rule == 0);
+  drm.store_drm.clear(); drm.store_drm_rule = 0;
   CHECK(by_drm.Update(drm).ok());
   const auto undrm = storage.ReadDurable("installs.json", 1 << 20);
   CHECK(undrm.ok() && std::string(undrm.value().begin(), undrm.value().end()).find("store_drm") == std::string::npos);

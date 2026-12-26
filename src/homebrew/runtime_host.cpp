@@ -161,6 +161,8 @@ std::string EpicStoreDrm(const GameId& game, const std::filesystem::path& instal
   if (!rt::FindDenuvoExecutables(install_root.string(), &complete).empty()) return "denuvo";
   return complete ? "none" : std::string();
 }
+// RuntimeInstall::store_drm_rule for what EpicStoreDrm found: only a "none" is read again by a newer rule.
+unsigned EpicStoreDrmRule(const std::string& value) { return value == "none" ? rt::kDenuvoLayoutRule : 0; }
 // Where a title that reads [steam] shows a Steam game in steamapps\common: Steam's folder name for it, or its app ID
 // for a game prepared before Playden recorded the name (a game that looks for steamapps\common in its path finds it
 // either way). Empty for another store's game, or a title whose runtime does not read [steam]. The profile names it
@@ -4499,16 +4501,19 @@ std::string RuntimeHost::RepublishSettings(Composition& c, const rt::RuntimeInst
       return {};
     }
   }
-  // An Epic game prepared before Playden read its programs for Denuvo: they are read once, so DRM system calls =
-  // Automatic can follow them (PublishSavedSettings).
+  // An Epic game prepared before Playden read its programs for Denuvo, or read as "none" by a Playden that knew fewer of
+  // its layouts (DEATHLOOP, #1571): they are read once, so DRM system calls = Automatic can follow them
+  // (PublishSavedSettings).
   const rt::RuntimeInstall* publishing = &record;
   rt::RuntimeInstall drm_read;
-  if (record.store_drm.empty())
+  if (record.store_drm.empty() || (record.store_drm == "none" && record.store_drm_rule < rt::kDenuvoLayoutRule))
     if (auto value = EpicStoreDrm(GameOf(record), HostPath(record.install_path)); !value.empty()) {
       drm_read = record;
       drm_read.store_drm = std::move(value);
+      drm_read.store_drm_rule = EpicStoreDrmRule(drm_read.store_drm);
       // Published from what was read even if the record can't keep it: the next Play reads the programs again.
-      Log("store drm app=" + std::to_string(record.runtime_number) + " unknown->" + drm_read.store_drm +
+      Log("store drm app=" + std::to_string(record.runtime_number) + " " +
+          (record.store_drm.empty() ? std::string("unknown") : record.store_drm) + "->" + drm_read.store_drm +
           " (programs read)");
       if (const auto written = c.repository.Update(drm_read); !written.ok())
         Log("store drm app=" + std::to_string(record.runtime_number) + " not recorded: " + written.message());
@@ -6546,6 +6551,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
   }
   // What the game's record knew of its Steam page, kept across a move that removes the record.
   const std::string recorded_store_drm = existing ? existing->store_drm : std::string();
+  const unsigned recorded_store_drm_rule = existing ? existing->store_drm_rule : 0;
   if (existing && (moving || (!existing->journal && existing->install_path != request.install_path))) {
     // Installed again on another drive (an uninstall that stopped part way can leave the title behind):
     // the old title starts files that are no longer the game's. It goes, keeping its saves, and the
@@ -6593,6 +6599,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
       store_drm = StoreDrmOf(known->second, GameOf(request));
   }
   if (store_drm.empty()) store_drm = recorded_store_drm;
+  unsigned store_drm_rule = recorded_store_drm_rule;
   // An Epic game's programs are read for it instead, at each preparation: an update can add Denuvo or drop it. Not
   // while the record names another folder: what this one holds is not the recorded game's.
   if (const auto epic = !existing || existing->install_path == request.install_path
@@ -6603,10 +6610,13 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
       Log("store drm app=" + std::to_string(request.runtime_number) + " " +
           (store_drm.empty() ? std::string("unknown") : store_drm) + "->" + epic + " (programs read)");
     store_drm = epic;
+    store_drm_rule = EpicStoreDrmRule(epic);
   }
-  if (existing && !store_drm.empty() && existing->store_drm != store_drm) {
+  if (existing && !store_drm.empty() &&
+      (existing->store_drm != store_drm || existing->store_drm_rule != store_drm_rule)) {
     auto named = *existing;
     named.store_drm = store_drm;
+    named.store_drm_rule = store_drm_rule;
     if (c.records.Update(named).ok) existing = named;
   }
   // The game's files may have changed (an update): its publisher is looked for again.
@@ -6967,6 +6977,7 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     reserve.steam_install_dir = steam_install_dir;
     reserve.store_publisher = store_publisher;
     reserve.store_drm = store_drm;
+    reserve.store_drm_rule = store_drm_rule;
     // Titles removed during this run go last: a kit with fixed titles still gets one back.
     std::vector<std::string> retired;
     for (auto& title : rt::KitTitleCandidates(c.kit->view)) {

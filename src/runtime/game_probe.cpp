@@ -1595,23 +1595,51 @@ bool HasDenuvoLayout(const std::string& path) {
   const std::uint32_t entry = U32(header + 24 + 16);
   std::vector<unsigned char> table(sections * 40u);
   if (!program.ReadAt(pe + 24 + optional_size, table.data(), table.size())) return false;
+  // Where the import table (data directory 1) and, in a 64-bit program, the exception table (3) are.
+  const unsigned directories = magic == 0x20b ? 112 : 96;
+  unsigned char directory[4 * 8] = {};
+  unsigned char declared[4] = {};  // NumberOfRvaAndSizes, right before the directories
+  const bool has_directories = optional_size >= directories + sizeof(directory) &&
+                               program.ReadAt(pe + 24 + directories - 4, declared, sizeof(declared)) &&
+                               U32(declared) >= 4 &&
+                               program.ReadAt(pe + 24 + directories, directory, sizeof(directory));
+  const std::uint32_t imports = U32(directory + 1 * 8), exceptions = U32(directory + 3 * 8);
   std::set<std::string> names;
   std::string entry_section;
+  unsigned blank = 0, rdata = 0, pdata = 0;
+  bool entry_in_blank = false, imports_moved = false, exceptions_moved = false;
   for (unsigned i = 0; i < sections; ++i) {
     const auto* row = table.data() + i * 40;
     const std::string name(reinterpret_cast<const char*>(row), strnlen(reinterpret_cast<const char*>(row), 8));
     const std::uint32_t address = U32(row + 12), size = std::max(U32(row + 8), U32(row + 16));
-    if (entry >= address && entry - address < size) entry_section = name;
+    const auto holds = [address, size](std::uint32_t at) { return at >= address && at - address < size; };
+    if (holds(entry)) {
+      entry_section = name;
+      entry_in_blank = name.empty() && (U32(row + 36) & 0x20000000u) != 0;  // IMAGE_SCN_MEM_EXECUTE
+    }
+    if (name.empty()) ++blank;
+    // The ones after the compiler's own, which stay in front.
+    if (name == ".rdata" && ++rdata > 1 && holds(imports)) imports_moved = true;
+    if (name == ".pdata" && ++pdata > 1 && holds(exceptions)) exceptions_moved = true;
     if (kDenuvoNames.count(name)) names.insert(name);
   }
+  // A protector that blanks its sections' names (DEATHLOOP, #1571) keeps the compiler's sections in front, adds its own
+  // code without names and starts there, and puts the import and exception tables in a second ".rdata" and ".pdata".
+  // All of it is asked for: other packers blank names too.
+  if (magic == 0x20b && has_directories && blank >= 4 && entry_in_blank && imports_moved && exceptions_moved) return true;
   // A program that starts in its compiler's ".text", or outside its sections, isn't Denuvo's, whatever its sections are
   // called.
   return names.size() >= 4 && !entry_section.empty() && entry_section != ".text";
 }
 
 std::vector<std::string> FindDenuvoExecutables(const std::string& install_root, bool* complete) {
-  return FindExecutables(
-      install_root, [](const std::string& path, const std::string&) { return HasDenuvoLayout(path); }, complete);
+  bool unread = false;  // a program that can't be read may be a Denuvo one: its drive may be failing or going away
+  auto found = FindExecutables(install_root, [&unread](const std::string& path, const std::string&) {
+    if (unsigned char head[2]; Program(path).ReadSome(0, head, sizeof(head)) == 0 && Program(path).Size() != 0) unread = true;
+    return HasDenuvoLayout(path);
+  }, complete);
+  if (complete && unread) *complete = false;
+  return found;
 }
 
 bool UsesEpicServices(const std::string& install_root, const std::string& executable) {

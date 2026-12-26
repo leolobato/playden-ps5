@@ -110,7 +110,10 @@ void WritePe(const fs::path& path, const PeSpec& spec) {
 
 // A 64-bit program with only these sections (4 KB each, one after the other from 0x1000), starting in the one at
 // entry_index.
-void WriteSectionsPe(const fs::path& path, const std::vector<std::string>& names, std::size_t entry_index) {
+// imports and exceptions, when given, are the sections the import and exception tables start in.
+void WriteSectionsPe(const fs::path& path, const std::vector<std::string>& names, std::size_t entry_index,
+                     int imports = -1, int exceptions = -1, std::uint32_t flags = 0x60000020,
+                     std::uint32_t directories = 16) {
   fs::create_directories(path.parent_path());
   std::string bytes(0x1000, '\0');
   bytes[0] = 'M'; bytes[1] = 'Z'; Put32(&bytes, 0x3c, 0x40);
@@ -120,12 +123,16 @@ void WriteSectionsPe(const fs::path& path, const std::vector<std::string>& names
   Put16(&bytes, 0x54, 0xf0);
   Put16(&bytes, 0x58, 0x20b);
   Put32(&bytes, 0x58 + 16, static_cast<std::uint32_t>(0x1000 * (entry_index + 1) + 0x10));
+  Put32(&bytes, 0x58 + 108, directories);
   for (std::size_t i = 0; i < names.size(); ++i) {
     const std::size_t row = 0x58 + 0xf0 + i * 40;
     bytes.replace(row, names[i].size(), names[i]);
     Put32(&bytes, row + 8, 0x1000);
     Put32(&bytes, row + 12, static_cast<std::uint32_t>(0x1000 * (i + 1)));
+    Put32(&bytes, row + 36, flags);
   }
+  if (imports >= 0) Put32(&bytes, 0x58 + 112 + 1 * 8, static_cast<std::uint32_t>(0x1000 * (imports + 1) + 0x20));
+  if (exceptions >= 0) Put32(&bytes, 0x58 + 112 + 3 * 8, static_cast<std::uint32_t>(0x1000 * (exceptions + 1)));
   std::ofstream(path, std::ios::binary) << bytes;
 }
 
@@ -652,6 +659,27 @@ int main() {
       file.put('\x07');
     }
     CHECK(!HasDenuvoLayout((denuvo_root / "Magic.exe").string()));
+    // DEATHLOOP's (#1571, read from the Epic copy): the protector's sections have no names. The program starts in one,
+    // and its import and exception tables are in a second ".rdata" and ".pdata". Without any one of those it isn't.
+    const std::vector<std::string> deathloop = {".text", ".rdata", ".data", ".pdata", "_RDATA", ".mydata", "", "", "",
+                                                "", "", "", ".rdata", ".pdata", ".rsrc", ".reloc"};
+    const auto blank_root = fresh();
+    const auto layout = [&](const char* name, const std::vector<std::string>& sections, std::size_t entry, int imports,
+                            int exceptions, std::uint32_t flags = 0x60000020) {
+      WriteSectionsPe(blank_root / name, sections, entry, imports, exceptions, flags);
+      return HasDenuvoLayout((blank_root / name).string());
+    };
+    CHECK(layout("Deathloop.exe", deathloop, 10, 12, 13));
+    CHECK(!layout("Entry.exe", deathloop, 0, 12, 13));             // starts in the compiler's code
+    CHECK(!layout("Data.exe", deathloop, 10, 12, 13, 0x40000040)); // in a section that isn't code
+    CHECK(!layout("Imports.exe", deathloop, 10, 1, 13));           // the compiler's import table
+    CHECK(!layout("Exceptions.exe", deathloop, 10, 12, 3));        // the compiler's exception table
+    CHECK(!layout("Packed.exe", {"", "", "", "", ".rsrc", ".rdata", ".pdata"}, 1, 5, 6));  // another packer's
+    CHECK(!layout("Few.exe", {".text", ".rdata", ".pdata", "", "", "", ".rdata", ".pdata"}, 3, 6, 7));
+    // Its header declares no tables: what is at their place isn't one.
+    WriteSectionsPe(blank_root / "Undeclared.exe", deathloop, 10, 12, 13, 0x60000020, 0);
+    CHECK(!HasDenuvoLayout((blank_root / "Undeclared.exe").string()));
+    CHECK(FindDenuvoExecutables(blank_root.string()) == std::vector<std::string>{"Deathloop.exe"});
     // A walk that leaves programs unread says so: past 64 of them, a Denuvo one may be among the rest.
     const auto many_root = fresh();
     for (int i = 0; i < 64; ++i) WritePe(many_root / ("A" + std::to_string(100 + i) + ".exe"), program(2, "\x55"));
@@ -660,6 +688,13 @@ int main() {
     CHECK(FindDenuvoExecutables(many_root.string(), &complete).empty() && !complete);
     fs::remove(many_root / "A100.exe");
     CHECK(FindDenuvoExecutables(many_root.string(), &complete).size() == 1 && complete);
+    // So does one it can't read; an empty file is read.
+    const auto unread_root = fresh();
+    WritePe(unread_root / "Game.exe", program(2, "\x55"));
+    std::ofstream(unread_root / "Empty.exe").close();
+    CHECK(FindDenuvoExecutables(unread_root.string(), &complete).empty() && complete);
+    fs::permissions(unread_root / "Game.exe", fs::perms::none);
+    CHECK(FindDenuvoExecutables(unread_root.string(), &complete).empty() && !complete);
 
     // Zero-filled pages without Steam's handshake are not CEG.
     WritePe(root / "Plain.exe", program(5, "\x55\x8b\xec"));

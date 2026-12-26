@@ -1,5 +1,6 @@
 #include "open_modes_walk.h"
 #include "homebrew/runtime_host.hpp"
+#include "runtime/game_probe.h"
 #include "runtime/publisher_runtime.h"
 #include "tzst_fixture.h"
 #include "gog/dependencies.h"
@@ -14799,7 +14800,8 @@ std::string DenuvoLayoutProgram() {
 // programs has them read at its next Play.
 void DrmSystemCallsFollowEpicPrograms() {
   using playden::GameId;
-  for (const bool prepared_before : {false, true}) {
+  struct Case { bool prepared_before, recorded_none; };
+  for (const auto& [prepared_before, recorded_none] : {Case{false, false}, Case{true, false}, Case{true, true}}) {
     const auto epic = GameId::Epic("d43a176b083c4f92867c2313c6326d26");
     Fixture fixture;
     GamesMove move;
@@ -14858,13 +14860,16 @@ void DrmSystemCallsFollowEpicPrograms() {
     CHECK(move.Logged(tag + " unknown->none (programs read)"));
     CHECK(Read(profile).find("PW_SYSCALL_DISPATCH") == std::string::npos);
     host->Shutdown();
-    // As an older Playden left it: nothing recorded. The game program is Denuvo's now (it was all along).
+    // As an older Playden left it: nothing recorded, or "none" by a rule that missed this layout. The game program is
+    // Denuvo's now (it was all along).
     const auto installs = config.state_root / "installs.json";
     auto state = Read(installs);
     const std::string field = ",\"store_drm\":\"none\"";
-    const auto at = state.find(field);
+    const std::string rule = ",\"store_drm_rule\":" + std::to_string(playden::runtime::kDenuvoLayoutRule);
+    const auto at = state.find(field + rule);
     CHECK(at != std::string::npos);
-    state.erase(at, field.size());
+    if (recorded_none) state.erase(at + field.size(), rule.size());
+    else state.erase(at, field.size() + rule.size());
     Write(installs, state, 0666);
     Write(root / "Maneater/Binaries/Win64/Maneater-Win64-Shipping.exe", DenuvoLayoutProgram(), 0644);
     host = std::make_unique<RuntimeHost>(config);
@@ -14876,7 +14881,7 @@ void DrmSystemCallsFollowEpicPrograms() {
     }, 30);
     if (played.play_refusals.count(number)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(number).c_str());
     CHECK(played.handoff_ready);
-    CHECK(move.Logged(tag + " unknown->denuvo (programs read)"));
+    CHECK(move.Logged(tag + (recorded_none ? " none" : " unknown") + "->denuvo (programs read)"));
     CHECK(Read(profile).find("\nenv = PW_SYSCALL_DISPATCH=1\n") != std::string::npos);
     host->Shutdown();
   }
