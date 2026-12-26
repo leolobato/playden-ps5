@@ -306,6 +306,25 @@ void MeasuringGivesWay() {
   CHECK(fixture.Logged(stopped) && !fixture.Logged(measured));
 }
 
+// A game copied into Playden shows its installed size: its folder on the drive is measured only once it is uninstalled.
+void CopiedGamesAreNotMeasured() {
+  Fixture fixture;
+  Write(fixture.root / "mnt/usb0/playden/import/Zoo/Zoo.exe", "MZ");  // measured after Rally
+  fixture.Start(false);
+  fixture.Add();
+  CHECK(fixture.store->QueueCopy(kId).ok() && fixture.store->StartCopy(kId).ok() && fixture.store->FinishCopy(kId).ok());
+  fixture.Stop();
+  fixture.Start();
+  WaitFor([&] { return fixture.Size("Zoo") > 0; }, "the other folder's size");
+  const auto snapshot = fixture.local->Snapshot();
+  CHECK(std::any_of(snapshot->candidates.begin(), snapshot->candidates.end(),
+                    [](const auto& candidate) { return candidate.imported_id == kId; }));
+  CHECK(!fixture.Logged("import measure folder=/mnt/usb0/playden/import/Rally"));
+  CHECK(fixture.store->Uninstalled(kId).ok());
+  fixture.local->LookForGames();
+  WaitFor([&] { return fixture.Size("Rally") > 0; }, "the size once it can be added again");
+}
+
 void PlanLeavesOutTheWebPagesTemporaryFiles() {
   Fixture fixture;
   const auto base = fixture.source / "saves";
@@ -1292,6 +1311,7 @@ int main() {
   PlanCoversTheTree();
   CandidatesAreMeasured();
   MeasuringGivesWay();
+  CopiedGamesAreNotMeasured();
   PlanLeavesOutTheWebPagesTemporaryFiles();
   LinksAreRefused();
   CopiesIntoPlayden();

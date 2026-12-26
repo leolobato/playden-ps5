@@ -670,7 +670,9 @@ void LocalLibrarySource::Scan() {
 // The copy plan's walk opens every file, so it isn't part of the search: the rows show first.
 void LocalLibrarySource::MeasureNext() {
   auto& candidate = candidates_[measured_];
-  if (candidate.programs.empty()) {  // can't be added: no size to show
+  const auto game = candidate.imported_id.empty() ? std::nullopt : store_.Find(candidate.imported_id);
+  // No size to show: the folder can't be added, or its game plays from its copy in Playden.
+  if (candidate.programs.empty() || (game && game->state == ImportState::kCopied)) {
     ++measured_;
     return;
   }
