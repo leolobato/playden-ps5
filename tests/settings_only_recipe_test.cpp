@@ -426,6 +426,22 @@ void Share() {
     const auto turned_on = BuildSettingsOnlyRecipe(fixes_base, plain, on, playden::GameRef::Steam(274520), "Darkwood");
     CHECK(turned_on.recipe.defaults.at("subpage_fixes") == "on");
   }
+  // Thread turn-taking the same way.
+  {
+    auto turns_kit = kit;
+    turns_kit.profile_version_2 = true;
+    auto turns_base = Read("\"program\": \"Bin/Old.exe\"");
+    auto turns_filled = turns_base;
+    FillSettingsOnlyRecipe(&turns_filled.recipe, own, copy);
+    EffectiveSettings plain, on;
+    CHECK(BuildEffectiveSettings(turns_filled.recipe, nullptr, {}, turns_kit, &plain, &error));
+    CHECK(plain.values.at("thread_scheduling").available && plain.values.at("thread_scheduling").value == "off");
+    CHECK(BuildEffectiveSettings(turns_filled.recipe, nullptr, {{"thread_scheduling", "on"}}, turns_kit, &on, &error));
+    const auto untouched = BuildSettingsOnlyRecipe(turns_base, plain, plain, playden::GameRef::Steam(274520), "Darkwood");
+    CHECK(!untouched.recipe.defaults.count("thread_scheduling"));
+    const auto turned_on = BuildSettingsOnlyRecipe(turns_base, plain, on, playden::GameRef::Steam(274520), "Darkwood");
+    CHECK(turned_on.recipe.defaults.at("thread_scheduling") == "on");
+  }
   // Online is shared; the sign-in and invites stay each player's own; Offline emulation and its Steam network value
   // are shared.
   SetOnlineSteamEnabled(true);

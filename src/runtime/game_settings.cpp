@@ -490,6 +490,19 @@ std::vector<SettingDefinition> BuildCatalogue() {
                         {{"kit", "Runtime default", ""}, {"4", "4 cores", "For games that fail with many cores."},
                          {"8", "8 cores", ""}},
                         "kit", 3, ApplyMode::kGameClosed));
+  // A PS5 title's threads keep their CPU until they wait (SCHED_FIFO): once a game spins on all 13 of a title's CPUs,
+  // the thread they wait for never runs and the game freezes (DEATHLOOP, #1571). On, they take turns and the game's own
+  // thread priorities count ([runtime] thread_scheduling, prospero-win patch 0882). 15 other games ran the same with it
+  // (2026-12-27), but a raised thread that never waits could now hold up the others, so it is off by default.
+  {
+    auto turns = Choice("thread_scheduling", "Thread turn-taking", "How the game's threads share the processor cores.",
+                        "", G::kWindows,
+                        {{"off", "Off", "A thread keeps its core until it has to wait."},
+                         {"on", "On", "Threads take turns, as on Windows. For games that freeze, often while loading."}},
+                        "off", 3, ApplyMode::kGameClosed);
+    turns.since = "0.15.0";
+    list.push_back(std::move(turns));
+  }
   list.push_back(Choice("address_space", "Address space", "How much memory a 32-bit program can use.",
                         "WINE_LARGE_ADDRESS_AWARE", G::kWindows,
                         {{"kit", "Runtime default", "2 GB, unless the program asks for more."},
@@ -827,6 +840,11 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
     if (!kit.large_address_aware) return "Needs a newer runtime kit that gives 32-bit games 4 GB.";
     if (const auto program = values.find("architecture"); program != values.end() && program->second.value == "pe64")
       return "Only for 32-bit programs.";
+  }
+  // [runtime] thread_scheduling is older than profile version 2 (kit 0.13), which every title that reads it has.
+  if (id == "thread_scheduling") {
+    if (kit.profile_version_2_needs_update) return kAppliesAfterKitUpdate;
+    if (!kit.profile_version_2) return "Needs a newer runtime kit.";
   }
   if (id == "subpage_fixes" && !kit.subpage_fixes)
     return kit.subpage_fixes_needs_update ? kAppliesAfterKitUpdate
@@ -2388,12 +2406,19 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
     return locale.available && !locale.value.empty() && locale.value != "en-US" ? locale.value : std::string();
   };
   const std::string system_locale = locale_line("system_locale"), user_locale = locale_line("locale");
-  if (settings.profile_version == 2 || translator || !system_locale.empty() || !user_locale.empty()) {
+  // Thread turn-taking: On writes true. Off writes false only where someone chose it: with no line the title still turns
+  // it on for a program it knows freezes without it (Deathloop.exe).
+  const auto& turns = OptionalValue(settings, "thread_scheduling");
+  const bool turns_on = turns.available && turns.value == "on";
+  const bool turns_off = turns.available && turns.value == "off" && turns.source != ValueSource::kPlayden;
+  if (settings.profile_version == 2 || translator || !system_locale.empty() || !user_locale.empty() || turns_on ||
+      turns_off) {
     text += "\n[runtime]\n";
     if (settings.profile_version == 2) text += "version = 2\n";
     if (translator) text += "cpu = translator\n";
     if (!system_locale.empty()) text += "system_locale = " + system_locale + "\n";
     if (!user_locale.empty()) text += "user_locale = " + user_locale + "\n";
+    if (turns_on || turns_off) text += std::string("thread_scheduling = ") + (turns_on ? "true\n" : "false\n");
   }
   if (value("logging") == "verbose") text += std::string("\n[debug]\nwinedebug = ") + kVerboseWinedebug + "\n";
   if (value("logging") == "input") text += std::string("\n[debug]\nwinedebug = ") + kInputWinedebug + "\n";

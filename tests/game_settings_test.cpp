@@ -187,8 +187,8 @@ int main(int argc, char** argv) {
         "graphics", "d3d12", "d3d12_feature_level", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
         "reported_vram",
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",
-        "locale", "system_locale", "cpu_topology", "address_space", "cpu", "network_adapters", "subpage_fixes", "logging",
-        "environment", "program_folder", "program_arguments", "arguments", "architecture", "dll_overrides",
+        "locale", "system_locale", "cpu_topology", "thread_scheduling", "address_space", "cpu", "network_adapters",
+        "subpage_fixes", "logging", "environment", "program_folder", "program_arguments", "arguments", "architecture", "dll_overrides",
         "library_overrides", "registry_dll_overrides"};
     CHECK(ids == expected);
     for (std::size_t index = 1; index < SettingsCatalogue().size(); ++index)
@@ -2147,6 +2147,40 @@ int main(int argc, char** argv) {
       CHECK(!settings.values.at("cpu").available);
       CHECK(RenderProsperoProfile(hl2, settings, target, &profile, &reason));
       CHECK(profile.text.find("cpu =") == std::string::npos);
+      // Thread turn-taking: Off by default, which writes nothing (the title then decides for a program it knows). On
+      // writes true, next to the version; Off over a recipe that turns it on writes false.
+      {
+        const auto turns = [&](const GameRecipe& game, const std::map<std::string, std::string>& overrides,
+                               const KitCapabilities& with) {
+          CHECK(BuildEffectiveSettings(game, nullptr, overrides, with, &settings, &error));
+          CHECK(RenderProsperoProfile(game, settings, target, &profile, &reason));
+          CHECK(TitleTakes(profile.text));
+          return profile.text;
+        };
+        CHECK(turns(pe64, {}, v2).find("thread_scheduling") == std::string::npos);
+        CHECK(Value(settings, "thread_scheduling") == "off" && settings.values.at("thread_scheduling").available);
+        const auto on = turns(pe64, {{"thread_scheduling", "on"}}, v2);
+        CHECK(on.find("\n[runtime]\nversion = 2\nthread_scheduling = true\n") != std::string::npos);
+        CHECK(CheckProsperoProfile(on, &reason, {.runtime_version = true}));
+        CHECK(!CheckProsperoProfile(on, &reason, {.runtime_locale = true}));  // [runtime] without version 2
+        auto not_a_flag = on;
+        not_a_flag.replace(not_a_flag.find("thread_scheduling = true"), 24, "thread_scheduling = on");
+        CHECK(!CheckProsperoProfile(not_a_flag, &reason, {.runtime_version = true}));
+        CHECK(turns(hl2, {{"thread_scheduling", "on"}}, v2).find("thread_scheduling = true\n") != std::string::npos);
+        auto recipe = pe64;
+        recipe.defaults["thread_scheduling"] = "on";
+        CHECK(turns(recipe, {}, v2).find("thread_scheduling = true\n") != std::string::npos);
+        CHECK(!settings.values.at("thread_scheduling").locked);
+        CHECK(turns(recipe, {{"thread_scheduling", "off"}}, v2).find("thread_scheduling = false\n") != std::string::npos);
+        // A title from before profile version 2 keeps the choice for its update; a kit without it closes the row.
+        CHECK(turns(recipe, {}, KitForTitleRuntime(v2, false)).find("thread_scheduling") == std::string::npos);
+        CHECK(settings.values.at("thread_scheduling").waits_for_update &&
+              settings.values.at("thread_scheduling").after_update == "on");
+        auto old_kit = v2;
+        old_kit.profile_version_2 = false;
+        CHECK(turns(recipe, {}, old_kit).find("thread_scheduling") == std::string::npos);
+        CHECK(!settings.values.at("thread_scheduling").available);
+      }
       // A runtime that takes 4096-byte arguments also takes a profile up to 16384 bytes, with short arguments too.
       CHECK(BuildEffectiveSettings(hl2, nullptr, {}, lae, &settings, &error) && settings.long_profile);
       CHECK(BuildEffectiveSettings(hl2, nullptr, {}, every, &settings, &error) && !settings.long_profile);

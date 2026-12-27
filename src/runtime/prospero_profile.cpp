@@ -508,6 +508,8 @@ bool CheckProsperoProfile(std::string_view text, std::string* reason, ProsperoPr
         if (value != "native" && value != "translator") return bad("not native or translator");
       } else if (key == "version") {
         if (value != "1" && value != "2") return bad("not 1 or 2");
+      } else if (features.runtime_version && key == "thread_scheduling") {
+        if (value != "true" && value != "false") return bad("not true or false");
       } else if (features.runtime_locale && (key == "system_locale" || key == "user_locale")) {
         // The names prospero-win's title takes (src/pw_game_profile.c runtime_locales).
         static constexpr std::string_view kLocales[] = {"en-US", "en-GB", "de-DE", "fr-FR", "es-ES", "it-IT", "pt-BR",
