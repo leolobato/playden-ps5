@@ -228,7 +228,7 @@
     "purpose": "Read-only native installed-title inventory; no native database writes"
   },
   "kit_radv": {
-    "ps5_mesa_revision": "e9b8b93203c171494853d0f98063f09f04ac5e50",
+    "ps5_mesa_revision": "ee4ab404bf2966a413479cc4ce763687ad538be6",
     "ps5_mesa_url": "https://github.com/leolobato/PS5_Mesa.git",
     "ps5_vulkan_revision": "8aee3af",
     "ps5_vulkan_url": "https://github.com/mpereiraesaa/PS5_Vulkan.git",
