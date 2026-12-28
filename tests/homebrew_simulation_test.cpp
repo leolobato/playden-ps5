@@ -2065,6 +2065,7 @@ void publisher_sign_in_scenarios(const std::filesystem::path& fixtures, const st
           "publisher: no sign-in needed");
     const std::pair<const char*, const char*> screens[] = {
         {"publisher-sign-in", "Waiting for the page to open"}, {"publisher-sign-in-connected", "Page opened"},
+        {"publisher-sign-in-getting-pack", "Downloading the Rockstar Games pack · 40%"},
         {"publisher-sign-in-checking", "Checking your Rockstar Games account"},
         {"publisher-sign-in-signed-in", "Signed in as FixturePlayer"},
         {"publisher-sign-in-refused", "That sign-in has expired. Sign in on your phone again."},
@@ -2076,6 +2077,10 @@ void publisher_sign_in_scenarios(const std::filesystem::path& fixtures, const st
                   row("publisher-status")->title == status,
               scenario);
     }
+    check(simulation.scenario("publisher-sign-in-getting-pack") && !row("publisher-step-1") && !row("publisher-retry") &&
+              row("publisher-status")->value.empty() && simulation.state().navigation.focus_key == "publisher-cancel" &&
+              simulation.state().publishers.sign_in.address.empty(),
+          "publisher: no code and no steps before the pack is ready");
     check(simulation.scenario("publisher-sign-in") && row("publisher-status")->value == "Code expires in 10:00" &&
               !simulation.state().publishers.sign_in.address.empty(),
           "publisher: the fixture code has an address and ten minutes");

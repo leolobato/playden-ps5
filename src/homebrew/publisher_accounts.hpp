@@ -29,7 +29,7 @@ class PublisherAccounts {
     // Stores a credential and says how it went; called on the page's thread, it may wait for the
     // runtime host (RuntimeHost::SubmitPublisherSignInNow). It wipes the credential.
     std::function<runtime::PhoneRelayAnswer(runtime::Publisher, std::string credential)> submit;
-    // The publisher pack's sign-in page; nothing when it can't be read (the paste page answers).
+    // The publisher pack's sign-in page; nothing when it can't be read.
     std::function<std::optional<std::string>(const std::string& path)> read_page;
     std::function<void(const std::string&)> log;  // no credentials or addresses are passed
   };
@@ -39,9 +39,10 @@ class PublisherAccounts {
   PublisherAccounts(const PublisherAccounts&) = delete;
   PublisherAccounts& operator=(const PublisherAccounts&) = delete;
 
-  // Opens a new page for the publisher (name: "Rockstar Games"; page_path: its pack's sign-in
-  // page, "" for none), closing any earlier one.
-  void Begin(runtime::Publisher publisher, const std::string& name, const std::string& page_path);
+  // Opens a new page for the publisher (name: "Rockstar Games"; page_path: its pack's sign-in page), closing any
+  // earlier one. Only the pack's page says how to sign in, so without it nothing opens: the sign-in fails, and this
+  // returns false.
+  bool Begin(runtime::Publisher publisher, const std::string& name, const std::string& page_path);
   // Closes the page; a credential being checked still finishes, but the screen no longer follows it.
   void Cancel();
   LivePublisherSignIn Current();

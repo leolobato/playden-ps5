@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -176,6 +177,9 @@ struct UpdateSnapshot {
   std::uint64_t kit_installs = 0;
   std::uint64_t kit_reinstalls_done = 0;
   PackInstallSnapshot pack;
+  // Why each pack of the last CheckPack that failed did (PublisherPack::name -> its error): pack shows only the last.
+  std::map<std::string, std::string> pack_errors;
+  bool pack_checking = false;  // a CheckPack was asked for and hasn't ended
   // Publisher packs installed since Playden started: the runtime looks for them again whenever this grows.
   std::uint64_t packs_installed = 0;
 };

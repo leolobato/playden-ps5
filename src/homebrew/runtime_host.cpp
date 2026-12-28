@@ -668,6 +668,7 @@ struct RuntimeHost::Composition {
   std::optional<rt::PublisherPackStatus> publisher_pack;
   std::map<rt::Publisher, LoadedPublisher> publishers;
   std::map<rt::Publisher, std::string> publisher_failures;
+  std::map<rt::Publisher, std::uint64_t> publisher_checks;  // the latest RefreshPublishers done for each
   std::map<std::string, CachedPublisher> install_publishers;
   // Launcher hints of publisher games, offered once the pack says whether it covers the program (OfferPublisherHints).
   struct PublisherHint {
@@ -1230,17 +1231,21 @@ RuntimePublisherToken RuntimeHost::PublisherAccessToken(rt::Publisher publisher,
   return answer;
 }
 
-void RuntimeHost::RefreshPublishers() {
+std::uint64_t RuntimeHost::RefreshPublishers() {
+  std::uint64_t serial = 0;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (stopping_) return;
+    if (stopping_) return 0;
+    serial = ++publisher_serial_;
     for (const auto publisher : rt::kPublishers) {
       auto request = std::make_unique<PublisherRequest>();
       request->publisher = publisher;
+      request->serial = serial;
       publisher_requests_.push_back(std::move(request));
     }
   }
   wake_.notify_all();
+  return serial;
 }
 
 // A kit replaced after startup (an upload with --replace) keeps this Playden on the old kit's paths,
@@ -10115,6 +10120,8 @@ void RuntimeHost::PublishPublishers(Composition& c) {
     view.publisher = publisher;
     view.name = PublisherDisplayName(publisher);
     view.needs_account = rt::PublisherNeedsAccount(publisher);
+    if (const auto check = c.publisher_checks.find(publisher); check != c.publisher_checks.end())
+      view.pack_check = check->second;
     const auto account = rt::LoadPublisherAccount(PublisherAccountRoot().string(), publisher);
     view.account = account.state;
     view.display = account.display;
@@ -10150,6 +10157,7 @@ void RuntimeHost::RunPublisherRequest(Composition* c, PublisherRequest& request)
     c->publishers.erase(request.publisher);
     c->publisher_failures.erase(request.publisher);
     LoadPublisher(*c, request.publisher);
+    c->publisher_checks[request.publisher] = request.serial;
     PublishPublishers(*c);
     // A game the pack's listing decides (an EA copy from another store) may be the publisher's now, or no longer.
     for (const auto& record : c->repository.Snapshot()) PublisherOf(*c, record);

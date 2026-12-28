@@ -126,13 +126,13 @@ void ANewCodeClosesTheOldPage() {
   int submissions = 0;
   std::optional<Publisher> seen;
   PublisherAccounts accounts(Loopback(&submissions, &seen));
-  accounts.Begin(Publisher::kRockstar, "Rockstar Games", "");
+  CHECK(accounts.Begin(Publisher::kRockstar, "Rockstar Games", "/pack/signin/index.html"));
   const auto first = accounts.Current().address;
-  CHECK(Has(Get(first), "<textarea"));  // no pack page: the paste page answers
-  accounts.Begin(Publisher::kRockstar, "Rockstar Games", "/missing.html");
+  CHECK(Has(Get(first), "<html>pack page</html>"));
+  CHECK(accounts.Begin(Publisher::kRockstar, "Rockstar Games", "/pack/signin/index.html"));
   const auto second = accounts.Current().address;
   CHECK(second != first);
-  CHECK(Has(Get(second), "<textarea"));  // an unreadable pack page: the paste page answers
+  CHECK(Has(Get(second), "<html>pack page</html>"));
   // The first page closes within its poll interval.
   bool closed = false;
   for (int i = 0; i < 50 && !closed; ++i) {
@@ -144,13 +144,27 @@ void ANewCodeClosesTheOldPage() {
   CHECK(submissions == 0);
 }
 
+// Only the pack's page says how to sign in: without it nothing opens, not the bare paste page (#1600).
+void WithoutThePacksPageNothingOpens() {
+  int submissions = 0;
+  std::optional<Publisher> seen;
+  PublisherAccounts accounts(Loopback(&submissions, &seen));
+  CHECK(accounts.Begin(Publisher::kRockstar, "Rockstar Games", "/pack/signin/index.html"));
+  for (const char* page : {"", "/missing.html"}) {
+    CHECK(!accounts.Begin(Publisher::kRockstar, "Rockstar Games", page));
+    const auto view = accounts.Current();
+    CHECK(view.slug == "rockstar" && view.state == PublisherSignInState::Failed && view.address.empty());
+    CHECK(view.message == "Playden couldn't read the sign-in page of the Rockstar Games pack. Try again.");
+  }
+}
+
 void ExpiresAfterItsLifetime() {
   int submissions = 0;
   std::optional<Publisher> seen;
   auto config = Loopback(&submissions, &seen);
   config.lifetime_ms = 300;
   PublisherAccounts accounts(std::move(config));
-  accounts.Begin(Publisher::kRockstar, "Rockstar Games", "");
+  accounts.Begin(Publisher::kRockstar, "Rockstar Games", "/pack/signin/index.html");
   CHECK(accounts.Current().state == PublisherSignInState::Waiting);
   bool expired = false;
   for (int i = 0; i < 100 && !expired; ++i) {
@@ -166,7 +180,7 @@ void WithoutANetworkNothingOpens() {
   auto config = Loopback(&submissions, &seen);
   config.lan_address = [] { return std::optional<std::string>(); };
   PublisherAccounts accounts(std::move(config));
-  accounts.Begin(Publisher::kRockstar, "Rockstar Games", "");
+  accounts.Begin(Publisher::kRockstar, "Rockstar Games", "/pack/signin/index.html");
   const auto view = accounts.Current();
   CHECK(view.state == PublisherSignInState::NoNetwork && view.address.empty() && view.slug == "rockstar");
 }
@@ -186,7 +200,7 @@ void ACheckStillRunningEndsBeforeShutdown() {
   std::thread phone;
   {
     PublisherAccounts accounts(std::move(config));
-    accounts.Begin(Publisher::kRockstar, "Rockstar Games", "");
+    accounts.Begin(Publisher::kRockstar, "Rockstar Games", "/pack/signin/index.html");
     address = accounts.Current().address;
     phone = std::thread([address] { Post(address, "{\"token\":\"good\"}"); });
     for (int i = 0; i < 100 && accounts.Current().state != PublisherSignInState::Checking; ++i)
@@ -226,6 +240,7 @@ int main() {
   ReadsTheSignInPage();
   FollowsOneSignIn();
   ANewCodeClosesTheOldPage();
+  WithoutThePacksPageNothingOpens();
   ExpiresAfterItsLifetime();
   WithoutANetworkNothingOpens();
   ACheckStillRunningEndsBeforeShutdown();

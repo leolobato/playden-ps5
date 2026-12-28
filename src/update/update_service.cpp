@@ -1062,7 +1062,12 @@ void UpdateService::CheckPack() {
   bool any = false;
   for (const auto& pack : config_.packs) any = any || (!pack.url.empty() && pack.ready && pack.install);
   if (!any) return;
-  Run([this] { DoPack(); });
+  // Already here, not on the worker: whoever asked never sees an earlier check's errors as this one's.
+  Set([](UpdateSnapshot& s) { s.pack_checking = true; s.pack_errors.clear(); });
+  Run([this] {
+    DoPack();
+    Set([](UpdateSnapshot& s) { s.pack_checking = false; });
+  });
 }
 
 void UpdateService::FailPack(const std::string& message, const std::string& detail) {
@@ -1070,6 +1075,7 @@ void UpdateService::FailPack(const std::string& message, const std::string& deta
   Set([&](UpdateSnapshot& s) {
     s.pack.phase = PackInstallPhase::kFailed;
     s.pack.error = message;
+    s.pack_errors[s.pack.name] = message;
   });
 }
 

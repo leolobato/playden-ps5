@@ -67,7 +67,7 @@ void PublisherAccounts::Retire() {
                  retired_.end());
 }
 
-void PublisherAccounts::Begin(runtime::Publisher publisher, const std::string& name, const std::string& page_path) {
+bool PublisherAccounts::Begin(runtime::Publisher publisher, const std::string& name, const std::string& page_path) {
   Retire();
   publisher_ = publisher;
   const std::string slug = runtime::PublisherSlug(publisher);
@@ -75,18 +75,21 @@ void PublisherAccounts::Begin(runtime::Publisher publisher, const std::string& n
   const auto log = [this](const std::string& line) {
     if (config_.log) config_.log(line);
   };
+  runtime::PhoneRelayPage page{"Sign in to " + name, {}};
+  if (!page_path.empty())
+    if (auto html = config_.read_page(page_path)) page.html = std::move(*html);
+  if (page.html.empty()) {
+    view_.state = PublisherSignInState::Failed;
+    view_.message = "Playden couldn't read the sign-in page of the " + name + " pack. Try again.";
+    log("publisher sign-in " + slug + " not started: " + (page_path.empty() ? "the pack has no page" : "page unreadable"));
+    return false;
+  }
   const auto host = config_.lan_address ? config_.lan_address() : std::nullopt;
   if (!host) {
     view_.state = PublisherSignInState::NoNetwork;
     log("publisher sign-in " + slug + " not started: no network address");
-    return;
+    return true;
   }
-  runtime::PhoneRelayPage page{"Sign in to " + name, {}};
-  if (!page_path.empty()) {
-    if (auto html = config_.read_page(page_path)) page.html = std::move(*html);
-    else log("publisher sign-in " + slug + " page unreadable; the paste page answers");
-  }
-  const bool pack_page = !page.html.empty();
   auto relay = std::make_unique<runtime::PhoneRelay>();
   std::string reason;
   const bool started = relay->Start(
@@ -100,12 +103,13 @@ void PublisherAccounts::Begin(runtime::Publisher publisher, const std::string& n
     view_.state = PublisherSignInState::Failed;
     view_.message = "Playden couldn't open the sign-in page (" + reason + ").";
     log("publisher sign-in " + slug + " page failed: " + reason);
-    return;
+    return true;
   }
   relay_ = std::move(relay);
   view_.address = relay_->Address();
   view_.expires_at = (config_.now_unix ? config_.now_unix() : 0) + config_.lifetime_ms / 1000;
-  log("publisher sign-in " + slug + " page open" + (pack_page ? " (pack page)" : " (paste page)"));
+  log("publisher sign-in " + slug + " page open (pack page)");
+  return true;
 }
 
 void PublisherAccounts::Cancel() {

@@ -8552,16 +8552,18 @@ bool Simulation::scenario(const std::string& name) {
             begin_publisher_sign_in("rockstar", {});
             auto& sign_in = state_.publishers.sign_in;
             const auto step = name.substr(std::min<std::size_t>(name.size(), 18));
-            sign_in.state = step == "connected" ? SignIn::Connected : step == "checking" ? SignIn::Checking
+            sign_in.state = step == "getting-pack" ? SignIn::GettingPack : step == "connected" ? SignIn::Connected : step == "checking" ? SignIn::Checking
                 : step == "signed-in" ? SignIn::SignedIn : step == "refused" ? SignIn::Refused
                 : step == "expired" ? SignIn::Expired : step == "no-network" ? SignIn::NoNetwork
                 : step == "failed" ? SignIn::Failed : SignIn::Waiting;
             if (sign_in.state == SignIn::SignedIn) sign_in.display = "FixturePlayer";
+            if (sign_in.state == SignIn::GettingPack) sign_in.message = "Downloading the Rockstar Games pack · 40%";
             if (sign_in.state == SignIn::Refused) sign_in.message = "That sign-in has expired. Sign in on your phone again.";
             if (sign_in.state == SignIn::Failed) sign_in.message = "Playden couldn't open the sign-in page (no free port).";
-            if (sign_in.state == SignIn::Expired || sign_in.state == SignIn::NoNetwork) sign_in.address.clear();
-            if (sign_in.state != SignIn::Waiting && sign_in.state != SignIn::Connected && sign_in.state != SignIn::Checking &&
-                sign_in.state != SignIn::SignedIn)
+            if (sign_in.state == SignIn::Expired || sign_in.state == SignIn::NoNetwork || sign_in.state == SignIn::GettingPack)
+                sign_in.address.clear();
+            if (sign_in.state != SignIn::GettingPack && sign_in.state != SignIn::Waiting &&
+                sign_in.state != SignIn::Connected && sign_in.state != SignIn::Checking && sign_in.state != SignIn::SignedIn)
                 state_.navigation.focus_key = "publisher-retry";
             if (sign_in.state == SignIn::SignedIn) state_.navigation.focus_key = "publisher-done";
         } else {
@@ -10973,6 +10975,8 @@ void Simulation::rebuild_view() {
             ? "Playden can't find this PS5 on a network. Connect it to Wi-Fi or a network cable, then try again."
             : sign_in.state == SignIn::Expired ? "Codes work for ten minutes. Get a new one to sign in."
             : sign_in.state == SignIn::Failed ? (sign_in.message.empty() ? "Playden couldn't open the sign-in page." : sign_in.message)
+            : sign_in.state == SignIn::GettingPack
+                ? "Signing in needs the " + name + " pack. The code shows here once the pack is ready."
             : "Your phone or computer needs to be on the same network as this PS5.";
         if (open || sign_in.state == SignIn::SignedIn) {
             // A sign-in the player copies from the publisher's page reads like GOG's.
@@ -10993,6 +10997,7 @@ void Simulation::rebuild_view() {
         switch (sign_in.state) {
         case SignIn::Idle:
         case SignIn::Starting: status.title = "Opening the sign-in page…"; break;
+        case SignIn::GettingPack: status.title = sign_in.message; break;
         case SignIn::Waiting: status.title = "Waiting for the page to open"; break;
         case SignIn::Connected: status.title = "Page opened"; break;
         case SignIn::Checking: status.title = "Checking your " + name + " account"; break;

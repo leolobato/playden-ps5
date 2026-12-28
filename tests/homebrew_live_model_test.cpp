@@ -3521,6 +3521,15 @@ void live_publisher_accounts(const std::filesystem::path& base) {
     check(model.action("r1") && model.state().navigation.route == Route::PublisherSignIn,
           "publisher: L1/R1 don't leave a sign-in that is under way");
 
+    // The pack that has the page isn't loaded yet: the screen says what it waits for, with no steps to follow.
+    publishers.sign_in = {"rockstar", PublisherSignInState::GettingPack, {}, 0, {}, "Downloading the Rockstar Games pack"};
+    model.SetPublishers(publishers);
+    check(find_row(model, "publisher-status")->title == "Downloading the Rockstar Games pack" &&
+              find_row(model, "publisher-status")->tone == "busy" && !find_row(model, "publisher-step-1") &&
+              model.view().subtitle == "Signing in needs the Rockstar Games pack. The code shows here once the pack is ready." &&
+              model.state().navigation.focus_key == "publisher-cancel" && !find_row(model, "publisher-retry"),
+          "publisher: waits for the pack");
+
     publishers.sign_in = {"rockstar", PublisherSignInState::Waiting, "http://192.168.1.20:8099/s/abc", 1'800'000'600, {}, {}};
     model.SetPublishers(publishers);
     check(find_row(model, "publisher-status")->title == "Waiting for the page to open" &&

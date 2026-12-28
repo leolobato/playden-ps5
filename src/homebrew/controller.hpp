@@ -324,6 +324,23 @@ class Controller {
   // and sign-in page projected for Settings, the game page and the sign-in screen.
   void TickPublishers();
   PublisherAccounts* publisher_accounts_ = nullptr;
+  // A sign-in asked for before the publisher's pack is loaded: only the pack has its page and can take the sign-in.
+  // It waits for the pack's download and then for the runtime to load it, and the page opens by itself.
+  struct PublisherSignInWait {
+    runtime::Publisher publisher = runtime::Publisher::kRockstar;
+    bool downloading = false;       // the self-update service looks for the pack first; then the runtime does
+    bool asked_check = false;       // this wait asked for the pack check that is pending
+    std::string download_error;     // why the download failed: shown unless the runtime can use a pack all the same
+    std::uint64_t pack_check = 0;   // the RefreshPublishers whose answer ends the wait
+    std::string failed;             // why the pack can't be used: the wait is over, Try again starts another
+  };
+  std::optional<PublisherSignInWait> publisher_sign_in_wait_;
+  // The RefreshPublishers asked for when a pack's page couldn't be read: until it is done the page is the same one.
+  std::uint64_t publisher_page_check_ = 0;
+  void DropPublisherSignInWait();
+  void BeginPublisherSignIn(const RuntimePublisherView& view);
+  void FollowPublisherSignInWait(const RuntimeSnapshot& snapshot);
+  LivePublisherSignIn PublisherSignInWaitView(const RuntimeSnapshot& snapshot) const;
   // The publisher game whose details page last asked the runtime to check its account: asked once per opening.
   std::pair<std::string, GameId> checked_publisher_details_;
   // The EA publisher account as last seen: the EA store's account is that account, so a change restores it again, a

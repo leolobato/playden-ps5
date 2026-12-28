@@ -455,6 +455,7 @@ struct RuntimePublisherView {
   bool pack_checked = false;
   bool pack_ready = false;
   std::string pack_message;
+  std::uint64_t pack_check = 0;  // the latest RefreshPublishers whose look for this pack is in this view
   std::string signin_page;    // the pack's sign-in page (host path), "" when it has none
   std::string runtime_label;  // the runtime the pack makes from games' installers, "" when none
   bool launcher = false;      // the pack runs a launcher beside its games (stage manifest "helper")
@@ -947,8 +948,9 @@ class RuntimeHost {
   // is older than the pack's before_launch_minutes: a renewal that the server refuses marks it expired
   // (RuntimeSnapshot::publishers). For a page showing the account (a game's details).
   void CheckPublisher(runtime::Publisher publisher);
-  // Checks the publisher pack again (an upload while Playden runs) and reloads the accounts.
-  void RefreshPublishers();
+  // Checks the publisher pack again (an upload while Playden runs) and reloads the accounts. A publisher's view holds
+  // the answer once its pack_check reaches the number returned (0: closing, nothing asked).
+  std::uint64_t RefreshPublishers();
   // The signed-in account's access token, read on the worker, waiting up to `timeout`. With renew, the account is
   // renewed first, as a scheduled renewal would (a token the store just refused): a refused renewal marks it expired.
   // One the worker hasn't taken by then is withdrawn and answers kBusy, as is one whose caller sets `cancel` while it

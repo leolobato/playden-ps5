@@ -387,9 +387,13 @@ int main() {
     // Rockstar's fails: Ubisoft's is installed all the same, and counted, while the snapshot shows the failure.
     rockstar.install_ok = false;
     UpdateService first(config);
-    first.CheckPack(); Wait(first);
+    first.CheckPack();
+    Wait(first);
+    CHECK(!first.Snapshot().pack_checking);
     CHECK(first.Snapshot().pack.phase == PackInstallPhase::kFailed && first.Snapshot().pack.name == "Rockstar Games pack");
     CHECK(rockstar.installed.size() == 1 && ubisoft.installed.size() == 1 && first.Snapshot().packs_installed == 1);
+    CHECK((first.Snapshot().pack_errors == std::map<std::string, std::string>{
+        {"Rockstar Games pack", "Playden could not install the Rockstar Games pack."}}));
     first.Shutdown();
 
     // Both missing: both installed, the last one named.
@@ -400,7 +404,7 @@ int main() {
     UpdateService both(config);
     both.CheckPack(); Wait(both);
     CHECK(both.Snapshot().pack.phase == PackInstallPhase::kInstalled && both.Snapshot().pack.name == "Ubisoft Connect pack");
-    CHECK(both.Snapshot().packs_installed == 2);
+    CHECK(both.Snapshot().packs_installed == 2 && both.Snapshot().pack_errors.empty());
     CHECK(rockstar.installed == std::vector<std::string>{rockstar.bytes} && ubisoft.installed == std::vector<std::string>{ubisoft.bytes});
     both.Shutdown();
 

@@ -14623,6 +14623,47 @@ void PublisherGameStartsWithAnEarlierPack() {
   host.Shutdown();
 }
 
+// A pack put in place while Playden runs (its download, an upload) is loaded without a restart, with its sign-in page
+// (#1600); pack_check says which look the view is from.
+void PublisherPackIsPickedUpWhilePlaydenRuns() {
+  PublisherFixture f;
+  f.config.publisher_release = nullptr;  // the real pack lookup
+  f.config.publisher_root = "/data/playden/publisher";
+  f.config.publisher_pack_download = true;
+  const std::map<std::string, std::string> files = {{"stage.json", PublisherManifest("220")},
+                                                    {"proxy32.dll", "proxy-32"},
+                                                    {"helper.dll", "helper"},
+                                                    {"page/index.html", "<html></html>"}};
+  std::string tar;
+  std::map<std::string, std::string> digests;
+  for (const auto& [name, data] : files) {
+    if (name == "page/index.html") tar += tzst_fixture::Directory("page");
+    tar += tzst_fixture::File(name, data);
+    digests[name] = *HashArtifactBytes(data);
+  }
+  const auto archive = tzst_fixture::Frame(tar + tzst_fixture::End());
+  // Pinned as an earlier pack: this build's own archive can't be made here.
+  const PublisherRelease release{Publisher::kRockstar, "playden-rgschost-0.9.tzst", *HashArtifactBytes(archive),
+                                 PublisherTreeDigest(digests), {"stage.json"}, archive.size()};
+  f.config.earlier_publisher_packs = {{"0.9", release}};
+  RuntimeHost host(f.config);
+  CHECK(host.Start());
+  const auto looked = [&](std::uint64_t check) {
+    return WaitFor(host, [check](const RuntimeSnapshot& s) {
+      return s.publishers.count(Publisher::kRockstar) && s.publishers.at(Publisher::kRockstar).pack_checked &&
+             s.publishers.at(Publisher::kRockstar).pack_check >= check;
+    }).publishers.at(Publisher::kRockstar);
+  };
+  const auto before = looked(1);
+  CHECK(!before.pack_ready && before.signin_page.empty() && !before.pack_message.empty());
+  Write(f.fixture.root / "data/playden/publisher/0.9" / release.archive, archive, 0644);
+  const auto check = host.RefreshPublishers();
+  CHECK(check > before.pack_check);
+  const auto after = looked(check);
+  CHECK(after.pack_ready && after.pack_message.empty() && Read(after.signin_page) == "<html></html>");
+  host.Shutdown();
+}
+
 // With the pack download on (publisher-pack-download), a missing pack points to Settings, where its download is.
 void PublisherGameWithoutPackPointsToTheDownload() {
   PublisherFixture f;
@@ -16238,6 +16279,7 @@ int main(int argc, char** argv) {
   PublisherProgramReachesASettingsOnlyRecipe();
   PublisherGameWithoutPackSaysWhy();
   PublisherGameWithoutPackPointsToTheDownload();
+  PublisherPackIsPickedUpWhilePlaydenRuns();
   PublisherGameStartsWithAnEarlierPack();
   PlacesPublisherCredentialForAStartFromHome();
   PublisherCoveredInstallerIsNoLauncherHint();

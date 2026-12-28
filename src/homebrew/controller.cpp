@@ -1064,6 +1064,117 @@ void Controller::TickCloud() {
   model_.UpdateCloud(games);
   for (const auto& [id, status] : answered) model_.NotifyCloudAnswered(id, status);
 }
+namespace {
+// While Playden's own update downloads or waits for a restart, no pack does (UpdateService::CheckPack does nothing).
+bool UpdateHoldsPacks(const update::UpdateSnapshot& update) {
+  return update.phase == update::UpdatePhase::kDownloading || update.phase == update::UpdatePhase::kUnpacking ||
+         update.phase == update::UpdatePhase::kStaged;
+}
+// Its name in the update service (UpdateConfig::PublisherPack::name).
+std::string PublisherPackName(const RuntimePublisherView& view) { return view.name + " pack"; }
+// A pack check runs and hasn't failed for this pack: its answer is still to come.
+bool PackCheckRuns(const update::UpdateService& service, const update::UpdateSnapshot& update, const std::string& pack) {
+  return update.pack_checking && service.Busy() && !update.pack_errors.count(pack);
+}
+}
+void Controller::DropPublisherSignInWait() {
+  // A check only this sign-in asked for isn't started once nobody waits for it.
+  if (publisher_sign_in_wait_ && publisher_sign_in_wait_->asked_check) pack_check_pending_ = false;
+  publisher_sign_in_wait_.reset();
+}
+void Controller::BeginPublisherSignIn(const RuntimePublisherView& view) {
+  DropPublisherSignInWait();
+  if (!publisher_accounts_) return;
+  const bool page_pending = view.pack_check < publisher_page_check_;
+  if (view.pack_ready && !page_pending) {
+    // A page that can't be read: the runtime puts the pack's files in place again for the next try.
+    if (!publisher_accounts_->Begin(view.publisher, view.name, view.signin_page))
+      publisher_page_check_ = runtime_->RefreshPublishers();
+    return;
+  }
+  publisher_accounts_->Cancel();
+  PublisherSignInWait wait;
+  wait.publisher = view.publisher;
+  if (page_pending) {
+    wait.pack_check = publisher_page_check_;
+  } else if (const auto update = self_update_ ? self_update_->Snapshot() : update::UpdateSnapshot{};
+             self_update_ && !UpdateHoldsPacks(update)) {
+    wait.downloading = true;
+    // A check that is still to answer for this pack is enough: another would start the download again after it.
+    if (!pack_check_pending_ && !PackCheckRuns(*self_update_, update, PublisherPackName(view)))
+      wait.asked_check = pack_check_pending_ = true;
+  } else {
+    wait.pack_check = runtime_->RefreshPublishers();
+  }
+  publisher_sign_in_wait_ = std::move(wait);
+}
+void Controller::FollowPublisherSignInWait(const RuntimeSnapshot& snapshot) {
+  if (!publisher_sign_in_wait_ || !publisher_sign_in_wait_->failed.empty()) return;
+  auto& wait = *publisher_sign_in_wait_;
+  const auto found = snapshot.publishers.find(wait.publisher);
+  if (snapshot.status == RuntimeHostStatus::kUnavailable || snapshot.status == RuntimeHostStatus::kStopped) {
+    wait.failed = "The runtime services are unavailable.";
+    return;
+  }
+  if (found == snapshot.publishers.end()) return;
+  const auto& view = found->second;
+  if (view.pack_ready && view.pack_check >= publisher_page_check_) {
+    BeginPublisherSignIn(view);
+    return;
+  }
+  if (wait.downloading) {
+    if (pack_check_pending_) return;
+    wait.asked_check = false;
+    const auto update = self_update_->Snapshot();
+    // Only this pack's answer counts: the other publishers' may take many minutes more.
+    if (PackCheckRuns(*self_update_, update, PublisherPackName(view))) return;
+    if (const auto error = update.pack_errors.find(PublisherPackName(view)); error != update.pack_errors.end())
+      wait.download_error = error->second;
+    // The runtime looks for it even so (a pack can be there without the download), and says why it can't use it.
+    wait.downloading = false;
+    wait.pack_check = runtime_->RefreshPublishers();
+    return;
+  }
+  if (view.pack_check < wait.pack_check) return;
+  wait.failed = !wait.download_error.empty() ? wait.download_error
+      : self_update_ && UpdateHoldsPacks(self_update_->Snapshot())
+      ? "The " + PublisherPackName(view) + " can't download until Playden's update is installed. Restart Playden once "
+        "it is ready, then sign in."
+      : view.pack_message.empty() ? "The " + PublisherPackName(view) + " isn't ready." : view.pack_message;
+}
+LivePublisherSignIn Controller::PublisherSignInWaitView(const RuntimeSnapshot& snapshot) const {
+  const auto& wait = *publisher_sign_in_wait_;
+  LivePublisherSignIn view;
+  view.slug = runtime::PublisherSlug(wait.publisher);
+  if (!wait.failed.empty()) {
+    view.state = PublisherSignInState::Failed;
+    view.message = wait.failed;
+    return view;
+  }
+  view.state = PublisherSignInState::GettingPack;
+  const auto found = snapshot.publishers.find(wait.publisher);
+  const auto name = found == snapshot.publishers.end() ? std::string("publisher pack") : PublisherPackName(found->second);
+  view.message = "Checking the " + name;
+  if (wait.downloading) {
+    const auto update = self_update_->Snapshot();
+    if (update.pack.name == name && update.pack.phase == update::PackInstallPhase::kDownloading) {
+      view.message = "Downloading the " + name;
+      if (update.pack.total) view.message += " · " + std::to_string(update.pack.done * 100 / update.pack.total) + "%";
+    } else if (update.pack.name == name && update.pack.phase == update::PackInstallPhase::kInstalling) {
+      view.message = "Installing the " + name;
+    } else if (update.pack_checking && update.pack.phase == update::PackInstallPhase::kDownloading) {
+      view.message = "Waiting for the " + update.pack.name + "'s download";
+    } else if (update.kit.phase == update::KitInstallPhase::kDownloading ||
+               update.kit.phase == update::KitInstallPhase::kUnpacking) {
+      // One download at a time runs on the update service's worker.
+      view.message = "Waiting for the runtime kit's download";
+    }
+  } else if (snapshot.preparing_app) {
+    // The runtime loads the pack between preparations.
+    view.message = "Waiting for a game to finish preparing";
+  }
+  return view;
+}
 void Controller::TickPublishers() {
   if (!runtime_) return;
   const auto snapshot_shared = runtime_->Shared();
@@ -1074,11 +1185,12 @@ void Controller::TickPublishers() {
     return nullptr;
   };
   for (const auto& request : model_.TakePublisherRequests()) {
+    if (request.kind == PublisherRequestKind::Cancel) DropPublisherSignInWait();
     const auto* publisher = find(request.slug);
     if (!publisher) continue;
     switch (request.kind) {
       case PublisherRequestKind::SignIn:
-        if (publisher_accounts_) publisher_accounts_->Begin(publisher->publisher, publisher->name, publisher->signin_page);
+        BeginPublisherSignIn(*publisher);
         break;
       case PublisherRequestKind::Cancel:
         if (publisher_accounts_) publisher_accounts_->Cancel();
@@ -1086,6 +1198,9 @@ void Controller::TickPublishers() {
       case PublisherRequestKind::SignOut: runtime_->SignOutPublisher(publisher->publisher); break;
     }
   }
+  // The screen that waits is gone some other way than Cancel: no page opens that nothing shows.
+  if (model_.state().navigation.route != Route::PublisherSignIn) DropPublisherSignInWait();
+  FollowPublisherSignInWait(snapshot);
   // A publisher game's details page shows its account: the runtime checks it with the server (when the
   // pack can renew it and it wasn't renewed lately), so an account the server dropped shows as expired.
   auto details = model_.DetailsPublisherCheck();
@@ -1130,7 +1245,8 @@ void Controller::TickPublishers() {
     if (snapshot.publisher_choice_games.count(install.runtime_number)) live.choice.insert(install.game);
     if (snapshot.ea_choice_games.count(install.runtime_number)) live.ea_choice.insert(install.game);
   }
-  if (publisher_accounts_) live.sign_in = publisher_accounts_->Current();
+  if (publisher_sign_in_wait_) live.sign_in = PublisherSignInWaitView(snapshot);
+  else if (publisher_accounts_) live.sign_in = publisher_accounts_->Current();
   model_.SetPublishers(std::move(live));
 }
 
@@ -4225,6 +4341,7 @@ void Controller::TickSelfUpdate() {
   // no offer when it isn't in place.
   if (!pack_check_asked_ && !self_update_->Busy()) {
     pack_check_asked_ = true;
+    pack_check_pending_ = false;  // this one answers it
     self_update_->CheckPack();
   }
   // Try again in Settings waits for the worker too: a busy worker would drop it.

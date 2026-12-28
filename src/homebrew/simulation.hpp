@@ -301,14 +301,15 @@ struct LivePublisher {
     bool operator==(const LivePublisher&) const = default;
 };
 // The phone sign-in screen, from its one-time page (runtime/phone_relay.h).
-enum class PublisherSignInState { Idle, Starting, Waiting, Connected, Checking, SignedIn, Refused, Expired, NoNetwork, Failed };
+// GettingPack: the publisher's pack, which has the page, is still being downloaded or loaded.
+enum class PublisherSignInState { Idle, Starting, GettingPack, Waiting, Connected, Checking, SignedIn, Refused, Expired, NoNetwork, Failed };
 struct LivePublisherSignIn {
     std::string slug;
     PublisherSignInState state = PublisherSignInState::Idle;
     std::string address;          // the page, shown as a QR code and typed from the screen
     std::int64_t expires_at = 0;  // Unix time the code stops working
     std::string display;          // SignedIn: the account's name
-    std::string message;          // Refused and Failed: why
+    std::string message;          // Refused and Failed: why; GettingPack: what Playden is doing
     bool operator==(const LivePublisherSignIn&) const = default;
 };
 struct LivePublishers {

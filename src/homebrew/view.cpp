@@ -1552,6 +1552,9 @@ class Render::Impl
         case PublisherSignInState::Starting:
             draw_qr_placeholder(qr_x, qr_y, side, "Preparing QR code", "Opening the sign-in page…");
             break;
+        case PublisherSignInState::GettingPack:
+            draw_qr_placeholder(qr_x, qr_y, side, "Not ready yet", "Getting the " + (name.empty() ? std::string("publisher") : name) + " pack");
+            break;
         case PublisherSignInState::SignedIn:
             draw_qr_placeholder(qr_x, qr_y, side, "Signed in", sign_in.display);
             break;
