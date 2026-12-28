@@ -184,6 +184,13 @@ int main(int argc, char** argv) {
   // The emulator answers Steam Input for the DualSense: a PlayStation controller (#1500). This game asks for no
   // SteamInput interface, so a PS4 one, as Steam gives a game built before the DualSense.
   CHECK(Read(plugin / "steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\n") != std::string::npos);
+  // The game's own XInput is hidden only when asked for.
+  CHECK(Read(plugin / "steam_settings/configs.app.ini").find("hide_xinput") == std::string::npos);
+  identity.hide_xinput = true;
+  CHECK(EmulateSteamworks(root.string(), emulator, identity).ok);
+  CHECK(Read(plugin / "steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\nhide_xinput=1\n") !=
+        std::string::npos);
+  identity.hide_xinput = false;
   CHECK(std::string(SteamInputControllerType({"SteamInput001", "SteamController007"})) == "PS4");
   CHECK(std::string(SteamInputControllerType({"SteamController008", "SteamInput002"})) == "PS5");
   CHECK(std::string(SteamInputControllerType({"SteamInput006"})) == "PS5");
@@ -392,7 +399,7 @@ int main(int argc, char** argv) {
     CHECK(!restored.ok && restored.message.find("reinstall the game") != std::string::npos);
     CHECK(Read(game / "steam_api.dll") == emulator32);
     // The pins Playden ships cover both architectures of every earlier build.
-    CHECK(RetiredSteamApiSha256().size() == 20);
+    CHECK(RetiredSteamApiSha256().size() == 22);
     // Test builds that reached a console count too: a game set up with one keeps its own DLL as the original.
     const auto retired_list = RetiredSteamApiSha256();
     CHECK(std::find(retired_list.begin(), retired_list.end(),

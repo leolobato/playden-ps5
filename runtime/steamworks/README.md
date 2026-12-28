@@ -6,7 +6,7 @@ Playden does not link against them: when a game is prepared, they replace the ga
 folder (the original is kept as `<dll>.orig`) and the game loads them. Source code: https://github.com/Detanup01/gbe_fork.
 
 They are the `release/regular` builds of commit
-[`8bf370c4`](https://github.com/leolobato/gbe_fork/commit/8bf370c4381ce422f9d4710626571807d581151a): gbe_fork's `dev`
+[`d2f68d36`](https://github.com/leolobato/gbe_fork/commit/d2f68d36febf05f1ffa6005ec97e24c5471f429a): gbe_fork's `dev`
 (`bd4d990e`, past release `release-2026_09_27`) with these changes:
 
 - [`509fcb90`](https://github.com/leolobato/gbe_fork/commit/509fcb90410077865a39ab5f8d9fda53466ce14f), sent upstream as
@@ -19,7 +19,7 @@ They are the `release/regular` builds of commit
   (Black Mesa stops with "A Source engine game is required to run mods" without 215).
 - [`be0aa99b`](https://github.com/leolobato/gbe_fork/commit/be0aa99b) and
   [`d5e74e28`](https://github.com/leolobato/gbe_fork/commit/d5e74e285644deb86eca787519be0980a72c54c3): the client
-  builds' WinHTTP change (see steamclient.dll below); the regular build has no hooks, so this doesn't change it.
+  builds' WinHTTP change (see steamclient.dll below); the regular build has no network hooks, so this doesn't change it.
 - [`0f9543c0`](https://github.com/leolobato/gbe_fork/commit/0f9543c0c2f65227c4ab1cf18a6713ab0119e091): games written
   for the older ISteamRemoteStorage Workshop calls (Left 4 Dead 2) take a mod's file handle from
   `GetPublishedFileDetails` and call `UGCDownload` with it, without a UGC query first. `UGCDownload` only knew handles a
@@ -42,14 +42,19 @@ They are the `release/regular` builds of commit
   the mouse (`~mouse_left=DRTRIGGER=mouse_left`), as the triggers do in the menus of Valve's games.
   [`8bf370c4`](https://github.com/leolobato/gbe_fork/commit/8bf370c4381ce422f9d4710626571807d581151a) ends a held click
   when the game leaves the front, shuts Steam Input down, or the last controller holding it lets go.
+- [`d2f68d36`](https://github.com/leolobato/gbe_fork/commit/d2f68d36febf05f1ffa6005ec97e24c5471f429a): with
+  `hide_xinput=1` in `[app::controller]`, the game's own XInput sees a controller connected with nothing pressed while the
+  game reads that controller's Steam Input actions, as with Steam. A game that reads both got every press twice (#1582).
+  Rumble and capabilities still work, and a game that goes on with XInput alone gets the controller back after half a
+  second. Playden writes it for a game it gives action sets, unless its layout also gives the game Xbox controller input.
 
 They come from that commit's `emu-build-all-win-vs22` run
-([52279426272](https://github.com/leolobato/gbe_fork/actions/runs/52279426272), jobs 161675800018 and 161675799927,
+([52352940287](https://github.com/leolobato/gbe_fork/actions/runs/52352940287), jobs 161925103865 and 161925103891,
 artifacts `emu-win-vs22-api_regular-release-Win32-…` and `…-x64-…`). Once a gbe_fork release has both changes, Playden goes back to
 that release's builds. Like `release-2026_09_27`, they answer interfaces up to `SteamClient023`.
 
 Earlier pins (games set up with them are recognised and updated, `RetiredSteamApiSha256()` in `src/runtime/steamworks.cpp`):
-the Steam Input test builds `37e9715f` (`423b0517…` 32-bit, `da404364…` 64-bit) and `57637e74` (`0cf8f9c4…` 32-bit,
+the Steam Input mouse build `8bf370c4` (`b16ef488…` 32-bit, `f3c0fba3…` 64-bit), the Steam Input test builds `37e9715f` (`423b0517…` 32-bit, `da404364…` 64-bit) and `57637e74` (`0cf8f9c4…` 32-bit,
 `8e24503e…` 64-bit), which ran on a test console,
 the PlayStation buttons build `ac5e15c0` (`cdfd7731…` 32-bit, `f49f1f67…` 64-bit),
 the old-style Workshop files build `46536690` (`662ede94…` 32-bit, `5ac3c30c…` 64-bit),
@@ -60,8 +65,8 @@ the `owned_app_ids.txt` build `ca45922c` (`d778ba30…` 32-bit, `ca4698c8…` 64
 
 | File | SHA-256 |
 | --- | --- |
-| `steam_api.dll` | `b16ef4887343b0c6ca51f15ea409b45768f17817a660727b5e3d9a32c6405b42` |
-| `steam_api64.dll` | `f3c0fba31d877f3dab8646f4acca898d25afc106ecb172ec7677edf179e7e3fc` |
+| `steam_api.dll` | `6afb5b3768e2abb92a38c24c49f00fb1f4591022acfb3cc915cfe8ffd665e718` |
+| `steam_api64.dll` | `41a233a07e718bf94ef81fce84973ba53681f7e6103f4df04570f232ce108133` |
 
 Playden checks both hashes (`src/runtime/steamworks.h`) before every use.
 
@@ -79,23 +84,23 @@ program (Resident Evil 5); the game's folder stays as Steam installed it, apart 
 programs, as with Online.
 
 They are gbe_fork's `steamclient_experimental` release builds of
-[`8bf370c4`](https://github.com/leolobato/gbe_fork/commit/8bf370c4381ce422f9d4710626571807d581151a), the emulator's commit
+[`d2f68d36`](https://github.com/leolobato/gbe_fork/commit/d2f68d36febf05f1ffa6005ec97e24c5471f429a), the emulator's commit
 above; the change that matters here is in `be0aa99b` and `d5e74e28`. The client builds hook the game's own `connect`,
 `sendto` and `WinHttpConnect`, and refuse addresses outside the LAN, so the game sees it is offline. gbe_fork sends a
 blocked WinHTTP connection to `127.1.33.7`; on the console a loopback address can hang until it times out, and
 Borderlands 2 retries any failed connection at its loading logo. `d5e74e28` sends it to `x.invalid`, a host that never
 resolves, as on a computer without a network: Borderlands 2 goes on at once, and Mortal Kombat 11 reports its inventory
-offline in seconds. The regular build above has no hooks. They come from the same `emu-build-all-win-vs22` run
-[52279426272](https://github.com/leolobato/gbe_fork/actions/runs/52279426272) (jobs 161675800038, artifact
-`emu-win-vs22-steamclient_experimental-release-Win32-…`, and 161675800060, `…-x64-…`). The earlier builds of
-`46536690` (`79394e01…`, `66ad1128…`), `d5e74e28` (`38713091…`, `a57def60…`), the test builds `37e9715f` (`7d87778e…`, `248dca30…`) and `57637e74` (`a6b2c337…`, `72decb3c…`) and `ac5e15c0` (`bcd36f31…`,
+offline in seconds. The regular build above has no network hooks. They come from the same `emu-build-all-win-vs22` run
+[52352940287](https://github.com/leolobato/gbe_fork/actions/runs/52352940287) (jobs 161925104048, artifact
+`emu-win-vs22-steamclient_experimental-release-Win32-…`, and 161925103981, `…-x64-…`). The earlier builds of
+`8bf370c4` (`46bd9c1c…`, `039f0718…`), `46536690` (`79394e01…`, `66ad1128…`), `d5e74e28` (`38713091…`, `a57def60…`), the test builds `37e9715f` (`7d87778e…`, `248dca30…`) and `57637e74` (`a6b2c337…`, `72decb3c…`) and `ac5e15c0` (`bcd36f31…`,
 `60494094…`) are replaced in a bottle the next time the game is prepared. Like the
 emulator, they answer interfaces up to `SteamClient023`.
 
 | File | SHA-256 |
 | --- | --- |
-| `steamclient.dll` | `46bd9c1c558376ad1b26fbfc90e15a90396be6e9c63538f05cd1f37ea02b54d2` |
-| `steamclient64.dll` | `039f07184d67e73c42c1a2733b9515c817c55791f9112c60237a3b33f97dba28` |
+| `steamclient.dll` | `e979e489100988f41f49369802256850aeaa4a05a5b0dfda938317945a254e08` |
+| `steamclient64.dll` | `b7a4e3c258c89b6d5effae097297598fa08a329b97ccdcfbe4804bb3be4bc757` |
 
 Playden checks both hashes (`kSteamClient32Sha256` and `kSteamClient64Sha256` in `src/runtime/steamworks.h`) before
 every use.

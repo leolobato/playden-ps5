@@ -638,6 +638,42 @@ void TestConvertsMouseSticks() {
 
 }  // namespace
 
+// A layout can give the game Xbox controller input beside its actions; only what an action set in use holds counts.
+void TestFindsXboxInput() {
+  const auto with = [](const std::string& from, const std::string& to) {
+    std::string text = kConfig;
+    const auto at = text.find(from);
+    CHECK(at != std::string::npos);
+    text.replace(at, from.size(), to);
+    return ConvertSteamInputConfig(text);
+  };
+  CHECK(!SteamInputGivesXboxInput(ConvertSteamInputConfig(kConfig)));
+  const auto button = with("key_press SPACE, #Space", "xinput_button X");
+  CHECK(SteamInputGivesXboxInput(button));
+  CHECK(Find(button, "OnFoot")->xbox_input && !Find(button, "Menu")->xbox_input);
+  CHECK(SteamInputGivesXboxInput(with("game_action OnFoot crouch, #Crouch", "xinput_button A")));  // a long press
+  CHECK(SteamInputGivesXboxInput(with("\"gameactions\" { \"Menu\" \"Cursor\" }", "")));           // a stick with no action
+  // A trigger with no action counts once its settings name an Xbox trigger.
+  const std::string aim = "\"gameactions\" { \"OnFoot\" \"Aim\" }";
+  CHECK(!SteamInputGivesXboxInput(with(aim, "")));
+  CHECK(!SteamInputGivesXboxInput(with(aim, "\"settings\" { \"output_trigger\" \"0\" }")));
+  CHECK(SteamInputGivesXboxInput(with(aim, "\"settings\" { \"output_trigger\" \"2\" }")));
+  // A menu whose layout is all Xbox input, beside a set with actions.
+  std::string menu = kConfig;
+  for (const auto& [from, to] : {std::pair<std::string, std::string>{"game_action Menu select, #Select", "xinput_button A"},
+                                 {"game_action Menu back, #Back", "xinput_button B"},
+                                 {"\"gameactions\" { \"Menu\" \"Cursor\" }", ""}}) {
+    const auto at = menu.find(from);
+    CHECK(at != std::string::npos);
+    menu.replace(at, from.size(), to);
+  }
+  const auto xbox_menu = ConvertSteamInputConfig(menu);
+  CHECK(Find(xbox_menu, "Menu")->xbox_input && !Find(xbox_menu, "OnFoot")->xbox_input);
+  // Groups no action set uses: Baldi's Basics Classic Remastered keeps those of an old layout (#1582).
+  CHECK(!SteamInputGivesXboxInput(with("game_action OnFoot shifted, #Shifted", "xinput_button A")));
+  CHECK(!SteamInputGivesXboxInput(with("game_action OnFoot inactive, #Inactive", "xinput_button B")));
+}
+
 int main() {
   TestConvertsActionSets();
   TestLeavesOutMapThatLosesSticks();
@@ -650,6 +686,7 @@ int main() {
   TestTakesPathFromSteam();
   TestDeclaresUnboundActions();
   TestConvertsMouseSticks();
+  TestFindsXboxInput();
   std::puts("runtime_steam_input: ok");
   return 0;
 }

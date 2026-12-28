@@ -216,6 +216,34 @@ void AddInputs(const VdfNode& group, const Keymap& keys, Bindings* bindings, con
   }
 }
 
+// Whether any press of the group's inputs, long or double ones too, is an Xbox button for the game.
+bool PressesXboxButton(const VdfNode& group) {
+  const auto* inputs = group.Find("inputs");
+  if (!inputs) return false;
+  for (const auto& [name, input] : inputs->children) {
+    const auto* activators = input.Find("activators");
+    if (!activators) continue;
+    for (const auto& [kind, activator] : activators->children) {
+      const auto* bindings = activator.Find("bindings");
+      if (!bindings) continue;
+      for (const auto& [key, binding] : bindings->children) {
+        if (binding.is_dict || Lower(key) != "binding") continue;
+        if (const auto tokens = Tokens(binding.value); !tokens.empty() && Lower(tokens[0]) == "xinput_button") return true;
+      }
+    }
+  }
+  return false;
+}
+
+// Whether a stick or trigger group with no action for the game moves an Xbox controller's instead. A trigger does only
+// when its settings name one (output_trigger 1 left, 2 right).
+bool MovesXboxAxis(const VdfNode& group, const std::string& mode, bool trigger) {
+  if (!trigger) return mode == "joystick_move" || mode == "joystick_camera";
+  const auto* settings = group.Find("settings");
+  const auto output = settings ? settings->String("output_trigger") : std::nullopt;
+  return mode == "trigger" && output && (*output == "1" || *output == "2");
+}
+
 // The group's analog action for this action set (gameactions/<set>).
 std::string GroupAction(const VdfNode& group, const std::string& set) {
   const auto* actions = group.Find("gameactions");
@@ -527,6 +555,7 @@ std::vector<SteamInputActionSet> ConvertSteamInputConfig(std::string_view contro
     }
   }
   std::vector<std::pair<std::string, Bindings>> out;
+  std::set<std::string> xbox_sets;  // lower case
   const auto named = [&](const std::string& name) {
     return std::find_if(out.begin(), out.end(), [&](const auto& set) { return Lower(set.first) == Lower(name); });
   };
@@ -555,6 +584,9 @@ std::vector<SteamInputActionSet> ConvertSteamInputConfig(std::string_view contro
       const bool stick = source == "joystick" || source == "right_joystick" || source == "dpad";
       const bool trigger = source == "left_trigger" || source == "right_trigger";
       const auto mode = Lower(group->second->String("mode").value_or(""));
+      if (PressesXboxButton(*group->second) ||
+          ((stick || trigger) && analog.empty() && MovesXboxAxis(*group->second, mode, trigger)))
+        xbox_sets.insert(Lower(*set));
       if ((!stick && !trigger) || ButtonMode(mode)) continue;
       const bool mouse = MouseMode(mode) && source != "dpad" && !analog.empty() && DrivesMouse(declared_mode);
       const bool drives = trigger ? mode == "trigger" : mode == "joystick_move" || mode == "joystick_camera" || mouse;
@@ -581,8 +613,12 @@ std::vector<SteamInputActionSet> ConvertSteamInputConfig(std::string_view contro
     for (const auto& action : set.actions) found->second.Declare(action);
   }
   std::vector<SteamInputActionSet> texts;
-  for (const auto& [name, bindings] : out) texts.push_back({name, bindings.Text()});
+  for (const auto& [name, bindings] : out) texts.push_back({name, bindings.Text(), xbox_sets.count(Lower(name)) != 0});
   return texts;
+}
+
+bool SteamInputGivesXboxInput(const std::vector<SteamInputActionSet>& sets) {
+  return std::any_of(sets.begin(), sets.end(), [](const auto& set) { return set.xbox_input; });
 }
 
 bool SteamInputMovesMouse(const std::vector<SteamInputActionSet>& sets) {

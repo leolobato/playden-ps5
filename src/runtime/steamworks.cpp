@@ -179,7 +179,8 @@ bool WriteSettings(const fs::path& folder, const SteamworksIdentity& identity, c
   // so the game shows its PlayStation buttons (#1500).
   const auto interfaces = SteamInterfaces(original);
   if (!identity.steam_input_sets.empty())
-    apps += std::string("\n[app::controller]\ntype=") + SteamInputControllerType(interfaces) + "\n";
+    apps += std::string("\n[app::controller]\ntype=") + SteamInputControllerType(interfaces) + "\n" +
+            (identity.hide_xinput ? "hide_xinput=1\n" : "");
   const char* const offline = identity.network ? "0" : "1";
   const char* const no_networking = identity.network ? "0" : "1";
   const std::string main = std::string("[main::connectivity]\ndisable_lan_only=0\noffline=") + offline +
@@ -296,7 +297,9 @@ fs::path OriginalFor(const fs::path& root, const std::vector<std::string>& found
 }  // namespace
 
 std::vector<std::string> RetiredSteamApiSha256() {
-  return {"423b0517a58dfbb21d507f9cd582536429b1e210f5aaba89207dd681b45e3232",   // Steam Input mouse clicks test build (37e9715f), 32-bit
+  return {"b16ef4887343b0c6ca51f15ea409b45768f17817a660727b5e3d9a32c6405b42",   // Steam Input mouse clicks (8bf370c4), 32-bit
+          "f3c0fba31d877f3dab8646f4acca898d25afc106ecb172ec7677edf179e7e3fc",   // Steam Input mouse clicks (8bf370c4), 64-bit
+          "423b0517a58dfbb21d507f9cd582536429b1e210f5aaba89207dd681b45e3232",   // Steam Input mouse clicks test build (37e9715f), 32-bit
           "da404364257dd06bb4e3bd0528e673abe8ba4ac06965dd2b2760543d06e8f12c",   // Steam Input mouse clicks test build (37e9715f), 64-bit
           "0cf8f9c4378ffb6ee658731106c35e0c16d20006147e18f4f7086cdf916dad8d",   // Steam Input mouse sticks test build (57637e74), 32-bit
           "8e24503ef875d3eb7acd13c13c74602e3ffa87d5986c08aa83a522ad3421ec03",   // Steam Input mouse sticks test build (57637e74), 64-bit

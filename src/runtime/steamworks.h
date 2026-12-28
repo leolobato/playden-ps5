@@ -20,8 +20,8 @@ namespace playden::runtime {
 // built as runtime/steamworks/README.md says, pinned below), the original is kept as <dll>.orig, and
 // steam_settings/ beside it tells the emulator who plays and what they own. Every call is
 // idempotent and must run while the game is stopped. Links are never followed.
-inline constexpr const char* kSteamApi32Sha256 = "b16ef4887343b0c6ca51f15ea409b45768f17817a660727b5e3d9a32c6405b42";
-inline constexpr const char* kSteamApi64Sha256 = "f3c0fba31d877f3dab8646f4acca898d25afc106ecb172ec7677edf179e7e3fc";
+inline constexpr const char* kSteamApi32Sha256 = "6afb5b3768e2abb92a38c24c49f00fb1f4591022acfb3cc915cfe8ffd665e718";
+inline constexpr const char* kSteamApi64Sha256 = "41a233a07e718bf94ef81fce84973ba53681f7e6103f4df04570f232ce108133";
 
 // The online bridge that nightlies put in the game's DLL slot for Steam features = Online before the Steam host
 // replaced it. It is never installed now: a DLL with its marker is Playden's and goes back to the game's own (the
@@ -39,8 +39,8 @@ inline constexpr const char* kSteamOnlineEmulator32Name = "steam_api_gbe.dll";
 // hashes it) or carry Valve's inside their program (Resident Evil 5, behind Enigma Protector), where the emulator can't
 // take the DLL's place.
 inline constexpr const char* kSteamClientFeature = "steamclient";
-inline constexpr const char* kSteamClient32Sha256 = "46bd9c1c558376ad1b26fbfc90e15a90396be6e9c63538f05cd1f37ea02b54d2";
-inline constexpr const char* kSteamClient64Sha256 = "039f07184d67e73c42c1a2733b9515c817c55791f9112c60237a3b33f97dba28";
+inline constexpr const char* kSteamClient32Sha256 = "e979e489100988f41f49369802256850aeaa4a05a5b0dfda938317945a254e08";
+inline constexpr const char* kSteamClient64Sha256 = "b7a4e3c258c89b6d5effae097297598fa08a329b97ccdcfbe4804bb3be4bc757";
 // Where they go in the game's bottle, with the steam_settings/ gbe_fork reads beside them in this mode. Never in the game's
 // folder: a game that checks its files finds them as Steam installed them.
 inline constexpr const char* kSteamClientWindowsFolder = "C:\\playden\\steamclient";
@@ -95,6 +95,10 @@ struct SteamworksIdentity {
   // The game's Steam Input action sets (SteamInputActionSets), as steam_settings/controller/<name>.txt. With them the
   // emulator answers Steam Input with the controller it reads through XInput; with none it reports no controller.
   std::vector<std::pair<std::string, std::string>> steam_input_sets;  // action set name, file text
+  // While the game reads those actions, the emulator tells the game's own XInput that nothing is pressed, as Steam keeps
+  // the controller away from it: a game that reads both would get every press twice (#1582). Off for a layout that needs
+  // the game's own XInput too (SteamInputGivesXboxInput) or that lost something on the way.
+  bool hide_xinput = false;
   // Game settings › Steam network = Online (Offline emulation only): Steam is online and the emulator's own networking
   // (lobbies, P2P, server announcements between emulators on the same network) is on. Off: Steam is offline, no
   // networking.
@@ -165,8 +169,8 @@ std::optional<std::vector<RegistryValue>> SteamClientRegistryRemovalIn(const std
 // (#1523). Steam keeps the controller it remaps away from such a game; Playden can't hook the game's input, so it puts
 // the controller on SDL's own list of devices to skip (this variable, read when SDL scans), through the bottle's
 // Environment key: the title's controller in xinput mode is an Xbox 360 controller (prospero-win patches 0951 and
-// 0470). The emulator reads it through XInput, which the variable doesn't touch, and so does a game that reads XInput
-// itself (it still gets presses twice). The DualShock 4 of mode = playstation stays: the emulator finds no controller
+// 0470). The emulator reads it through XInput, which the variable doesn't touch; for a game that reads XInput itself the
+// emulator does the hiding (SteamworksIdentity::hide_xinput). The DualShock 4 of mode = playstation stays: the emulator finds no controller
 // there, so the game's own reading is its only one.
 inline constexpr char kSteamInputHiddenPadsName[] = "SDL_GAMECONTROLLER_IGNORE_DEVICES";
 inline constexpr char kSteamInputHiddenPads[] = "0x045e/0x028e";

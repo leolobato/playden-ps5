@@ -2048,6 +2048,7 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
         sets.clear();
         lost_actions.assign(1, "mouse sticks (the game's own emulator is older)");
       }
+      identity.hide_xinput = !sets.empty() && lost_actions.empty() && !rt::SteamInputGivesXboxInput(sets);
       for (auto& set : sets) identity.steam_input_sets.emplace_back(std::move(set.name), std::move(set.text));
     }
     if (steam_input == "off") {
@@ -2056,7 +2057,8 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     } else if (!identity.steam_input_sets.empty()) {
       Log("steamworks app=" + std::to_string(record.runtime_number) +
           " steam input action sets=" + std::to_string(identity.steam_input_sets.size()) + " source=" + input_source +
-          (lost_actions.empty() ? std::string() : " lost=" + std::to_string(lost_actions.size()) + " kept=settings"));
+          (lost_actions.empty() ? std::string() : " lost=" + std::to_string(lost_actions.size()) + " kept=settings") +
+          (identity.hide_xinput ? " xinput=hidden" : " xinput=shown"));
     } else if (!lost_actions.empty()) {
       std::string lost;
       for (std::size_t i = 0; i < lost_actions.size() && i < 4; ++i) lost += (i ? "," : "") + lost_actions[i];

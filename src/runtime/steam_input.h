@@ -18,6 +18,9 @@ namespace playden::runtime {
 struct SteamInputActionSet {
   std::string name;
   std::string text;
+  // The layout also gives the game Xbox controller input while this set is in use: a button bound to an Xbox button, or
+  // a stick or trigger that moves an Xbox controller's. The emulator doesn't pass that on, so the game needs its own XInput for it.
+  bool xbox_input = false;
 };
 
 // Converts a game's Steam Input controller configuration (a "controller_mappings" VDF, as the game ships it for the
@@ -31,6 +34,9 @@ struct SteamInputActionSet {
 std::vector<SteamInputActionSet> ConvertSteamInputConfig(std::string_view controller_vdf,
                                                          std::vector<std::string>* lost_actions = nullptr,
                                                          bool keep_partial = false, std::string_view manifest_vdf = {});
+
+// Whether any of these sets also gives the game Xbox controller input.
+bool SteamInputGivesXboxInput(const std::vector<SteamInputActionSet>& sets);
 
 // Whether a stick in these sets moves the mouse, which only the emulator Playden ships can do.
 bool SteamInputMovesMouse(const std::vector<SteamInputActionSet>& sets);

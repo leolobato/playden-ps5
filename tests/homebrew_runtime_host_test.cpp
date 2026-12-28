@@ -2558,7 +2558,7 @@ void PreparesGameWithoutShippedRecipe() {
   host.Play(4242);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
   CHECK(Read(game / "Bin/steam_settings/controller/drive.txt") == "steer=LJOY=joystick_move\n");
-  CHECK(logged("steamworks app=4242 steam input action sets=1 source=game lost=1 kept=settings"));
+  CHECK(logged("steamworks app=4242 steam input action sets=1 source=game lost=1 kept=settings xinput=shown"));
   CHECK(host.Handoff());
   const auto second = launches.back().second[0].substr(std::strlen("session="));
   auto second_record = [&](const std::string& phase) {
@@ -2593,13 +2593,13 @@ void PreparesGameWithoutShippedRecipe() {
     CHECK(Read(game / "Bin/steam_settings/controller/walk.txt") == "move=LJOY=joystick_move\n");
     CHECK(!fs::exists(game / "Bin/steam_settings/controller/drive.txt"));
     // The emulator tells the game it has a PlayStation pad: PS4 for a game on SteamInput001 or the older interfaces.
-    CHECK(Read(game / "Bin/steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\n") != std::string::npos);
+    CHECK(Read(game / "Bin/steam_settings/configs.app.ini").find("\n[app::controller]\ntype=PS4\nhide_xinput=1\n") != std::string::npos);
     CHECK(steam_input_asked.size() == 1 &&
           steam_input_asked[0] == std::make_pair(std::uint32_t{4242}, std::uint64_t{76561198000000001ull}));
     run_to_exit();
   }
   CHECK(logged("steamworks app=4242 steam input config from steam: file=2249297099 type=controller_xboxone bytes=1"));
-  CHECK(logged("steamworks app=4242 steam input action sets=1 source=steam"));
+  CHECK(logged("steamworks app=4242 steam input action sets=1 source=steam xinput=hidden"));
   // With a Steam Input controller the game's own SDL doesn't also see the pad, or each press would come twice (#1523).
   const auto pad_reg = fixture.root / "data/playden/games/steam-4242/library/prefixes/game/user.reg";
   const std::string hidden_pad = "\"SDL_GAMECONTROLLER_IGNORE_DEVICES\"=\"0x045e/0x028e\"";
