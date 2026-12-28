@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 
-// Credentials found by their shape in a log line, for every redaction path: diagnostics::RedactSecrets (lines Playden
-// writes), web::LogsSource (served logs and the report) and tools/collect_logs.py (the same rules as Python regexes).
+// Credentials and account names found by their shape in a log line, for every redaction path:
+// diagnostics::RedactSecrets (lines Playden writes), web::LogsSource (served logs and the report) and
+// tools/collect_logs.py (the same rules as Python regexes).
 // Header-only, with no dependencies, so each of those libraries can use it without linking another.
 
 #include <cstddef>
@@ -43,7 +44,95 @@ inline bool TokenValueEnd(char c) {
 
 inline constexpr std::string_view kRedacted = "<redacted>";
 
+// Every account ID after key becomes <redacted>: a number other than 0, which is no account.
+inline std::string RedactIdsAfter(std::string_view text, std::string_view key) {
+  std::string out;
+  out.reserve(text.size());
+  std::size_t copied = 0;
+  for (std::size_t at = text.find(key); at != std::string_view::npos; at = text.find(key, at + 1)) {
+    const auto start = at + key.size();
+    if (start >= text.size() || text[start] < '1' || text[start] > '9') continue;
+    auto end = start;
+    while (end < text.size() && text[end] >= '0' && text[end] <= '9') ++end;
+    out.append(text.substr(copied, start - copied));
+    out += kRedacted;
+    copied = end;
+  }
+  out.append(text.substr(copied));
+  return out;
+}
+
+// The value after key and before the last `before` of the text, or to its end when there is none (or it is empty).
+// `before` holds what follows the closing quote: a name may have a quote too, and a cut-off line no closing one.
+struct NameRule {
+  std::string_view key;
+  std::string_view before;
+};
+
+// What Social Club wrote on one line, from its log's format strings (2.4.0.240 and 2.4.0.302).
+inline std::string RedactSocialClubLine(std::string_view line) {
+  // The nickname, the email and the Steam name; and the player an invite names, with the message after it.
+  static constexpr NameRule kNames[] = {
+      {" to profile '", "' ("}, {" to profile: ", ""}, {"already signed in to '", ""},
+      {"Sign in complete for profile '", "': "}, {"Sign in failed for profile '", ""}, {"Saved profile for ", ""},
+      {"saving profile for ", ""}, {"UpdateAutoSignInData: ", ": "}, {"Profile found for offline mode: ", ""},
+      {"offline profile sign in: ", ""}, {"autosignin profile: ", ""}, {"Launcher profile (", ") must"},
+      {"email: ", ")"},
+      {"Steam user: ", ""}, {" - From ", ""}, {" - To ", ""}, {"invite from: ", ""}, {"invite from '", ""},
+      {"jvp to '", ""}, {"JVP to '", ""},
+  };
+  static constexpr std::string_view kIds[] = {
+      "logged in as: ", "rockstar id '", "different profile (", "than game (", "invite from ", "to player ",
+      "gamer: SC ",
+  };
+  std::string out(line);
+  for (const auto& rule : kNames) {
+    const auto at = out.find(rule.key);
+    if (at == std::string::npos) continue;
+    const auto start = at + rule.key.size();
+    auto end = rule.before.empty() ? std::string::npos : out.rfind(rule.before);
+    if (end == start) continue;  // no name
+    if (end == std::string::npos || end < start) end = out.size();
+    if (end > start) out.replace(start, end - start, kRedacted);
+  }
+  for (const auto key : kIds) out = RedactIdsAfter(out, key);
+  return out;
+}
+
 }  // namespace credential_patterns
+
+// The player's Rockstar account in a title log, each value as <redacted>:
+// - the nickname, account ID and email on Social Club's own lines, which the sign-in helper copies after "sc| " and
+//   "sdk| ", and the other players named there. Only on those lines: a game may write "Saved profile for" too.
+// - the account ID on the helper's lines: rockstarId=, rockstarId and R* id.
+// Running it twice gives what running it once does.
+inline std::string RedactRockstarAccount(std::string_view text) {
+  namespace cp = credential_patterns;
+  static constexpr std::string_view kMarkers[] = {"sc| ", "sdk| "};
+  std::string out;
+  out.reserve(text.size());
+  std::size_t copied = 0;
+  for (std::size_t bar = text.find("| "); bar != std::string_view::npos; bar = text.find("| ", bar + 1)) {
+    bool marked = false;
+    for (const auto marker : kMarkers) {
+      const auto name = marker.size() - 2;
+      if (bar < copied + name || text.substr(bar - name, marker.size()) != marker) continue;
+      marked = bar == name || !cp::WordChar(text[bar - name - 1]);
+    }
+    if (!marked) continue;
+    const auto start = bar + 2;
+    auto end = text.find_first_of("\r\n", start);
+    if (end == std::string_view::npos) end = text.size();
+    out.append(text.substr(copied, start - copied));
+    out += cp::RedactSocialClubLine(text.substr(start, end - start));
+    copied = end;
+    bar = end - 1;
+  }
+  out.append(text.substr(copied));
+  for (const std::string_view key : {"rockstarId=", "rockstarId ", "R* id ", "R* ID "})
+    out = cp::RedactIdsAfter(out, key);
+  return out;
+}
 
 // Each value becomes <redacted>; the key stays:
 // - code=, token= and wsSecret= (any case, after a non-word character): a value of at least 16 characters of
@@ -55,6 +144,7 @@ inline constexpr std::string_view kRedacted = "<redacted>";
 // - epicusername= (any case, after a non-word character): an unquoted token, a "..." quoted string, or Wine's \"...\"
 //   escaped-quote string in trace lines.
 // - standalone Epic JWT tokens starting with eg1~ (after a non-word character).
+// - the Rockstar account (RedactRockstarAccount).
 // Running it twice gives what running it once does.
 inline std::string RedactCredentialPatterns(std::string_view text) {
   namespace cp = credential_patterns;
@@ -221,7 +311,7 @@ inline std::string RedactCredentialPatterns(std::string_view text) {
     }
     if (!done) out.push_back(text[i++]);
   }
-  return out;
+  return RedactRockstarAccount(out);
 }
 
 }  // namespace playden::diagnostics

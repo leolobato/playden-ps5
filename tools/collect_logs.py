@@ -72,6 +72,25 @@ CREDENTIAL = re.compile(
     r"|(?<![A-Za-z0-9_])((?i:eg1~))(?!<redacted>)" + SIGNED_VALUE_CHARS + r"{8,}"
     r"|(?<![A-Za-z0-9_])((?i:code|token|wssecret)=)(?![a-z_-]*(?!" + SIGNED_VALUE_CHARS + r"))" + SIGNED_VALUE_CHARS + r"{16,}",
     re.ASCII)
+# The player's Rockstar account, the same rules as RedactRockstarAccount in credential_patterns.h: what Social Club
+# wrote on a line, copied after "sc| " or "sdk| ", and the account ID on the sign-in helper's own lines.
+SOCIAL_CLUB_LINE = re.compile(r"(?<![A-Za-z0-9_])((?:sc|sdk)\| )([^\r\n]*)")
+# (key, before): the value after key and before the last `before` of the line, or to its end when there is none. `before`
+# holds what follows the closing quote: a name may have a quote too, and a cut-off line no closing one.
+SOCIAL_CLUB_NAMES = [re.compile("(" + re.escape(key) + ")" + (f"(?:.+(?={re.escape(before)})|(?!{re.escape(before)}).+)"
+                                                               if before else ".+")) for key, before in (
+    (" to profile '", "' ("), (" to profile: ", ""), ("already signed in to '", ""),
+    ("Sign in complete for profile '", "': "), ("Sign in failed for profile '", ""), ("Saved profile for ", ""),
+    ("saving profile for ", ""), ("UpdateAutoSignInData: ", ": "), ("Profile found for offline mode: ", ""),
+    ("offline profile sign in: ", ""), ("autosignin profile: ", ""), ("Launcher profile (", ") must"), ("email: ", ")"),
+    ("Steam user: ", ""), (" - From ", ""), (" - To ", ""), ("invite from: ", ""), ("invite from '", ""),
+    ("jvp to '", ""), ("JVP to '", ""),
+)]
+SOCIAL_CLUB_IDS = re.compile("(" + "|".join(re.escape(key) for key in (
+    "logged in as: ", "rockstar id '", "different profile (", "than game (", "invite from ", "to player ",
+    "gamer: SC ",
+)) + ")[1-9][0-9]*")
+ROCKSTAR_ID = re.compile(r"(rockstarId[= ]|R\* (?:id|ID) )[1-9][0-9]*")
 REDACTED = "Steam account name, SteamIDs, family group ID, PS5 user ID and home network addresses"
 FIRMWARE = re.compile(r"console_firmware=(\S+)")
 # An export older versions wrote into the logs folder (recipe-<app id>.json, recipe-gog-<id>.json,
@@ -231,8 +250,20 @@ def home_address(match):
     return "<home-ip>" if home and max(a, b, c, d) <= 255 and d != 0 else match.group(0)
 
 
+def redact_social_club_line(match):
+    line = match.group(2)
+    for name in SOCIAL_CLUB_NAMES:
+        line = name.sub(r"\1<redacted>", line, count=1)
+    return match.group(1) + SOCIAL_CLUB_IDS.sub(r"\1<redacted>", line)
+
+
+def redact_rockstar_account(text):
+    return ROCKSTAR_ID.sub(r"\1<redacted>", SOCIAL_CLUB_LINE.sub(redact_social_club_line, text))
+
+
 def redact_credentials(text):
-    return CREDENTIAL.sub(lambda match: next(key for key in match.groups() if key) + "<redacted>", text)
+    text = CREDENTIAL.sub(lambda match: next(key for key in match.groups() if key) + "<redacted>", text)
+    return redact_rockstar_account(text)
 
 
 def redact(text, names):

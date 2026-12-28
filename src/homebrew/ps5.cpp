@@ -862,7 +862,8 @@ int main() {
                 // Copied after the first frame (RuntimeHost::CopyTitleLogs), while a report may read the folder: written
                 // beside its name and moved over it, so a reader sees the old copy or the new one. The partial file's
                 // name is no title's log or extra (logs_source.cpp, collect_logs.py). The folder is open on the LAN, so
-                // the copy loses Epic's launch code, account ID and name and any token (diagnostics::TitleLogCopy).
+                // the copy loses Epic's launch code, the Epic and Rockstar accounts and any token
+                // (diagnostics::TitleLogCopy).
                 const auto path = log_root + "/title-" + title + ".log";
                 const auto partial = log_root + "/title-copy-" + title + ".log";
                 const auto copy = playden::diagnostics::TitleLogCopy(text);

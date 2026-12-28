@@ -211,6 +211,97 @@ class CollectLogsTests(unittest.TestCase):
         # Credentials go first: a token holding a SteamID or a home address goes whole, not in pieces.
         self.assertEqual(collect_logs.redact('code=X76561198000000001Y192.168.2.83Z', set()), 'code=<redacted>')
 
+    def test_redacts_the_rockstar_account(self):
+        # The same table as auth_redaction_test.cpp and web_logs_source_test.cpp.
+        redacted = (
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Received user info request from launcher (launcher in online mode, env: 3, logged in as: 240013579)',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Received user info request from launcher (launcher in online mode, env: 3, logged in as: <redacted>)'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Received login response from launcher (launcher in online mode, logged in as: R* ID 240013579, email: probe@example.com)',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Received login response from launcher (launcher in online mode, logged in as: R* ID <redacted>, email: <redacted>)'),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile 'Probe_Player' (Online: 1, Auto Sign In: 0, Save Email: 1)",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile '<redacted>' (Online: 1, Auto Sign In: 0, Save Email: 1)"),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile 'O'Probe' (Online: 1",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile '<redacted>' (Online: 1"),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile 'O'Probe",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile '<redacted>"),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Ignore auto login attempt, already signed in to 'O'Probe",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Ignore auto login attempt, already signed in to '<redacted>"),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile 'Probe_Pl",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile '<redacted>"),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Ignore auto login attempt, already signed in to 'Probe_Player'",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Ignore auto login attempt, already signed in to '<redacted>"),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Sign in complete for profile 'Probe_Player': online",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Sign in complete for profile '<redacted>': online"),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Sign in failed for profile 'Probe_Player'",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Sign in failed for profile '<redacted>"),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signed in online to profile: Probe_Player\r\nnext',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signed in online to profile: <redacted>\r\nnext'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile: Probe_Player\nnext',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile: <redacted>\nnext'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Saved profile for Probe_Player',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Saved profile for <redacted>'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Failed saving profile for Probe_Player',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Failed saving profile for <redacted>'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| UpdateAutoSignInData: Probe_Player: false',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| UpdateAutoSignInData: <redacted>: false'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Profile found for offline mode: Probe_Player',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Profile found for offline mode: <redacted>'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Begin offline profile sign in: Probe_Player',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Begin offline profile sign in: <redacted>'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Queue offline signin of autosignin profile: Probe_Player',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Queue offline signin of autosignin profile: <redacted>'),
+            ('REC seq=72 t=2.6 WINESERVER pdlaunch: sdk| [31250] Launcher profile (Probe_Player/240013579) must have saved profile in on this machine.',
+             'REC seq=72 t=2.6 WINESERVER pdlaunch: sdk| [31250] Launcher profile (<redacted>) must have saved profile in on this machine.'),
+            ('REC seq=72 t=2.6 WINESERVER pdlaunch: sdk| [31250] Launcher signed into a different profile (240013579) than game (240013580), signing out.',
+             'REC seq=72 t=2.6 WINESERVER pdlaunch: sdk| [31250] Launcher signed into a different profile (<redacted>) than game (<redacted>), signing out.'),
+            ('REC seq=72 t=2.6 WINESERVER pdlaunch: sdk| [31250]  Steam user: Probe Player',
+             'REC seq=72 t=2.6 WINESERVER pdlaunch: sdk| [31250]  Steam user: <redacted>'),
+            ("REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Client logged in to rockstar id '240013579'",
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Client logged in to rockstar id '<redacted>'"),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Consuming game invite from 240013581, for reason 2',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Consuming game invite from <redacted>, for reason 2'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Joining via Discord to player 240013581',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Joining via Discord to player <redacted>'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Setting launch invite (title: 11, gamer: SC 240013581)',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Setting launch invite (title: 11, gamer: SC <redacted>)'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| HandleMsgGameInviteSent - From Probe_Friend (240013581) - "join me"',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| HandleMsgGameInviteSent - From <redacted>'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| HandleMsgSendGameInviteViaLauncherServices - To Probe_Friend - "join me"',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| HandleMsgSendGameInviteViaLauncherServices - To <redacted>'),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Queuing client of accepted game invite from \'Probe_Friend\': "join me"',
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Queuing client of accepted game invite from '<redacted>"),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Notifying client of jvp to \'Probe_Friend\': "x"',
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Notifying client of jvp to '<redacted>"),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Queuing client of JVP to \'Probe_Friend\': "x"',
+             "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Queuing client of JVP to '<redacted>"),
+            ('REC seq=71 t=2.5 WINESERVER pdscpatch: sc|  Consumed invite from: Probe_Friend',
+             'REC seq=71 t=2.5 WINESERVER pdscpatch: sc|  Consumed invite from: <redacted>'),
+            ('pdlaunch: login: rockstarId=240013579 ticket=596 bytes',
+             'pdlaunch: login: rockstarId=<redacted> ticket=596 bytes'),
+            ('rockstarId=240013579rockstarId=240013580',
+             'rockstarId=<redacted>rockstarId=<redacted>'),
+            ('pdlaunch: user info: environment 3, rockstarId 240013579',
+             'pdlaunch: user info: environment 3, rockstarId <redacted>'),
+            ('pdscpatch: sign-in: task started=1 for R* id 240013579 (ticket 596 bytes)',
+             'pdscpatch: sign-in: task started=1 for R* id <redacted> (ticket 596 bytes)'),
+        )
+        kept = (
+            'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Received user info request from launcher (launcher in offline mode, env: 3, logged in as: 0)',
+            "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Signing in to profile '' (Online: 1, Auto Sign In: 0, Save Email: 1)",
+            "REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Social Club UI - Entering State: 'WAIT_BROWSER'",
+            'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Notifying authentication state event. Signed in: true',
+            'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Received title info from launcher: title name: gta5, platform id: 8, title id: 11',
+            'REC seq=71 t=2.5 WINESERVER pdscpatch: sc| Sign in failed.',
+            'pdlaunch: user info: environment 3, rockstarId 0',
+            'WINE fixme: Saved profile for graphics',
+            'misc| Saved profile for graphics',
+        )
+        for text, expected in redacted:
+            self.assertEqual(collect_logs.redact(text, set()), expected)
+            self.assertEqual(collect_logs.redact(expected, set()), expected)
+        for text in kept:
+            self.assertEqual(collect_logs.redact(text, set()), text)
+
     def test_finds_the_account_name_in_any_log(self):
         stopped_early = '== session-1.log\nPW_REPORT/1 profile=playden-steam-220\nopen C:/users/Alice failed\n'
         names = collect_logs.account_names([stopped_early, title_log(40800)])

@@ -18,6 +18,7 @@ std::string AccountRecord(const stores::AccountEvent& event);
 std::string RedactSecrets(std::string_view text, std::string_view known_secret = {});
 // What Playden writes to logs/title-<TITLE>.log from a title's session report. That folder is open on the LAN (FTP),
 // so the copy loses what RedactSecrets takes out: an Epic exchange code (-AUTH_PASSWORD=), the Epic account ID and
-// display name (-epicuserid=, -epicusername=) on the title shell's argument and Wine trace lines, and tokens.
+// display name (-epicuserid=, -epicusername=) on the title shell's argument and Wine trace lines, the Rockstar
+// nickname, account ID and email on Social Club's lines, and tokens.
 std::string TitleLogCopy(std::string_view report);
 }
