@@ -661,7 +661,10 @@ static uint32_t g_shared_connection; /* its handle, allocated once */
 /* Friends' online states reach a connection only once it has set a status itself, and Valve's client never does on its
  * own: on a PC the Steam window's Friends list does, through the client's shared connection. The host sends the same
  * message, with the status Playden's Friends tab chose (online, or invisible: friends see the account offline). Without
- * it the game's friends list shows nobody online and friends see the account offline. */
+ * it the game's friends list shows nobody online and friends see the account offline.
+ * Steam then tells the connection only what changes from then on. What the friends are doing already (the game they
+ * play, the lobby they opened) comes when asked for: the Friends list asks with a service call after each sign-in, and
+ * so does the host. Without it a lobby a friend opened before this game started is never known here. */
 static uint32_t Persona(void) {
   return g_session.persona == SHC_PERSONA_INVISIBLE ? SHC_PERSONA_INVISIBLE : SHC_PERSONA_ONLINE;
 }
@@ -682,6 +685,13 @@ static void ShowOnline(const char* why) {
   PutNumber(&line, g_shared_connection);
   Put(&line, " sent=");
   PutNumber(&line, (uint64_t)sent);
+  if (sent) {
+    uint8_t call[SHC_SERVICE_CALL_MESSAGE_MAX];
+    const size_t call_size = ShcServiceCallMessage(SHC_FRIEND_STATES_METHOD, call, sizeof call);
+    Put(&line, ", friends' states asked=");
+    PutNumber(&line, (uint64_t)(call_size && (uint8_t)(uintptr_t)CALL3(g_shared, kSharedSendMessage, (uintptr_t)g_shared_connection,
+                                                                    call, (uintptr_t)call_size)));
+  }
   Emit(&line);
 }
 static uint64_t g_join_due;    /* GetTickCount64 at which Playden's Join goes to the game; 0 when none is pending */

@@ -349,6 +349,20 @@ size_t ShcChangeStatusMessage(uint32_t state, uint8_t* out, size_t cap) {
   return n;
 }
 
+size_t ShcServiceCallMessage(const char* method, uint8_t* out, size_t cap) {
+  const uint32_t emsg = 151u | 0x80000000u; /* ServiceMethodCallFromClient, protobuf */
+  size_t n = 0, length = 0;
+  while (method && method[length]) ++length;
+  if (!length || length > 127 || cap < 8 + 2 + length) return 0;
+  for (int i = 0; i < 4; ++i) out[n++] = (uint8_t)(emsg >> (8 * i));
+  out[n++] = (uint8_t)(2 + length); /* header length */
+  for (int i = 0; i < 3; ++i) out[n++] = 0;
+  out[n++] = 0x62; /* field 12, bytes: target_job_name */
+  out[n++] = (uint8_t)length;
+  for (size_t i = 0; i < length; ++i) out[n++] = (uint8_t)method[i];
+  return n;
+}
+
 int ShcLobbySeen(ShcLobbyWatch* watch, uint64_t lobby) {
   if (!lobby) return 0;
   watch->last = lobby;

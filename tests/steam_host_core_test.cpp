@@ -327,6 +327,18 @@ void TestChangeStatusMessage() {
   assert(ShcChangeStatusMessage(SHC_PERSONA_ONLINE, out, 9) == 0);
 }
 
+void TestServiceCallMessage() {
+  std::uint8_t out[SHC_SERVICE_CALL_MESSAGE_MAX];
+  // 151 with the protobuf flag, then a header that holds only target_job_name (field 12), and no body.
+  const std::size_t n = ShcServiceCallMessage(SHC_FRIEND_STATES_METHOD, out, sizeof out);
+  assert(n == 8 + 2 + 33);
+  const std::uint8_t start[] = {0x97, 0x00, 0x00, 0x80, 35, 0, 0, 0, 0x62, 33, 'C', 'h', 'a', 't', '.'};
+  assert(std::memcmp(out, start, sizeof start) == 0);
+  assert(out[n - 2] == '#' && out[n - 1] == '1');
+  assert(ShcServiceCallMessage("", out, sizeof out) == 0);
+  assert(ShcServiceCallMessage(SHC_FRIEND_STATES_METHOD, out, 42) == 0);
+}
+
 void TestLobbyWatch() {
   ShcLobbyWatch watch{};
   // No lobby is not one; the first lobby is the moment to invite, once, whatever comes after.
@@ -532,6 +544,7 @@ int main() {
   TestLobbyCheck();
   TestTitleTexts();
   TestChangeStatusMessage();
+  TestServiceCallMessage();
   TestLobbyWatch();
   TestAchievements();
   TestStatsReceivedUser();

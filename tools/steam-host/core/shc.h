@@ -156,6 +156,14 @@ int ShcParseAnswer(const char* text, size_t n, uint64_t* id, int* accepted);
  * Its length, or 0 when cap is too small. */
 size_t ShcChangeStatusMessage(uint32_t state, uint8_t* out, size_t cap);
 
+/* A service call without a body for the same connection (ServiceMethodCallFromClient, 151): the header holds only the
+ * method's name (target_job_name), the client adds the rest. Steam's own Friends list asks for its friends' states this
+ * way after each sign-in, with SHC_FRIEND_STATES_METHOD: Steam then sends every friend's state, with the game and the
+ * lobby. Its length, or 0 when the name is empty or too long, or cap is too small. */
+#define SHC_FRIEND_STATES_METHOD "Chat.RequestFriendPersonaStates#1"
+#define SHC_SERVICE_CALL_MESSAGE_MAX (8 + 2 + 127)
+size_t ShcServiceCallMessage(const char* method, uint8_t* out, size_t cap);
+
 /* The lobbies the account is in while the game runs, as the host learns of them. ShcLobbySeen returns 1 for the first
  * lobby only: the moment the launch's friends are invited, once. */
 typedef struct {
