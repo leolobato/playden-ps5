@@ -3,6 +3,10 @@
 #include "steam/backend/json.h"
 
 #include <algorithm>
+#include <ctime>
+#include <mutex>
+#include <unordered_map>
+#include <atomic>
 
 namespace playden::steam {
 namespace {
@@ -18,7 +22,51 @@ CdnError FromHttp(const HttpResponse& response) {
 
 std::string Scheme(const ContentServer& server) { return server.https ? "https://" : "http://"; }
 
+struct CdnAuthEntry {
+  std::string token;
+  std::uint32_t expiration_time = 0;
+};
+
+std::mutex& CdnAuthMutex() {
+  static std::mutex mutex;
+  return mutex;
+}
+
+std::unordered_map<std::string, CdnAuthEntry>& CdnAuthEntries() {
+  static std::unordered_map<std::string, CdnAuthEntry> entries;
+  return entries;
+}
+
+std::string CdnAuthKey(std::uint32_t depot_id, const std::string& host) {
+  std::string lower = host;
+  for (auto& c : lower) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  return std::to_string(depot_id) + "|" + lower;
+}
+
 }  // namespace
+
+void StoreCdnAuthToken(std::uint32_t depot_id, const std::string& host, std::string token,
+                       std::uint32_t expiration_time) {
+  if (depot_id == 0 || host.empty() || token.empty() || expiration_time == 0) return;
+  std::lock_guard<std::mutex> lock(CdnAuthMutex());
+  CdnAuthEntries()[CdnAuthKey(depot_id, host)] = CdnAuthEntry{std::move(token), expiration_time};
+}
+
+std::string CdnAuthQuery(std::uint32_t depot_id, const std::string& host) {
+  if (depot_id == 0 || host.empty()) return {};
+  std::lock_guard<std::mutex> lock(CdnAuthMutex());
+  const auto found = CdnAuthEntries().find(CdnAuthKey(depot_id, host));
+  if (found == CdnAuthEntries().end()) return {};
+  const auto now = static_cast<std::uint64_t>(std::time(nullptr));
+  // Refresh a little before Steam's expiry so a download never trips over a token that dies mid-chunk.
+  if (found->second.expiration_time <= now + 120) return {};
+  // GetCDNAuthToken hands back a ready-made query string (e.g. "?expiration_time=..&token=.." or
+  // "?t=..&k=.." for another cache): append it verbatim, never wrap it a second time.
+  const std::string& token = found->second.token;
+  if (!token.empty() && token[0] == '?') return token;
+  if (!token.empty() && token[0] == '&') return "?" + token.substr(1);
+  return "?expiration_time=" + std::to_string(found->second.expiration_time) + "&token=" + token;
+}
 
 bool ValidCdnHost(const std::string& host) {
   if (host.empty() || host.size() > 253) return false;
@@ -27,9 +75,34 @@ bool ValidCdnHost(const std::string& host) {
   });
 }
 
+namespace {
+// Steam's mainland-China download caches. Steam's directory only lists these plain-HTTP hosts
+// for requests that egress from a mainland IP; a PS5 whose traffic reaches Steam through a proxy
+// or relay gets overseas caches instead. Opt-in (SetCdnOverrideServers): manifest/chunk requests
+// to these hosts need the per-host token from GetCDNAuthToken (see CdnAuthQuery).
+constexpr const char* kChinaCdnHosts[] = {
+    "st.dl.eccdnx.com",
+    "dl.steam.clngaa.com",
+    "xz.pphimalayanrt.com",
+};
+}  // namespace
+
+namespace {
+std::atomic<bool>& ChinaCdnOverride() {
+  static std::atomic<bool> enabled{false};
+  return enabled;
+}
+}  // namespace
+
+void SetCdnOverrideServers(bool enabled) { ChinaCdnOverride().store(enabled); }
+bool CdnOverrideServersActive() { return ChinaCdnOverride().load(); }
+
 std::string CdnServerLabel(const std::string& host) {
   std::string lower = host;
   for (auto& c : lower) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+  if (lower == "st.dl.eccdnx.com") return "eccdnx";
+  if (lower == "dl.steam.clngaa.com") return "clngaa";
+  if (lower == "xz.pphimalayanrt.com") return "himalayan";
   if (lower == "steampipe.akamaized.net") return "akamai";
   if (lower == "fastly.cdn.steampipe.steamcontent.com") return "fastly";
   if (lower == "alibaba.cdn.steampipe.steamcontent.com") return "alibaba";
@@ -112,6 +185,25 @@ CdnError CdnClient::Get(const std::string& url, std::size_t max_bytes, std::uint
 
 CdnError CdnClient::Servers(std::uint32_t cell_id, const std::atomic<bool>& cancel,
                             std::vector<ContentServer>* out) {
+  // Opt-in mainland-China caches (plain HTTP, manifest/chunk need the per-host auth token).
+  // DirectoryServers() stays the default and the fallback when no token can be obtained.
+  if (!perform_ && CdnOverrideServersActive()) {
+    out->clear();
+    for (const char* host : kChinaCdnHosts) {
+      ContentServer entry;
+      entry.host = host;
+      entry.vhost = host;
+      entry.https = false;
+      entry.load = 0;
+      out->push_back(std::move(entry));
+    }
+    return CdnError::kNone;
+  }
+  return DirectoryServers(cell_id, cancel, out);
+}
+
+CdnError CdnClient::DirectoryServers(std::uint32_t cell_id, const std::atomic<bool>& cancel,
+                                     std::vector<ContentServer>* out) {
   std::vector<std::uint8_t> body;
   const auto error = Get(
       "https://api.steampowered.com/IContentServerDirectoryService/GetServersForSteamPipe/v1/?cell_id=" +
@@ -166,9 +258,11 @@ CdnError CdnClient::Manifest(const ContentServer& server, std::uint32_t depot_id
                              std::uint64_t request_code, const std::atomic<bool>& cancel,
                              std::vector<std::uint8_t>* out, std::size_t max_bytes) {
   if (!ValidCdnHost(server.vhost) || !max_bytes) return CdnError::kProtocol;
-  return Get(Scheme(server) + server.vhost + "/depot/" + std::to_string(depot_id) + "/manifest/" +
-                 std::to_string(gid) + "/5/" + std::to_string(request_code),
-             std::min(max_bytes, kMaxManifestDownloadBytes), kMaxHttpTimeoutMs, cancel, out, !server.https, true);
+  const std::string url = Scheme(server) + server.vhost + "/depot/" + std::to_string(depot_id) + "/manifest/" +
+                          std::to_string(gid) + "/5/" + std::to_string(request_code) +
+                          CdnAuthQuery(depot_id, server.vhost);
+  return Get(url, std::min(max_bytes, kMaxManifestDownloadBytes), kMaxHttpTimeoutMs, cancel, out,
+             !server.https, true);
 }
 
 CdnError CdnClient::Chunk(const ContentServer& server, std::uint32_t depot_id, const std::string& sha_hex,
@@ -177,7 +271,8 @@ CdnError CdnClient::Chunk(const ContentServer& server, std::uint32_t depot_id, c
   if (!ValidCdnHost(server.vhost) || sha_hex.size() != 40 ||
       !std::all_of(sha_hex.begin(), sha_hex.end(), [](char c) { return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'); }))
     return CdnError::kProtocol;
-  return Get(Scheme(server) + server.vhost + "/depot/" + std::to_string(depot_id) + "/chunk/" + sha_hex,
+  return Get(Scheme(server) + server.vhost + "/depot/" + std::to_string(depot_id) + "/chunk/" + sha_hex +
+                 CdnAuthQuery(depot_id, server.vhost),
              max_bytes, 30'000, cancel, out, !server.https);
 }
 

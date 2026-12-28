@@ -198,6 +198,16 @@ std::vector<std::uint8_t> EncodeManifestRequestCodeRequest(std::uint32_t app_id,
                                                            std::uint64_t manifest_id, std::string_view branch = "public");
 bool DecodeManifestRequestCodeResponse(const std::vector<std::uint8_t>& body, std::uint64_t* code);
 
+// ContentServerDirectory.GetCDNAuthToken#1: the per-host token a CDN (e.g. the plain-HTTP
+// caches Steam lists for mainland China) requires on manifest and chunk URLs.
+std::vector<std::uint8_t> EncodeCdnAuthTokenRequest(std::uint32_t depot_id, std::string_view host_name,
+                                                    std::uint32_t app_id);
+struct CdnAuthTokenResponse {
+  std::string token;
+  std::uint32_t expiration_time = 0;
+};
+bool DecodeCdnAuthTokenResponse(const std::vector<std::uint8_t>& body, CdnAuthTokenResponse* response);
+
 // The account's CD key for an app sold with one (MsgClientGetLegacyGameKey, an old-style message): the app ID as a
 // little-endian u32.
 std::vector<std::uint8_t> EncodeLegacyGameKeyRequest(std::uint32_t app_id);

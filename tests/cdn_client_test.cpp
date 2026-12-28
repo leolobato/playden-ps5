@@ -1,6 +1,7 @@
 #include "steam/backend/cdn_client.h"
 
 #include <cassert>
+#include <ctime>
 #include <string>
 #include <vector>
 
@@ -179,6 +180,52 @@ void PlainHttpServerUrls() {
   assert(!requests.back().allow_plain_http);
 }
 
+void CdnAuthTokenQueryAndUrls() {
+  std::vector<std::string> urls;
+  CdnClient client([&](const HttpRequest& request, const std::atomic<bool>&) {
+    urls.push_back(request.url);
+    return Body(200, "payload");
+  });
+  std::atomic<bool> cancel{false};
+  const ContentServer plain{"h.example.invalid", "cdn.example.invalid", 1, false};
+  const auto future = static_cast<std::uint32_t>(std::time(nullptr)) + 3600;
+  const std::string sha(40, 'd');
+  std::vector<std::uint8_t> out;
+  // Without a token the URL has no query (Valve's HTTPS caches need none).
+  assert(client.Manifest(plain, 441, 11, 99, cancel, &out) == CdnError::kNone);
+  assert(urls.back() == "http://cdn.example.invalid/depot/441/manifest/11/5/99");
+  // The token comes back as a ready-made query: appended verbatim, never wrapped a second time.
+  StoreCdnAuthToken(441, "CDN.example.invalid", "?expiration_time=123&token=abc", future);
+  assert(client.Manifest(plain, 441, 11, 99, cancel, &out) == CdnError::kNone);
+  assert(urls.back() == "http://cdn.example.invalid/depot/441/manifest/11/5/99?expiration_time=123&token=abc");
+  assert(client.Chunk(plain, 441, sha, 1024, cancel, &out) == CdnError::kNone);
+  assert(urls.back() == "http://cdn.example.invalid/depot/441/chunk/" + sha + "?expiration_time=123&token=abc");
+  // Other hosts and depots do not get it; other query forms are kept as they are.
+  StoreCdnAuthToken(441, "other.example.invalid", "?t=1&k=2", future);
+  assert(client.Chunk({"h", "other.example.invalid", 1, false}, 441, sha, 1024, cancel, &out) == CdnError::kNone);
+  assert(urls.back() == "http://other.example.invalid/depot/441/chunk/" + sha + "?t=1&k=2");
+  assert(client.Chunk(plain, 442, sha, 1024, cancel, &out) == CdnError::kNone);
+  assert(urls.back() == "http://cdn.example.invalid/depot/442/chunk/" + sha);
+  // An expired token is left out.
+  StoreCdnAuthToken(441, "cdn.example.invalid", "?expiration_time=1&token=old", 1);
+  assert(client.Chunk(plain, 441, sha, 1024, cancel, &out) == CdnError::kNone);
+  assert(urls.back() == "http://cdn.example.invalid/depot/441/chunk/" + sha);
+}
+
+void ChinaCdnOverrideIsOptIn() {
+  CdnClient client([](const HttpRequest&, const std::atomic<bool>&) { return Body(200, R"({"response":{"servers":[]}})"); });
+  std::atomic<bool> cancel{false};
+  std::vector<ContentServer> servers;
+  assert(!CdnOverrideServersActive());
+  SetCdnOverrideServers(true);
+  assert(CdnOverrideServersActive());
+  assert(client.Servers(0, cancel, &servers) == CdnError::kNone);
+  assert(servers.size() == 3 && !servers[0].https && servers[0].vhost == "st.dl.eccdnx.com");
+  SetCdnOverrideServers(false);
+  assert(!CdnOverrideServersActive());
+  assert(client.Servers(0, cancel, &servers) == CdnError::kProtocol);
+}
+
 // A depot manifest above the general 16 MiB response cap still downloads (Solo Leveling: ARISE OVERDRIVE, #451); one
 // above the manifest cap does not, and chunks keep the cap their caller gives.
 void LargeManifestsDownload() {
@@ -230,4 +277,6 @@ int main() {
   ManifestAndChunkUrlsAndErrors();
   PlainHttpServerUrls();
   LargeManifestsDownload();
+  CdnAuthTokenQueryAndUrls();
+  ChinaCdnOverrideIsOptIn();
 }

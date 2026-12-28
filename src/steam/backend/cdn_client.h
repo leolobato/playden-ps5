@@ -20,6 +20,20 @@ struct ContentServer {
   int priority = 0;  // directory priority_class, 0..9; does not affect Automatic order
 };
 
+// CDN auth tokens (ContentServerDirectory.GetCDNAuthToken#1), process-wide, keyed by depot and
+// host. Steam's mainland-China plain-HTTP caches refuse manifest and chunk requests without the
+// matching host token (HTTP 403); Valve's own HTTPS caches need none, so an empty store changes
+// nothing for them.
+void StoreCdnAuthToken(std::uint32_t depot_id, const std::string& host, std::string token,
+                       std::uint32_t expiration_time);
+// "?expiration_time=<unix>&token=<token>" for depot and host while the token is valid; empty when
+// no token is stored or it is about to expire.
+std::string CdnAuthQuery(std::uint32_t depot_id, const std::string& host);
+// Opt-in: when enabled, Servers() returns Steam's mainland-China plain-HTTP caches instead of the
+// directory answer, and callers fall back to DirectoryServers() if no token can be obtained.
+void SetCdnOverrideServers(bool enabled);
+bool CdnOverrideServersActive();
+
 struct CdnStats {
   std::uint64_t requests = 0, failures = 0;
   std::uint64_t resolve_ms = 0, connect_ms = 0, tls_ms = 0, first_byte_ms = 0, total_ms = 0;
@@ -42,9 +56,12 @@ class CdnClient {
   explicit CdnClient(Perform perform);  // tests
   ~CdnClient();
 
-  // Servers sorted by load, from IContentServerDirectoryService/GetServersForSteamPipe. When the
-  // list holds no usable server, last_failure() says how many were listed and why none fit.
+  // Servers sorted by load, from IContentServerDirectoryService/GetServersForSteamPipe, or Steam's
+  // mainland-China caches while SetCdnOverrideServers(true) is in effect; DirectoryServers() always
+  // asks the directory (used as fallback). When the list holds no usable server, last_failure()
+  // says how many were listed and why none fit.
   CdnError Servers(std::uint32_t cell_id, const std::atomic<bool>& cancel, std::vector<ContentServer>* out);
+  CdnError DirectoryServers(std::uint32_t cell_id, const std::atomic<bool>& cancel, std::vector<ContentServer>* out);
   CdnError Manifest(const ContentServer& server, std::uint32_t depot_id, std::uint64_t gid,
                     std::uint64_t request_code, const std::atomic<bool>& cancel, std::vector<std::uint8_t>* out,
                     std::size_t max_bytes = kMaxManifestDownloadBytes);

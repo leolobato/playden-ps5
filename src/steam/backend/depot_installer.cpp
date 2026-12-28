@@ -518,7 +518,7 @@ DownloadTuning ReadDownloadTuning(const std::string& path) {
   if (!input) return tuning;
   ScopeExit close{[&] { std::fclose(input); }};
   char line[272];
-  bool seen_slots = false, seen_ahead = false, seen_server = false;
+  bool seen_slots = false, seen_ahead = false, seen_server = false, seen_china_cdn = false;
   while (std::fgets(line, sizeof(line), input)) {
     std::string text(line);
     while (!text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
@@ -545,6 +545,9 @@ DownloadTuning ReadDownloadTuning(const std::string& path) {
     } else if (key == "ahead" && !seen_ahead && value >= 1 && value <= 65536) {
       seen_ahead = true;
       tuning.ahead_files = value;
+    } else if (key == "china_cdn" && !seen_china_cdn && value >= 0 && value <= 1) {
+      seen_china_cdn = true;
+      tuning.china_cdn = value == 1;
     } else return {};
   }
   if (std::ferror(input)) return {};
@@ -717,6 +720,25 @@ DepotInstaller::DepotInstaller(CmClient& cm, CdnClient& cdn) {
     manifest_problem->clear();  // a manifest problem from an earlier run must not hide why this list failed
     return cdn.Servers(cell, cancel, out);
   };
+  // Tokens for hosts that need one (Steam's mainland-China caches); the directory itself never
+  // says which do, so every unique host in the list is asked once per depot. Valve's own caches
+  // simply answer with a token that is not used by them.
+  hooks_.cdn_tokens = [&cm](const StoredSession& session, std::uint32_t app_id, const std::vector<DepotGrant>& grants,
+                            const std::vector<ContentServer>& servers, const std::atomic<bool>& cancel) {
+    std::vector<std::string> hosts;
+    for (const auto& server : servers)
+      if (std::find(hosts.begin(), hosts.end(), server.vhost) == hosts.end()) hosts.push_back(server.vhost);
+    for (const auto& grant : grants) {
+      for (const auto& host : hosts) {
+        if (cancel.load()) return;
+        const auto token = cm.FetchCdnAuthToken(session, app_id, grant.depot_id, host, cancel);
+        if (token.error == CmError::kNone && !token.token.empty())
+          StoreCdnAuthToken(grant.depot_id, host, token.token, token.expiration_time);
+      }
+    }
+  };
+  hooks_.fallback_servers = [&cdn](std::uint32_t cell, const std::atomic<bool>& cancel,
+                                   std::vector<ContentServer>* out) { return cdn.DirectoryServers(cell, cancel, out); };
   static_assert(CdnClient::kMaxManifestDownloadBytes <= kMaxManifestBytes && kMaxManifestBytes <= kMaxInflateRawBytes,
                 "a manifest the CDN client accepts must unzip");
   hooks_.manifest = [&cdn, manifest_problem](const ContentServer& server, const DepotGrant& grant,
@@ -795,9 +817,25 @@ bool DepotInstaller::FetchManifests(const StoredSession& session, std::uint32_t 
   if (access.grants.empty()) return fail(InstallError::kRejected, "no depot granted");
   measure->partial = !access.skipped.empty();
   std::vector<ContentServer> servers;
+  SetCdnOverrideServers(tuning_.china_cdn);
   const auto listed = hooks_.servers(session.cell_id.value_or(0), cancel, &servers);
   if (listed == CdnError::kCanceled) return fail(InstallError::kCanceled, "canceled");
   if (listed != CdnError::kNone || servers.empty()) return fail(InstallError::kNetwork, "no content servers");
+  if (hooks_.cdn_tokens) hooks_.cdn_tokens(session, app_id, access.grants, servers, cancel);
+  if (CdnOverrideServersActive() && hooks_.fallback_servers) {
+    bool token_ready = false;
+    for (const auto& grant : access.grants)
+      for (const auto& server : servers)
+        if (!CdnAuthQuery(grant.depot_id, server.vhost).empty()) token_ready = true;
+    if (!token_ready) {
+      std::vector<ContentServer> fallback;
+      if (hooks_.fallback_servers(session.cell_id.value_or(0), cancel, &fallback) == CdnError::kNone &&
+          !fallback.empty()) {
+        servers = std::move(fallback);
+        hooks_.cdn_tokens(session, app_id, access.grants, servers, cancel);
+      }
+    }
+  }
   // As Run: another server after a failure or a manifest that doesn't parse, with a pause between.
   for (const auto& grant : access.grants) {
     DepotManifest manifest;
@@ -991,6 +1029,7 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
   stats.access_ms = Milliseconds(Clock::now() - phase_start);
   phase_start = Clock::now();
   std::vector<ContentServer> servers;
+  SetCdnOverrideServers(tuning_.china_cdn);
   const auto listed = hooks_.servers(session.cell_id.value_or(0), cancel, &servers);
   if (listed == CdnError::kCanceled) return fail(InstallError::kCanceled, "canceled");
   if (listed != CdnError::kNone || servers.empty()) {
@@ -998,6 +1037,21 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
     outcome.detail = "no content servers";
     if (hooks_.last_failure) outcome.detail += " " + hooks_.last_failure();
     return outcome;
+  }
+  if (hooks_.cdn_tokens) hooks_.cdn_tokens(session, target.app_id, access.grants, servers, cancel);
+  if (CdnOverrideServersActive() && hooks_.fallback_servers) {
+    bool token_ready = false;
+    for (const auto& grant : access.grants)
+      for (const auto& server : servers)
+        if (!CdnAuthQuery(grant.depot_id, server.vhost).empty()) token_ready = true;
+    if (!token_ready) {
+      std::vector<ContentServer> fallback;
+      if (hooks_.fallback_servers(session.cell_id.value_or(0), cancel, &fallback) == CdnError::kNone &&
+          !fallback.empty()) {
+        servers = std::move(fallback);
+        hooks_.cdn_tokens(session, target.app_id, access.grants, servers, cancel);
+      }
+    }
   }
 
   const bool fastest = tuning_.fastest;
@@ -1423,8 +1477,14 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
     return fail(InstallError::kStorage, "cannot write journal");
   }
   download_start = last_stats = Clock::now();
+  Clock::time_point last_tokens = Clock::now();
   auto report_progress = [&] {
     const auto now = Clock::now();
+    // CDN auth tokens last a few hours; a long download refreshes them well before they expire.
+    if (hooks_.cdn_tokens && now - last_tokens >= std::chrono::minutes(15)) {
+      last_tokens = now;
+      hooks_.cdn_tokens(session, target.app_id, access.grants, servers, cancel);
+    }
     if (now - last_stats >= std::chrono::seconds(60)) { emit("progress"); last_stats = now; }
   };
   struct FileWork {

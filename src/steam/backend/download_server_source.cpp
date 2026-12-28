@@ -173,7 +173,7 @@ DownloadServerRate CdnDownloadServerSource::Measure(const std::string& id, std::
         }
         HttpRequest request;
         request.url = std::string(server.https ? "https://" : "http://") + server.vhost + "/depot/" +
-            std::to_string(depot_) + "/chunk/" + chunk.sha;
+            std::to_string(depot_) + "/chunk/" + chunk.sha + CdnAuthQuery(depot_, server.vhost);
         request.headers = {{"User-Agent", "Valve/Steam HTTP Client 1.0"}};
         request.max_response_bytes = chunk.cap;
         request.timeout_ms = timeout;

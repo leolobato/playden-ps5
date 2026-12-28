@@ -93,13 +93,14 @@ struct DownloadTuning {
   int ahead_files = 256;
   std::string preferred_server;  // empty uses Steam's order
   bool fastest = false;          // race the servers at download start and keep checking (preferred_server is unused)
+  bool china_cdn = false;        // use Steam's plain-HTTP mainland-China caches (with CDN auth tokens)
 };
 
 // The download server choice that races the servers (DownloadTuning::fastest), as preferences store it.
 inline constexpr const char* kFastestDownloadServer = "fastest";
 
 // A missing or malformed file uses defaults; valid slot counts are clamped to 1..8. "server=fastest"
-// sets `fastest`.
+// sets `fastest`; "china_cdn=1" sets `china_cdn`.
 DownloadTuning ReadDownloadTuning(const std::string& path);
 
 // Manifest and chunk transfers, including failed and corrupt replies.
@@ -206,6 +207,13 @@ struct InstallerHooks {
   std::function<DepotAccessResult(const StoredSession&, std::uint32_t app_id,
                                   const std::vector<DepotRequest>&, const std::atomic<bool>&)> access;
   std::function<CdnError(std::uint32_t cell_id, const std::atomic<bool>&, std::vector<ContentServer>*)> servers;
+  // Optional: fetches the CDN auth tokens (ContentServerDirectory.GetCDNAuthToken#1) that hosts such
+  // as Steam's mainland-China caches require on manifest and chunk URLs, one per depot and host.
+  std::function<void(const StoredSession&, std::uint32_t app_id, const std::vector<DepotGrant>&,
+                     const std::vector<ContentServer>&, const std::atomic<bool>&)> cdn_tokens;
+  // Optional: the unmodified Steam directory list, used when no CDN auth token could be obtained
+  // for a forced (mainland-China) server list.
+  std::function<CdnError(std::uint32_t cell_id, const std::atomic<bool>&, std::vector<ContentServer>*)> fallback_servers;
   // Returns a decrypted, validated manifest for one granted depot.
   std::function<InstallError(const ContentServer&, const DepotGrant&, const std::atomic<bool>&, DepotManifest*)> manifest;
   std::function<CdnError(const ContentServer&, std::uint32_t depot_id, const std::string& sha_hex,

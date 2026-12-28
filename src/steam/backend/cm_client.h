@@ -187,6 +187,15 @@ struct DepotAccessResult {
   bool ok() const { return error == CmError::kNone; }
 };
 
+// One host's CDN auth token (ContentServerDirectory.GetCDNAuthToken#1) for a depot. Caches that
+// need one (the plain-HTTP hosts Steam lists in mainland China) refuse manifest and chunk requests
+// without it; Valve's own HTTPS caches work without it.
+struct CdnAuthTokenResult {
+  CmError error = CmError::kProtocol;
+  std::string token;
+  std::uint32_t expiration_time = 0;  // Unix seconds
+};
+
 // The CM-only library facts. Implementations run synchronously on the caller's worker thread.
 class AcquisitionSource {
  public:
@@ -297,6 +306,12 @@ class CmClient final : public AcquisitionSource {
   DepotAccessResult FetchDepotAccess(const StoredSession& session, std::uint32_t app_id,
                                      const std::vector<DepotRequest>& depots,
                                      const std::atomic<bool>& cancel);
+
+  // The CDN auth token for one content host and depot, as Steam's client asks for before it
+  // requests a manifest or chunk from a cache that needs one.
+  CdnAuthTokenResult FetchCdnAuthToken(const StoredSession& session, std::uint32_t app_id,
+                                       std::uint32_t depot_id, const std::string& host_name,
+                                       const std::atomic<bool>& cancel);
 
   AppInfoBuffers FetchAppInfo(const StoredSession& session, const std::vector<std::uint32_t>& app_ids,
                               const std::atomic<bool>& cancel) override;
