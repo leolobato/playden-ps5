@@ -7570,6 +7570,123 @@ void UnchartedSavedGpuIdFollowsPublishedConfig() {
   host.Shutdown();
 }
 
+// Euro Truck Simulator 2 saves in each of the player's profiles which controller drives the truck, and offers its own
+// one only while no Steam Input controller is there: a profile from before Playden gave it the game's layout has to
+// follow, or nothing answers in the truck. Back on the game's own support, it follows back. American Truck Simulator,
+// whose profiles haven't been tried, stays on its own support with Automatic.
+void TruckProfileFollowsSteamInput(std::uint32_t app, bool automatic_gives_layout) {
+  Fixture fixture;
+  auto config = fixture.Config();
+  config.host_namespace_prefix = fixture.root;
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(kKitHelperProcess);
+  config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  unsigned uuids = 0;
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    ++uuids; return std::string("00000000-0000-4000-8000-0000000000") + (uuids < 10 ? "0" : "") + std::to_string(uuids);
+  };
+  config.unix_time = [] { return std::int64_t{1760000000}; };
+  config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  std::mutex mutex;
+  GameSettingsRecord saved;
+  saved.revision = 1;
+  config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+    std::lock_guard<std::mutex> lock(mutex);
+    return saved;
+  };
+  std::vector<std::string> lines;
+  config.log = [&](const std::string& line) { std::lock_guard<std::mutex> lock(mutex); lines.push_back(line); };
+  const auto id = std::to_string(app);
+  const auto migrations = [&] {
+    std::vector<std::string> found;
+    std::lock_guard<std::mutex> lock(mutex);
+    for (const auto& line : lines)
+      if (line.rfind("game migration ", 0) == 0) found.push_back(line);
+    return found;
+  };
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  const auto game = fixture.root / "data/homebrew/FAKE77031/games" / id;
+  Write(game / "bin/truck.exe", pe, 0644);
+  Write(game / "bin/steam_api64.dll", pe + std::string("\0SteamUser021\0", 14), 0644);
+  Write(game / "steam_input_manifest.vdf",
+        "\"Action Manifest\" { \"configurations\" { \"controller_xboxone\" { \"0\" { \"path\" \"xbox.vdf\" } } } }\n", 0644);
+  Write(game / "xbox.vdf",
+        "\"controller_mappings\" { \"actions\" { \"driving\" { } }\n"
+        "\"group\" { \"id\" \"0\" \"mode\" \"joystick_move\" \"gameactions\" { \"driving\" \"steering\" } }\n"
+        "\"preset\" { \"id\" \"0\" \"name\" \"driving\" \"group_source_bindings\" { \"0\" \"joystick active\" } } }\n",
+        0644);
+  const std::string own = " config_lines[2]: \"device joy `xinput.xinput_gamepad_1`\"\r\n";
+  const std::string steam = " config_lines[2]: \"device joy `steam.fusion`\"\r\n";
+  // The profile kept when the game was uninstalled: preparing it again brings it back, after the Steam files are in
+  // place, and the game can start from Home without another preparation.
+  const auto games = fixture.root / "data/playden/games";
+  const std::string relative = std::string("library/prefixes/game/drive_c/users/prospero/Documents/") +
+                               (automatic_gives_layout ? "Euro" : "American") + " Truck Simulator 2/profiles/6C656F/controls.sii";
+  const auto profile = games / ("steam-" + id) / relative;
+  Write(games / ("steam-" + id + ".kept") / relative, own, 0666);
+  RuntimeHost host(config);
+  host.SetSteamAccount("player", 76561198000000001ull);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started).kit_available);
+  RuntimePrepareRequest request{app, "/data/homebrew/FAKE77031/games/" + id, "internal", "Truck Simulator"};
+  request.launches = {{"", "", "bin\\truck.exe", "", ""}};
+  host.Prepare(request);
+  const auto done = WaitFor(host, [app](const RuntimeSnapshot& s) {
+    return !s.preparing_app && (s.refusals.count(app) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+  }, 60);
+  if (done.refusals.count(app)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(app).c_str());
+  CHECK(!done.refusals.count(app));
+  const auto layout = game / "bin/steam_settings/controller/driving.txt";
+  CHECK(fs::exists(layout) == automatic_gives_layout);
+  CHECK(Read(profile) == (automatic_gives_layout ? steam : own));
+  Write(profile, own, 0666);
+  std::uint64_t plays = 0;
+  // Play prepares the game; this fixture has no title to start after that.
+  const auto play = [&](const char* steam_input, bool online = false) {
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      ++saved.revision;
+      saved.overrides.clear();
+      if (*steam_input) saved.overrides["steam_input"] = steam_input;
+      if (online) saved.overrides["steam_features"] = "online";
+    }
+    fixture.activity->store(static_cast<int>(NativeActivity::kStopped));
+    host.Play(app);
+    ++plays;
+    WaitFor(host, [&](const RuntimeSnapshot& s) { return s.plays_handled >= plays; }, 60);
+  };
+  play("");
+  CHECK(fs::exists(layout) == automatic_gives_layout);
+  CHECK(Read(profile) == (automatic_gives_layout ? steam : own));
+  play("off");
+  CHECK(!fs::exists(layout) && Read(profile) == own);
+  play("on");
+  CHECK(fs::exists(layout) && Read(profile) == (automatic_gives_layout ? steam : own));
+  // Steam features = Online: Steam's own client gives no Steam Input controller on the console.
+  play("", true);
+  CHECK(Read(profile) == own);
+  // Automatic takes away a layout the player had asked for, for a game it keeps on its own support.
+  play("on");
+  play("");
+  CHECK(fs::exists(layout) == automatic_gives_layout && Read(profile) == (automatic_gives_layout ? steam : own));
+  host.Shutdown();
+  std::vector<std::string> expected;
+  if (automatic_gives_layout)
+    for (const char* given : {"1", "1", "0", "1", "0", "1"})  // kept, automatic, off, on, online, on (then nothing to do)
+      expected.push_back("game migration app=" + id + " steam_input=" + given + " files=1 changed=1");
+  CHECK(migrations() == expected);
+}
+
 // A copy of Arkham Asylum prepared before Playden shipped its recipe keeps the recipe Playden generated, and still
 // gets the shipped recipe's INI values the next time it is played.
 void GeneratedRecipeGetsShippedIni() {
@@ -16049,6 +16166,8 @@ int main(int argc, char** argv) {
   UnchartedSavedGpuIdFollowsRuntime(true);
   UnchartedSavedGpuIdFollowsRuntime(false);
   UnchartedSavedGpuIdFollowsPublishedConfig();
+  TruckProfileFollowsSteamInput(227300, true);
+  TruckProfileFollowsSteamInput(270880, false);
   GeneratedRecipeGetsShippedSteamApiCopy();
   GeneratedRecipeGetsShippedGameFile();
   RunsSetupProgramOnce();

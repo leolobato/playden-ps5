@@ -447,8 +447,7 @@ std::vector<SettingDefinition> BuildCatalogue() {
   list.push_back(Choice("steam_input", "Steam Input", "Whether the game gets its Steam Input controller layout.",
                         "steam_settings/controller", G::kSteam,
                         {{"auto", "Automatic",
-                          "The game's Steam Input layout, unless a stick or trigger in it can't work. Then the game "
-                          "reads the controller itself."},
+                          "The game's Steam Input layout, unless the game would lose controls with it."},
                          {"on", "Steam Input", "Always the game's Steam Input layout, even when a stick or trigger in it can't work."},
                          {"off", "Game's own", "No Steam Input: the game reads the controller itself, as an Xbox controller."}},
                         "auto", 1, ApplyMode::kGameClosed));

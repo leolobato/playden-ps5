@@ -1111,6 +1111,9 @@ class RuntimeHost {
   std::set<std::string> drive_update_tried_;  // install IDs, this session; worker only
   // Install IDs whose emulator's files waited for the Steam account (SteamworksStep); worker only.
   std::set<std::string> steam_step_waiting_;
+  // By install ID, what the last Steam step decided for GameMigrationStep: the Steam app, and whether the game gets a
+  // Steam Input controller. This session's, worker only.
+  std::map<std::string, std::pair<std::uint32_t, bool>> game_migrations_;
   void FinishGamesMove(Composition& composition);
   // Relocate on the worker.
   RuntimeRelocationResult RunRelocate(Composition& composition, const RuntimeRelocation& request);
@@ -1175,6 +1178,7 @@ class RuntimeHost {
   // removes what the earlier recipe wrote and left; idempotent.
   std::string RecipeRegistryStep(Composition& composition, const GameFiles& files);
   std::string RecipeIniStep(const GameFiles& files);
+  void GameMigrationStep(const runtime::RuntimeInstall& record);
   void SavedGpuIdStep(const GameFiles& files);
   void SavedGpuIdAfterPublish(Composition& c, const runtime::RuntimeInstall& record);
   void SyncSavedGpuId(const runtime::RuntimeInstall& record, const std::filesystem::path& root,

@@ -74,6 +74,7 @@ add_library(playden_steam_cm_codec STATIC
     "${CMAKE_SOURCE_DIR}/src/runtime/my_templates.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_ini.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_files.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/game_migrations.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/kit_version.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/community_rules.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_choice.cpp"
@@ -853,6 +854,17 @@ if(BUILD_TESTING)
     add_executable(runtime_recipe_files_test tests/runtime_recipe_files_test.cpp)
     target_link_libraries(runtime_recipe_files_test PRIVATE playden_steam_cm_codec)
     add_test(NAME runtime_recipe_files COMMAND runtime_recipe_files_test)
+    add_executable(runtime_game_migrations_test tests/runtime_game_migrations_test.cpp)
+    target_link_libraries(runtime_game_migrations_test PRIVATE playden_steam_cm_codec)
+    add_test(NAME runtime_game_migrations COMMAND runtime_game_migrations_test)
+    # The same with the console's path handling (no descriptor-relative calls), on the host.
+    add_executable(runtime_game_migrations_native_policy_test tests/runtime_game_migrations_test.cpp
+        "${CMAKE_SOURCE_DIR}/src/runtime/game_migrations.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/managed_directory.cpp")
+    target_include_directories(runtime_game_migrations_native_policy_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_compile_features(runtime_game_migrations_native_policy_test PRIVATE cxx_std_17)
+    target_compile_definitions(runtime_game_migrations_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1 PLAYDEN_TEST_AT_UNAVAILABLE=1)
+    add_test(NAME runtime_game_migrations_native_policy COMMAND runtime_game_migrations_native_policy_test)
     # Inject failures only at the POSIX I/O boundary of this test's production
     # compilation; the shipped settings implementation has ordinary syscalls.
     add_executable(runtime_settings_publication_test tests/runtime_settings_publication_test.cpp)

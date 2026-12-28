@@ -30,6 +30,7 @@
 #include "runtime/settings_publication_journal.h"
 #include "runtime/dotnet_heap.h"
 #include "runtime/epic_launch.h"
+#include "runtime/game_migrations.h"
 #include "runtime/recipe_files.h"
 #include "runtime/recipe_ini.h"
 #include "runtime/game_probe.h"
@@ -1983,7 +1984,9 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     identity.imported = imported;
     // Game settings › Steam Input: Automatic leaves out a map that loses a stick or trigger, Steam Input keeps it,
     // Game's own gives none. No sets also takes away the files an earlier start wrote.
-    const auto& steam_input = files.settings.values.at("steam_input").value;
+    const auto& steam_input_setting = files.settings.values.at("steam_input").value;
+    const bool keeps_own = steam_input_setting == "auto" && rt::AutomaticKeepsOwnController(steam_app.app_id);
+    const std::string steam_input = keeps_own ? "off" : steam_input_setting;
     std::vector<std::string> lost_actions;
     const char* input_source = "game";
     // What Steam says about the game's layout, asked once and kept beside the game: where its manifest is, or, for a
@@ -2048,7 +2051,8 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
       for (auto& set : sets) identity.steam_input_sets.emplace_back(std::move(set.name), std::move(set.text));
     }
     if (steam_input == "off") {
-      Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input off: settings");
+      Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input off: " +
+          (keeps_own ? "automatic keeps the game's own controller support" : "settings"));
     } else if (!identity.steam_input_sets.empty()) {
       Log("steamworks app=" + std::to_string(record.runtime_number) +
           " steam input action sets=" + std::to_string(identity.steam_input_sets.size()) + " source=" + input_source +
@@ -2147,6 +2151,13 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
         (skipped.empty() ? std::string() : " copies_skipped=" + skipped) +
         (shipped.empty() ? std::string() : " shipped_emulator=" + shipped) + (result.ok ? std::string() : " failed=" + result.message));
     if (!result.ok) return result.message;
+    // The Steam host gives no Steam Input controller either (kSteamOverlayOffOverrides). An imported copy left with the
+    // emulator it ships decides for itself, so what the game saved stays.
+    game_migrations_.erase(record.install_id);
+    if (emulate || result.shipped.empty()) {
+      game_migrations_[record.install_id] = {steam_app.app_id, steam_input_controller};
+      GameMigrationStep(record);
+    }
     const auto log_workshop = [&](const std::string& line) {
       Log("steamworks app=" + std::to_string(record.runtime_number) + " " + line);
     };
@@ -2174,6 +2185,24 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     if (!legacy.ok) return legacy.message;
   }
   return {};
+}
+
+// What the game saved for a controller this start doesn't give it (runtime/game_migrations.h), part of the Steam files'
+// step so that it follows them when they wait for the account. Logged, never a refusal: the player can still choose the
+// controller in the game, and the next Play tries again. Again when kept saves come back, after that step: without one
+// this session the files still wait for the account, and the step comes with it.
+void RuntimeHost::GameMigrationStep(const rt::RuntimeInstall& record) {
+  const auto decided = game_migrations_.find(record.install_id);
+  if (decided == game_migrations_.end()) return;
+  const auto [steam_app, steam_input] = decided->second;
+  const auto migrated = rt::MigrateGameFiles((HostPath(record.data_root) / "library/prefixes/game").string(), steam_app,
+                                             steam_input);
+  if (migrated.changed.empty() && migrated.failed.empty()) return;
+  std::string line = "game migration app=" + std::to_string(record.runtime_number) + " steam_input=" +
+                     (steam_input ? "1" : "0") + " files=" + std::to_string(migrated.files) + " changed=" +
+                     std::to_string(migrated.changed.size());
+  for (const auto& failed : migrated.failed) line += " failed=" + failed;
+  Log(line);
 }
 
 // Generic step: an Unreal Engine 3 game asks for its EULA through a second program the PS5 cannot start.
@@ -8645,6 +8674,7 @@ std::string RuntimeHost::RestoreKeptSaves(Composition& c, std::uint32_t app) {
       Log("restore kept saves failed app=" + std::to_string(app) + " " + reason);
       return "The saves kept from the previous install could not be brought back: " + reason;
     }
+    GameMigrationStep(*record);
     // The restored saves are opened to FTP like the rest of an open bottle.
     if (c.installer->OpensBottle(*record)) SettleBottle(c, *record, "restore");
   }
