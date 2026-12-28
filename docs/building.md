@@ -38,6 +38,11 @@ scripts/fetch-deps.sh
 ps5-opengl SDK and the LLVM compiler-rt builtins. It checks every download against the SHA-256 in
 `dependencies.lock.json`. You can run it again at any time; it skips what is already correct.
 
+The payload SDK archive is the SDK project's own build with one patched file. `scripts/payload-sdk/crt-lazy-iommu.patch`
+stops a payload from searching kernel data before `main()`, which could take longer than Playden waits for its root
+helper. `scripts/payload-sdk/build.sh` makes the archive. The payload build scripts run
+`tools/check_payload_startup.py`, so an SDK update that drops the patch fails the build.
+
 ## Build and test on macOS
 
 ```sh

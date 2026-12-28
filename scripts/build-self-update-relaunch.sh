@@ -9,4 +9,5 @@ mkdir -p "$out"
 (cd "$root/tools/self-update-relaunch" && "$root/scripts/with-env.sh" bash -c \
     'exec "$PS5_PAYLOAD_SDK/bin/prospero-clang" -Wall -Werror -O2 -ffile-prefix-map="$1"=. -o "$2" main.c \
          -lSceUserService -lSceSystemService' bash "$root" "$out/self-update-relaunch.elf")
+python3 "$root/tools/check_payload_startup.py" "$out/self-update-relaunch.elf"
 echo "Relaunch payload: $out/self-update-relaunch.elf ($(shasum -a 256 "$out/self-update-relaunch.elf" | cut -c1-16)…)"

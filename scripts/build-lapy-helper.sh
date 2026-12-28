@@ -11,4 +11,5 @@ sdk=${PLAYDEN_HELPER_SDK:-"$root/deps/ps5-payload-sdk-helper"}
 (cd "$lapy" && PS5_PAYLOAD_SDK="$sdk" "$root/scripts/with-env.sh" python3 tools/build_owned_daemon.py --sdk "$sdk" \
     --logging-client "$root/third_party/prospero-win/native/ps5log" --elf-helper --title "$title")
 out="$lapy/build/owned_root_helper-$title"
+python3 "$root/tools/check_payload_startup.py" "$out/lapy.elf"
 echo "Helper: $out/lapy.elf ($(shasum -a 256 "$out/lapy.elf" | cut -c1-16)…)"

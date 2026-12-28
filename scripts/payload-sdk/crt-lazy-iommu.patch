@@ -1,0 +1,80 @@
+crt: look up the iommu softc on first use
+
+__kernel_init() finds the softc by walking the kernel data segment down from allproc, 8 bytes and five syscalls at a
+time. Every payload pays for that before main(), also the ones that never write through the iommu. When kstuff traps
+every syscall it takes a while (0.2s on 13.60, where the softc is 280KiB below allproc), a softc that is not found means
+reading 40MiB, and a payload that would not have needed it exits with ENOSYS.
+
+Applies to ps5-payload-dev/sdk dfcd88c5b30c6afd60a8ee771e46fef23e6a6aa0.
+
+diff --git a/crt/kernel.c b/crt/kernel.c
+index fd03aae..3b94da9 100644
+--- a/crt/kernel.c
++++ b/crt/kernel.c
+@@ -74,7 +74,7 @@ typedef union kernel_pipebuf {
+ unsigned long KERNEL_ADDRESS_TEXT_BASE        = 0; // optional
+ unsigned long KERNEL_ADDRESS_DATA_BASE        = 0; // provided by payload args
+ unsigned long KERNEL_ADDRESS_DMAP_BASE        = 0; // derived by crt
+-unsigned long KERNEL_ADDRESS_IOMMU_SOFTC      = 0; // derived by crt
++unsigned long KERNEL_ADDRESS_IOMMU_SOFTC      = 0; // see kernel_get_iommu_softc()
+ unsigned long KERNEL_ADDRESS_ALLPROC          = 0; // needed by crt
+ unsigned long KERNEL_ADDRESS_ROOTVNODE        = 0; // needed by crt
+ unsigned long KERNEL_ADDRESS_SECURITY_FLAGS   = 0; // needed by crt
+@@ -592,9 +592,6 @@ __kernel_init(payload_args_t* args) {
+   if(!(KERNEL_ADDRESS_DMAP_BASE=kernel_find_dmap_base())) {
+     return -ENOSYS;
+   }
+-  if(!(KERNEL_ADDRESS_IOMMU_SOFTC=kernel_find_iommu_softc())) {
+-    return -ENOSYS;
+-  }
+ 
+   if(!KERNEL_DLSYM(0x1, __error)) {
+     if(!KERNEL_DLSYM(0x2001, __error)) {
+@@ -697,6 +694,22 @@ kernel_copyout(unsigned long kaddr, void *uaddr, unsigned long len) {
+   return 0;
+ }
+ 
++
++/**
++ * The lookup reads up to 40MiB of kernel data, 8 bytes and five syscalls at a
++ * time, which takes seconds when every syscall traps into kstuff. Hence, defer it
++ * until somebody needs the iommu, most payloads do not.
++ **/
++unsigned long
++kernel_get_iommu_softc(void) {
++  if(!KERNEL_ADDRESS_IOMMU_SOFTC) {
++    KERNEL_ADDRESS_IOMMU_SOFTC = kernel_find_iommu_softc();
++  }
++
++  return KERNEL_ADDRESS_IOMMU_SOFTC;
++}
++
++
+ int
+ kernel_setlong(unsigned long addr, unsigned long val) {
+   return kernel_copyin(&val, addr, sizeof(val));
+diff --git a/crt/kernel.h b/crt/kernel.h
+index 751c5e2..faf5d4a 100644
+--- a/crt/kernel.h
++++ b/crt/kernel.h
+@@ -139,6 +139,7 @@ int kernel_copyout(unsigned long kaddr, void *uaddr, unsigned long len);
+ int kernel_copyin(const void *uaddr, unsigned long kaddr, unsigned long len);
+ 
+ unsigned long kernel_get_proc(int pid);
++unsigned long kernel_get_iommu_softc(void);
+ 
+ int kernel_proc_getpaddr(int pid, unsigned long vaddr,
+ 			 unsigned long *paddr, unsigned long *plen);
+diff --git a/crt/kernel_iommu.c b/crt/kernel_iommu.c
+index ae9fb06..19008df 100644
+--- a/crt/kernel_iommu.c
++++ b/crt/kernel_iommu.c
+@@ -62,7 +62,7 @@ iommu_init(void) {
+   if(iommu_mmio_kaddr) {
+     return 0;
+   }
+-  if(!KERNEL_ADDRESS_IOMMU_SOFTC) {
++  if(!kernel_get_iommu_softc()) {
+     return -1;
+   }
+ 
