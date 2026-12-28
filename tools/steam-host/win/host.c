@@ -528,7 +528,7 @@ enum {
   kUserHasCachedCredentials = 0x188 / 8,
   kUserSetAccountNameForCachedCredentialLogin = 0x190 / 8,
   kUserSetLoginToken = 0x1c0 / 8,
-  kUserIsSubscribedApp = 0x5a8 / 8,
+  kUserIsSubscribedApp = 0x5b0 / 8, /* 0x5a8 up to build 1792618285; build 1797911173 has one more function before it */
   kFriendsSetPersonaState = 0x28 / 8,
   /* IClientFriends::NotifyLobbyJoinRequested(app ID, lobby, friend) -> bool, the same position in builds 1788652215
    * and 1792618285. By its name and arguments, what Steam's own interface calls when the player accepts an invite or
@@ -633,10 +633,14 @@ enum {
 };
 
 static int64_t WaitOwned(uint32_t app_id, uint64_t deadline) {
+  static uint64_t spare[16];
   const uint64_t start = GetTickCount64();
   while (GetTickCount64() < deadline) {
     Pump();
-    if ((uint8_t)(uintptr_t)CALL1(g_user, kUserIsSubscribedApp, (uintptr_t)app_id)) return (int64_t)(GetTickCount64() - start);
+    /* BIsSubscribedApp takes only the app ID. The spare arguments are for a build that moves it again: the function
+     * found at its old position in build 1797911173 writes its results through them, and the host crashed. */
+    if ((uint8_t)(uintptr_t)CALL3(g_user, kUserIsSubscribedApp, (uintptr_t)app_id, spare, spare + 8))
+      return (int64_t)(GetTickCount64() - start);
     SleepEx(50, 1);
   }
   return -1;
