@@ -967,7 +967,8 @@ int main() {
                 playden::homebrew::HttpArtworkBackend backend(trust, art_cache_dir);
                 const std::atomic<bool> cancel{false};
                 const auto hero = backend.Load({1, game, source}, cancel);
-                auto background = hero ? playden::homebrew::MakeTitleBackground(*hero) : std::nullopt;
+                auto background = hero ? playden::homebrew::MakeTitleBackground(
+                                             *hero, playden::homebrew::BackgroundFit::kWhole) : std::nullopt;
                 if (!background) {
                     playden::app::AppendLogLine(log_root, "runtime.log", "store art app=" + playden::ToKey(game) +
                                                 " background=0");

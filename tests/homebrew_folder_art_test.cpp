@@ -169,6 +169,30 @@ int main() {
     DxtPixel(*clear, 7, 7, rgb);
     CHECK(Near(rgb, 0, 0, 0));
   }
+  // A store's wide hero picture is shown whole: all three thirds are there, at their places. Its edges go on above and
+  // below it, darker at the bottom.
+  {
+    ArtworkImage hero = Solid(960, 310, 0, 0, 0);
+    for (std::uint32_t y = 0; y < 310; ++y)
+      for (std::uint32_t x = 0; x < 960; ++x) hero.rgba[(y * 960 + x) * 4 + (x < 320 ? 0 : x < 640 ? 1 : 2)] = 255;
+    const auto dds = MakeTitleBackground(hero, BackgroundFit::kWhole);
+    CHECK(dds && dds->size() == 128 + 3840 / 4 * (2160 / 4) * 8);
+    int rgb[3];
+    DxtPixel(*dds, 100, 900, rgb);
+    CHECK(Near(rgb, 255, 0, 0));
+    DxtPixel(*dds, 1920, 900, rgb);
+    CHECK(Near(rgb, 0, 255, 0));
+    DxtPixel(*dds, 3739, 900, rgb);
+    CHECK(Near(rgb, 0, 0, 255));
+    DxtPixel(*dds, 1920, 0, rgb);
+    CHECK(rgb[1] > 150 && rgb[0] < 16 && rgb[2] < 16);
+    DxtPixel(*dds, 1920, 2159, rgb);
+    CHECK(rgb[1] > 80 && rgb[1] < 130 && rgb[0] < 16 && rgb[2] < 16);
+    // A 16:9 picture has nothing to add, and a very wide one still makes a background.
+    DxtPixel(*MakeTitleBackground(Solid(1920, 1080, 200, 40, 90), BackgroundFit::kWhole), 3839, 2159, rgb);
+    CHECK(Near(rgb, 200, 40, 90));
+    CHECK(MakeTitleBackground(Solid(4000, 1, 9, 9, 9), BackgroundFit::kWhole));
+  }
   // Malformed pictures make no background.
   CHECK(!MakeTitleBackground(ArtworkImage{}));
   CHECK(!MakeTitleBackground(ArtworkImage{10, 10, std::vector<std::uint8_t>(3)}));

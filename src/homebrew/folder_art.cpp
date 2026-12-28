@@ -113,6 +113,67 @@ void Sample(const ArtworkImage& picture, double x0, double x1, double y0, double
   for (int c = 0; c < 3; ++c) out[c] = static_cast<std::uint8_t>(std::clamp(std::lround(sum[c]), 0L, 255L));
 }
 
+double SmoothStep(double t) {
+  t = std::clamp(t, 0.0, 1.0);
+  return t * t * (3 - 2 * t);
+}
+
+// The rows of a background that shows the whole width of a wide picture. Its edges are mirrored into the space above
+// and below it, and turn within a few rows into a few soft columns of the edge's own colours, so no line shows where
+// the picture ends.
+class WholeWidthRows {
+ public:
+  explicit WholeWidthRows(const ArtworkImage& picture)
+      : picture_(picture),
+        step_(static_cast<double>(picture.width) / kTitleBackgroundWidth),
+        rows_(std::max(1, static_cast<int>(picture.height / step_))),
+        // Above the middle: Home shows the game's details over the lower part.
+        top_(static_cast<int>((static_cast<int>(kTitleBackgroundHeight) - rows_) * 0.36)) {
+    const double band = std::max(1.0, picture.height * 0.12);
+    for (int i = 0; i < kColumns; ++i) {
+      const double x0 = static_cast<double>(picture.width) * i / kColumns;
+      const double x1 = static_cast<double>(picture.width) * (i + 1) / kColumns;
+      // At least two pixels wide, so Sample averages the window instead of reading its middle.
+      Sample(picture, x0, std::max(x1, x0 + 2), 0, band, above_[i]);
+      Sample(picture, x0, std::max(x1, x0 + 2), picture.height - band, picture.height, below_[i]);
+    }
+  }
+
+  // Row `y` of the background: kTitleBackgroundWidth RGB pixels.
+  void Row(int y, std::uint8_t* out) const {
+    const int row = y - top_;
+    const int outside = row < 0 ? -row : row >= rows_ ? row - rows_ + 1 : 0;
+    const int mirrored = std::clamp(row < 0 ? -1 - row : row >= rows_ ? 2 * rows_ - 1 - row : row, 0, rows_ - 1);
+    const double soft = SmoothStep(outside / (rows_ * 0.12));
+    const double fade_from = rows_ * 0.88;
+    // A picture close to 16:9 leaves little to fill, and is darkened as little.
+    const double empty = std::min(1.0, (kTitleBackgroundHeight - rows_) / (kTitleBackgroundHeight * 0.25));
+    const double light = 1 - 0.6 * empty * SmoothStep((row - fade_from) / (kTitleBackgroundHeight - top_ - fade_from)) -
+                         (row < 0 ? 0.25 * empty * SmoothStep(static_cast<double>(outside) / top_) : 0.0);
+    const auto* edge = row < 0 ? above_ : below_;
+    for (int x = 0; x < static_cast<int>(kTitleBackgroundWidth); ++x) {
+      std::uint8_t sharp[3] = {0, 0, 0};
+      if (soft < 1) Sample(picture_, x * step_, (x + 1) * step_, mirrored * step_, (mirrored + 1) * step_, sharp);
+      const double at = std::clamp((x + 0.5) * kColumns / kTitleBackgroundWidth - 0.5, 0.0, kColumns - 1.0);
+      const int left = std::min(static_cast<int>(at), kColumns - 2);
+      const double across = SmoothStep(at - left);
+      for (int c = 0; c < 3; ++c) {
+        const double blurred = edge[left][c] * (1 - across) + edge[left + 1][c] * across;
+        out[x * 3 + c] = static_cast<std::uint8_t>(std::lround((sharp[c] * (1 - soft) + blurred * soft) * light));
+      }
+    }
+  }
+
+ private:
+  static constexpr int kColumns = 12;
+  const ArtworkImage& picture_;
+  double step_;
+  int rows_;
+  int top_;
+  std::uint8_t above_[kColumns][3];
+  std::uint8_t below_[kColumns][3];
+};
+
 std::uint16_t Rgb565(const int rgb[3]) {
   const auto r = static_cast<std::uint16_t>((rgb[0] * 31 + 127) / 255);
   const auto g = static_cast<std::uint16_t>((rgb[1] * 63 + 127) / 255);
@@ -197,12 +258,16 @@ std::string DdsHeader(std::uint32_t width, std::uint32_t height) {
 
 }  // namespace
 
-std::optional<std::string> MakeTitleBackground(const ArtworkImage& picture) {
+std::optional<std::string> MakeTitleBackground(const ArtworkImage& picture, BackgroundFit fit) {
   if (!Valid(picture)) return std::nullopt;
   constexpr std::uint32_t kWidth = kTitleBackgroundWidth, kHeight = kTitleBackgroundHeight;
   // The centred window of the picture with the background's shape.
   double window_w = picture.width, window_h = picture.height;
-  if (static_cast<std::uint64_t>(picture.width) * kHeight > static_cast<std::uint64_t>(picture.height) * kWidth)
+  const bool wide =
+      static_cast<std::uint64_t>(picture.width) * kHeight > static_cast<std::uint64_t>(picture.height) * kWidth;
+  std::optional<WholeWidthRows> whole;
+  if (wide && fit == BackgroundFit::kWhole) whole.emplace(picture);
+  if (wide)
     window_w = static_cast<double>(picture.height) * kWidth / kHeight;
   else
     window_h = static_cast<double>(picture.width) * kHeight / kWidth;
@@ -214,6 +279,10 @@ std::optional<std::string> MakeTitleBackground(const ArtworkImage& picture) {
   std::vector<std::uint8_t> rows(static_cast<std::size_t>(kWidth) * 4 * 3);
   for (std::uint32_t band = 0; band < kHeight; band += 4) {
     for (std::uint32_t row = 0; row < 4; ++row) {
+      if (whole) {
+        whole->Row(static_cast<int>(band + row), &rows[static_cast<std::size_t>(row) * kWidth * 3]);
+        continue;
+      }
       const double y0 = top + (band + row) * step_y, y1 = y0 + step_y;
       for (std::uint32_t x = 0; x < kWidth; ++x) {
         const double x0 = left + x * step_x;

@@ -38,8 +38,13 @@ FolderArt MakeFolderArt(const std::filesystem::path& game_folder);
 // picture that can't be used (empty when every picture there can be).
 std::vector<std::string> CheckFolderArt(const std::filesystem::path& game_folder);
 
-// The picture scaled to cover 3840x2160 (its centre kept), see-through parts black, as a DXT1 DDS file.
+// How a picture wider than 16:9 becomes the background. kCover: it fills the height and its sides are cut off.
+// kWhole: it fills the width, and the space above and below continues its edges, blurred and darker (a store's hero
+// picture is about 3:1, and covering would cut off almost half of it). Other pictures cover either way.
+enum class BackgroundFit { kCover, kWhole };
+
+// The picture as a 3840x2160 DXT1 DDS file, its centre kept, see-through parts black.
 // Nothing for an empty or malformed image.
-std::optional<std::string> MakeTitleBackground(const ArtworkImage& picture);
+std::optional<std::string> MakeTitleBackground(const ArtworkImage& picture, BackgroundFit fit = BackgroundFit::kCover);
 
 }  // namespace playden::homebrew
