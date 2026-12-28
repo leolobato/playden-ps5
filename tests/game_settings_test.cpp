@@ -153,6 +153,21 @@ int main(int argc, char** argv) {
     CHECK(shipped.values.at("touchpad_hold").value == "mouse" && shipped.values.at("touchpad_hold").available &&
           shipped.values.at("touchpad_hold").source == ValueSource::kRecipe);
     CHECK(hl2.defaults.erase("touchpad_hold") == 1);
+    // Its controller support is a Steam Input layout, which only the emulator answers. Not locked: a player who had
+    // "Change anyway" on keeps the value they chose, and anyone can go back to the game's own files.
+    const auto features = [&](const std::map<std::string, std::string>& player) {
+      CHECK(BuildEffectiveSettings(hl2, nullptr, player, touchpad_kit, &shipped, &why));
+      const auto& row = shipped.values.at("steam_features");
+      CHECK(!row.locked && !row.unlocked);
+      return row.value;
+    };
+    CHECK(features({}) == "emulate" && features({{"resolution", "1280x720"}}) == "emulate");
+    CHECK(features({{"steam_features", "game"}, {"unlock.steam_features", "on"}}) == "game");
+    CHECK(features({{"steam_features", "game"}}) == "game");
+    // A shipped recipe that names no Steam features keeps the game's own files, locked.
+    CHECK(hl2.defaults.erase("steam_features") == 1);
+    CHECK(BuildEffectiveSettings(hl2, nullptr, {}, touchpad_kit, &shipped, &why));
+    CHECK(shipped.values.at("steam_features").value == "game" && shipped.values.at("steam_features").locked);
   }
   // What the kit's template must provide is read and written back (UnmetRecipeRequirements checks it).
   CHECK(hl2.requirements == (std::map<std::string, std::string>{{"audio", "ps5"}}));

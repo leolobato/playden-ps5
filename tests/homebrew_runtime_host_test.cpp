@@ -7728,6 +7728,98 @@ void ShippedRecipeEditReachesPreparedGame() {
   again.Shutdown();
 }
 
+// Half-Life 2's recipe moved from the game's own Steam files to the emulator. A game prepared before the change takes it
+// at its next Play, and a new one is prepared with it. Either way the game's own library, the saves and the settings
+// stay, and a player who chose the game's own files keeps them.
+void HalfLife2MovesToEmulator() {
+  const auto shipped = Read(fs::path(g_runtime_dir) / "recipes/steam-220-hl2-v1.json");
+  const std::string line = "    \"steam_features\": \"emulate\",\n";
+  CHECK(shipped.find(line) != std::string::npos);
+  auto earlier = shipped;
+  earlier.erase(earlier.find(line), line.size());
+  const auto emulator = Read(fs::path(g_runtime_dir) / "steamworks/steam_api64.dll");
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  const std::string own_api = pe + std::string("\0SteamUser021\0", 14);
+  using Player = std::map<std::string, std::string>;
+  struct Case { bool existing; Player player; bool emulated; };
+  for (const auto& test : {Case{false, {}, true}, Case{true, {}, true}, Case{true, {{"resolution", "1280x720"}}, true},
+                           Case{true, {{"steam_features", "game"}, {"unlock.steam_features", "on"}}, false}}) {
+    Fixture fixture;
+    auto config = fixture.Config();
+    const auto runtime = fixture.root / "runtime";
+    Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
+    Write(runtime / "recipes/recipes.lst", "steam-220-hl2-v1.json\n", 0644);
+    Write(runtime / "recipes/steam-220-hl2-v1.json", test.existing ? earlier : shipped, 0644);
+    config.runtime_dir = runtime.string();
+    config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+    config.host_namespace_prefix = fixture.root;
+    config.session_data_root = fixture.root / "data";
+    config.package_paths.console_data_root = "/data";
+    config.package_paths.host_data_root = fixture.root / "data";
+    config.package_operations.hash_file = HashArtifactFile;
+    config.package_operations.hash_bytes = HashArtifactBytes;
+    config.package_operations.free_space_unverifiable = true;
+    config.package_operations.validate_bottle = [](const fs::path& bottle) {
+      return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+    };
+    const auto kit = SyntheticKit(fixture.root / "kit");
+    config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+    unsigned uuids = 0;
+    config.uuid = [&uuids]() -> std::optional<std::string> {
+      char id[37];
+      std::snprintf(id, sizeof(id), "00000000-0000-4000-8000-%012u", ++uuids);
+      return std::string(id);
+    };
+    config.unix_time = [] { return std::int64_t{1760000000}; };
+    config.launch_title = [](const std::string&, const std::vector<std::string>&) { return TitleResult{true, 0, "launch"}; };
+    GameSettingsRecord saved;
+    saved.revision = 1;
+    saved.overrides = test.player;
+    config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+    const auto game = fixture.root / "data/homebrew/FAKE77031/games/220";
+    Write(game / "hl2.exe", pe, 0644);
+    Write(game / "bin/steam_api64.dll", own_api, 0644);
+    Write(game / "hl2/save/quick.sav", "player-save", 0644);
+    Write(game / "hl2/cfg/config.cfg", "player-settings", 0644);
+    CHECK(chmod(game.c_str(), 0777) == 0);
+    const auto start = [&](RuntimeHost& host) {
+      host.SetSteamAccount("player", 76561198000000001ull);
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+    };
+    const auto play = [&](RuntimeHost& host) {
+      host.Play(220);
+      const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(220); }, 30);
+      if (played.play_refusals.count(220)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(220).c_str());
+      CHECK(played.handoff_ready);
+    };
+    {
+      RuntimeHost host(config);
+      start(host);
+      host.Prepare(Hl2());
+      const auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+        return !s.preparing_app && (s.refusals.count(220) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+      }, 60);
+      if (done.refusals.count(220)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(220).c_str());
+      CHECK(!done.refusals.count(220) && done.installs.size() == 1);
+      CHECK(Read(game / "bin/steam_api64.dll") == (test.existing ? own_api : emulator));
+      host.Shutdown();
+    }
+    // The update ships the recipe with the emulator, under the same id and version.
+    Write(runtime / "recipes/steam-220-hl2-v1.json", shipped, 0644);
+    RuntimeHost host(config);
+    start(host);
+    play(host);
+    CHECK(Read(game / "bin/steam_api64.dll") == (test.emulated ? emulator : own_api));
+    CHECK(!test.emulated || Read(game / "bin/steam_api64.dll.orig") == own_api);
+    CHECK(Read(game / "hl2/save/quick.sav") == "player-save" && Read(game / "hl2/cfg/config.cfg") == "player-settings");
+    CHECK(host.Snapshot().installs[0].settings_revision == 1);
+    host.Shutdown();
+  }
+}
+
 // A copy of Clair Obscur: Expedition 33 prepared before Playden shipped its recipe keeps the recipe Playden generated,
 // and still gets the shipped recipe's copy of its Steam library the next time it is played. The game's own Steam files
 // take the copy away.
@@ -15953,6 +16045,7 @@ int main(int argc, char** argv) {
   ShippedRecipeWritesGameIni(true);
   GeneratedRecipeGetsShippedIni();
   ShippedRecipeEditReachesPreparedGame();
+  HalfLife2MovesToEmulator();
   UnchartedSavedGpuIdFollowsRuntime(true);
   UnchartedSavedGpuIdFollowsRuntime(false);
   UnchartedSavedGpuIdFollowsPublishedConfig();

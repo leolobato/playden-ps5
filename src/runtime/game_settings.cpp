@@ -1609,7 +1609,7 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
     if (definition.id == "graphics") value.value = recipe.graphics, value.source = ValueSource::kRecipe;
     if (definition.id == "architecture") value.value = recipe.architecture, value.source = ValueSource::kRecipe;
     // A shipped recipe that says nothing about Steam features was proven with the game's own Steam
-    // library (Half-Life 2), so that stays; one that names them (Final Fantasy XIII: emulation) is followed.
+    // library, so that stays; one that names them (Half-Life 2, Final Fantasy XIII: emulation) is followed.
     value.locked = recipe.locked.count(definition.id) > 0;
     if (definition.id == "steam_features" && !IsGeneratedRecipeId(recipe.id) && !IsCommunityRecipeId(recipe.id) &&
         !recipe.defaults.count("steam_features"))

@@ -15,6 +15,7 @@
   "graphics": "dxvk",
   "requirements": {"audio": "ps5"},
   "defaults": {
+    "steam_features": "emulate",
     "resolution": "1920x1080",
     "controller": "xinput",
     "button.options": "escape",
