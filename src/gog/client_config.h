@@ -16,6 +16,7 @@ inline constexpr char kRedirectUri[] = "https://embed.gog.com/on_login_success?o
 
 inline constexpr char kAuthHost[] = "auth.gog.com";                    // sign-in page and tokens
 inline constexpr char kEmbedHost[] = "embed.gog.com";                  // user data, owned games
+inline constexpr char kGalaxyLibraryHost[] = "galaxy-library.gog.com";  // when the account got each game
 inline constexpr char kGamesDbHost[] = "gamesdb.gog.com";              // titles and art
 inline constexpr char kApiHost[] = "api.gog.com";                      // products
 inline constexpr char kContentSystemHost[] = "content-system.gog.com";  // builds, secure links, dependencies

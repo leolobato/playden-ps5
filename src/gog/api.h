@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -91,6 +92,29 @@ struct TagsResult {
 // Every page of both views, with "Authorization: Bearer <access token>" (wiped, as the answers, before it returns).
 // A view of more than kMaxTagPages pages is kProtocol: never a partial list.
 TagsResult FetchLibraryTags(Transport& transport, std::string_view access_token, const std::atomic<bool>& cancel);
+
+// When the account got each of its products, from Galaxy's library service: GET
+// https://galaxy-library.gog.com/users/<user ID>/releases[?page_token=<token>]. Each page is {"items":[{"platform_id",
+// "external_id","owned_since",...}],"next_page_token"}, owned_since in unix seconds, or null (left out: date_created is
+// when the entry was made, not when the account got the game). It also lists games of other stores linked in Galaxy.
+struct ReleaseDatesPage {
+  bool ok = false;
+  std::map<std::uint64_t, std::uint64_t> owned_since;  // GOG product -> unix seconds; products without a date left out
+  std::string next;                                    // the next page's token; empty on the last page
+};
+inline constexpr std::size_t kMaxReleasePages = 64;
+inline constexpr std::size_t kMaxReleasePageBytes = 8 * 1024 * 1024;
+ReleaseDatesPage ParseReleaseDatesPage(std::string_view body);
+struct ReleaseDatesResult {
+  bool ok = false;  // every page was read
+  std::map<std::uint64_t, std::uint64_t> owned_since;  // what the pages read so far gave, also when not ok
+  long status = 0;        // the last HTTP status; 0 when there was no answer
+  std::size_t pages = 0;  // pages read, for the log
+};
+// Every page, with "Authorization: Bearer <access token>" (wiped, as the answers, before it returns). A user ID that
+// isn't all digits asks nothing.
+ReleaseDatesResult FetchReleaseDates(Transport& transport, std::string_view user_id, std::string_view access_token,
+                                     const std::atomic<bool>& cancel);
 
 struct ProductResult {
   enum class Kind {

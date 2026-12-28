@@ -8,6 +8,8 @@
 #include "steam/backend/json.h"
 
 #include <algorithm>
+#include <limits>
+#include <optional>
 #include <unordered_set>
 
 namespace playden::gog {
@@ -311,6 +313,107 @@ TagsResult FetchLibraryTags(Transport& transport, std::string_view access_token,
     result.tags.push_back(std::move(tag));
   }
   result.kind = TagsResult::Kind::kOk;
+  return result;
+}
+
+ReleaseDatesPage ParseReleaseDatesPage(std::string_view body) {
+  ReleaseDatesPage page;
+  steam::json::Limits limits;
+  limits.max_bytes = kMaxReleasePageBytes;
+  limits.max_values = kMaxOwnedValues;
+  limits.max_depth = 8;
+  limits.max_string_bytes = 64 * 1024;
+  const auto parsed = steam::json::Parse(body, limits);
+  const Value* items = parsed && parsed->is_object() ? Array(&*parsed, "items") : nullptr;
+  if (!items) return page;
+  for (const auto& item : items->array()) {
+    if (!item.is_object()) continue;
+    const std::string* platform = String(&item, "platform_id");
+    std::uint64_t id = 0;
+    if (!platform || *platform != "gog" || !IdOf(item.Find("external_id"), &id)) continue;
+    const Value* since = item.Find("owned_since");
+    const auto date = since && since->is_number() ? since->AsUint64() : std::nullopt;
+    if (!date || *date == 0 || *date > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max())) continue;
+    const auto [entry, inserted] = page.owned_since.emplace(id, *date);
+    if (!inserted) entry->second = std::min(entry->second, *date);
+  }
+  if (const auto* next = String(&*parsed, "next_page_token")) page.next = *next;
+  page.ok = true;
+  return page;
+}
+
+namespace {
+
+void AppendQueryEncoded(std::string& out, std::string_view text) {
+  constexpr char kHex[] = "0123456789ABCDEF";
+  for (const char c : text) {
+    if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_' ||
+        c == '.' || c == '~') {
+      out += c;
+      continue;
+    }
+    const auto byte = static_cast<unsigned char>(c);
+    out += '%';
+    out += kHex[byte >> 4];
+    out += kHex[byte & 0x0F];
+  }
+}
+
+}  // namespace
+
+ReleaseDatesResult FetchReleaseDates(Transport& transport, std::string_view user_id, std::string_view access_token,
+                                     const std::atomic<bool>& cancel) {
+  ReleaseDatesResult result;
+  if (!transport || user_id.empty() ||
+      !std::all_of(user_id.begin(), user_id.end(), [](char c) { return c >= '0' && c <= '9'; }))
+    return result;
+  std::string next;
+  std::unordered_set<std::string> seen;  // a token given twice would go round for ever
+  while (result.pages < kMaxReleasePages) {
+    // Reserved up front: a reallocation would leave a copy of the user ID behind in freed memory.
+    std::string url;
+    url.reserve(128 + user_id.size() + 3 * next.size());
+    url += "https://";
+    url += kGalaxyLibraryHost;
+    url += "/users/";
+    url += user_id;
+    url += "/releases";
+    if (!next.empty()) {
+      url += "?page_token=";
+      AppendQueryEncoded(url, next);
+    }
+    auto request = Get(std::move(url), kMaxReleasePageBytes);
+    std::string bearer;
+    bearer.reserve(7 + access_token.size());
+    bearer += "Bearer ";
+    bearer += access_token;
+    request.headers.reserve(2);
+    request.headers.emplace_back("User-Agent", kUserAgent);
+    request.headers.emplace_back("Authorization", std::string());
+    request.headers.back().second.swap(bearer);
+    auto response = transport(request, cancel);
+    platform::ZeroizeSecret(request.headers.back().second);
+    platform::ZeroizeSecret(request.url);
+    result.status = response.ok() ? response.status_code : 0;
+    if (!response.ok() || response.status_code != 200) {
+      platform::ZeroizeSecret(response.body);
+      return result;
+    }
+    auto page = ParseReleaseDatesPage(BodyOf(response));
+    platform::ZeroizeSecret(response.body);
+    if (!page.ok) return result;
+    ++result.pages;
+    for (const auto& [id, date] : page.owned_since) {
+      const auto [entry, inserted] = result.owned_since.emplace(id, date);
+      if (!inserted) entry->second = std::min(entry->second, date);
+    }
+    if (page.next.empty()) {
+      result.ok = true;
+      return result;
+    }
+    if (!seen.insert(page.next).second) return result;
+    next = std::move(page.next);
+  }
   return result;
 }
 

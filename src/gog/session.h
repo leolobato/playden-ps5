@@ -30,7 +30,7 @@ inline constexpr std::int64_t kRefreshMarginSeconds = 600;
 
 struct Identity {
   std::string username;          // shown to the player, never logged
-  std::string user_id;           // for log redaction only (the account worker), never logged or stored elsewhere
+  std::string user_id;           // for log redaction and Galaxy's library address (gog::FetchReleaseDates), never logged or stored elsewhere
   std::uint64_t account_key = 0;  // AccountKey(user_id); 0 when signed out
   std::uint64_t generation = 0;   // the session's generation when this was read
 

@@ -576,6 +576,51 @@ void TagsWithTheLibrary() {
   CHECK(!Exists(f.TagsFile()));
 }
 
+// Each game is dated by when the account got it, for "Recently added". Without an answer the saved dates stay.
+void DatesWithTheLibrary() {
+  Fixture f;
+  const auto refresh = [&](std::uint64_t generation) {
+    f.stub.Script(Endpoint::kOwned, Answer(200, OwnedJson({1900000101, 1900000102})));
+    f.source.Refresh(kAccount, generation);
+    auto events = f.Until(LibraryEventKind::kComplete);
+    CHECK(events.back().kind == LibraryEventKind::kComplete && events.back().games.size() == 2);
+    return events.back().games;
+  };
+  f.stub.SetProducts([](std::uint64_t id, const std::string&) { return Product(id); });
+  f.stub.Script(Endpoint::kDates, Answer(200, R"({"items":[
+    {"platform_id":"gog","external_id":"1900000101","owned_since":1600000000},
+    {"platform_id":"gog","external_id":"1900000102","owned_since":null}]})"));
+  auto games = refresh(1);
+  CHECK(games[0].added_at_unix_seconds == 1600000000u && !games[1].added_at_unix_seconds);
+  const auto saved = f.cache.Load(kAccount);
+  CHECK(saved.ok() && saved.value().games[0].added_at_unix_seconds == 1600000000u);
+  CHECK(f.LogText().find("library dates=1 status=200 pages=1") != std::string::npos);
+
+  games = refresh(2);  // unscripted: 503
+  CHECK(games[0].added_at_unix_seconds == 1600000000u && !games[1].added_at_unix_seconds);
+  CHECK(f.LogText().find("library dates=0 status=503 pages=0 result=incomplete") != std::string::npos);
+
+  f.stub.Script(Endpoint::kDates, Answer(200, R"({"items":[
+    {"platform_id":"gog","external_id":"1900000102","owned_since":1700000000}]})"));
+  games = refresh(3);
+  CHECK(games[0].added_at_unix_seconds == 1600000000u && games[1].added_at_unix_seconds == 1700000000u);
+
+  // Signed out while GOG answers: the answer is dropped.
+  auto held = std::make_shared<Gate>();
+  f.stub.Script(Endpoint::kOwned, Answer(200, OwnedJson({1900000101, 1900000102})));
+  f.stub.Script(Endpoint::kDates, Answer(200, R"({"items":[
+    {"platform_id":"gog","external_id":"1900000101","owned_since":1500000000}]})"), held);
+  f.source.Refresh(kAccount, 4);
+  held->WaitEntered(1);
+  CHECK(f.session.SignOut().ok);
+  held->Open();
+  const auto events = f.Until(LibraryEventKind::kComplete);
+  CHECK(events.back().games.size() == 2 && events.back().games[0].added_at_unix_seconds == 1600000000u);
+
+  // The address names the user: never logged.
+  CHECK(f.LogText().find(kUserId) == std::string::npos && f.LogText().find("https://") == std::string::npos);
+}
+
 int main(int argc, char** argv) {
   CHECK(argc == 3);
   const fs::path parent(argv[2]);
@@ -590,6 +635,7 @@ int main(int argc, char** argv) {
   ClearAndInvalidate();
   InvalidateDuringRefresh();
   TagsWithTheLibrary();
+  DatesWithTheLibrary();
   fs::remove_all(g_base);
   std::printf("gog library ok\n");
   return 0;

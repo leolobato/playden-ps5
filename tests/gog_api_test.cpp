@@ -356,6 +356,58 @@ void TestLibraryTags() {
         urls.size() == gog::kMaxTagPages + gog::kMaxTagPages);
 }
 
+// When the account got each game, from Galaxy's library service.
+void TestReleaseDates() {
+  // Unix seconds; an entry without a date (null), another store's, and one without an ID are left out; the earliest of
+  // a repeated product counts.
+  const auto page = gog::ParseReleaseDatesPage(R"({"total_count":7,"limit":1000,"next_page_token":"a+b/c=","items":[
+    {"platform_id":"gog","external_id":"1900000101","date_created":1700000000,"owned_since":1600000000},
+    {"platform_id":"gog","external_id":"1900000101","date_created":1700000000,"owned_since":1500000000},
+    {"platform_id":"gog","external_id":"1900000102","date_created":1700000000,"owned_since":null},
+    {"platform_id":"gog","external_id":"1900000103","date_created":1700000000,"owned_since":0},
+    {"platform_id":"steam","external_id":"220","date_created":1700000000,"owned_since":1600000000},
+    {"platform_id":"gog","external_id":"x","owned_since":1600000000},
+    {"platform_id":"gog","external_id":"1900000104","owned_since":18446744073709551615}]})");
+  CHECK(page.ok && page.next == "a+b/c=");
+  CHECK((page.owned_since == std::map<std::uint64_t, std::uint64_t>{{1900000101, 1500000000}}));
+  CHECK(!gog::ParseReleaseDatesPage("{not json").ok && !gog::ParseReleaseDatesPage("[]").ok);
+  CHECK(!gog::ParseReleaseDatesPage(R"({"items":{}})").ok);
+
+  const auto body = [](const char* id, const std::string& next) {
+    return Answer(200, std::string(R"({"items":[{"platform_id":"gog","external_id":")") + id +
+                           R"(","owned_since":1600000000}],"next_page_token":)" +
+                           (next.empty() ? "null" : "\"" + next + "\"") + "}");
+  };
+  std::vector<std::string> urls;
+  std::vector<HttpResponse> answers = {body("1900000101", "a+b/c="), body("1900000102", "")};
+  std::string authorization;
+  gog::Transport transport = [&](const HttpRequest& request, const std::atomic<bool>&) {
+    urls.push_back(request.url);
+    for (const auto& header : request.headers)
+      if (header.first == "Authorization") authorization = header.second;
+    return urls.size() > answers.size() ? Answer(500, "") : answers[urls.size() - 1];
+  };
+  const std::atomic<bool> cancel{false};
+  auto dates = gog::FetchReleaseDates(transport, "1000000000000000001", "synthetic-access", cancel);
+  CHECK(dates.ok && dates.pages == 2 && dates.owned_since.size() == 2);
+  CHECK(authorization == "Bearer synthetic-access");
+  CHECK((urls == std::vector<std::string>{
+                     "https://galaxy-library.gog.com/users/1000000000000000001/releases",
+                     "https://galaxy-library.gog.com/users/1000000000000000001/releases?page_token=a%2Bb%2Fc%3D"}));
+  // A page that fails keeps the dates read before it; a token given again ends the reading.
+  urls.clear();
+  answers = {body("1900000101", "p2")};
+  dates = gog::FetchReleaseDates(transport, "1", "x", cancel);
+  CHECK(!dates.ok && dates.status == 500 && dates.owned_since.size() == 1);
+  urls.clear();
+  answers.assign(100, body("1900000101", "p2"));
+  CHECK(!gog::FetchReleaseDates(transport, "1", "x", cancel).ok && urls.size() == 2);
+  // Never asked for anything but a numeric user.
+  urls.clear();
+  CHECK(!gog::FetchReleaseDates(transport, "", "x", cancel).ok && !gog::FetchReleaseDates(transport, "1/2", "x", cancel).ok);
+  CHECK(urls.empty());
+}
+
 int main(int argc, char** argv) {
   CHECK(argc == 2);
   g_fixtures = argv[1];
@@ -368,5 +420,6 @@ int main(int argc, char** argv) {
   TestFetch();
   TestSecureLinks();
   TestLibraryTags();
+  TestReleaseDates();
   return 0;
 }

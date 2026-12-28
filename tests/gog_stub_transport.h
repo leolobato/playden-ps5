@@ -111,8 +111,9 @@ class Gate {
   bool open_ = false;
 };
 
-// kTags: the account library listing (the library tags, #536). Unscripted, it answers 503: a tags read that fails.
-enum class Endpoint { kToken, kUser, kOwned, kProduct, kTags, kOther };
+// kTags: the account library listing (the library tags, #536). kDates: Galaxy's library service, when the account got
+// each game. Unscripted, both answer 503: a read that fails.
+enum class Endpoint { kToken, kUser, kOwned, kProduct, kTags, kDates, kOther };
 
 inline const std::string kProductPrefix = "https://gamesdb.gog.com/platforms/gog/external_releases/";
 
@@ -163,7 +164,7 @@ class Stub {
  private:
   std::deque<Step>& Queue(Endpoint endpoint) {
     return endpoint == Endpoint::kToken ? tokens_ : endpoint == Endpoint::kOwned ? owned_
-           : endpoint == Endpoint::kTags ? tags_ : users_;
+           : endpoint == Endpoint::kTags ? tags_ : endpoint == Endpoint::kDates ? dates_ : users_;
   }
 
   HttpResponse Perform(const HttpRequest& request, const std::atomic<bool>& cancel) {
@@ -177,6 +178,7 @@ class Stub {
     else if (request.url == "https://embed.gog.com/userData.json") seen.endpoint = Endpoint::kUser;
     else if (request.url == "https://embed.gog.com/user/data/games") seen.endpoint = Endpoint::kOwned;
     else if (request.url.rfind("https://embed.gog.com/account/getFilteredProducts?", 0) == 0) seen.endpoint = Endpoint::kTags;
+    else if (request.url.rfind("https://galaxy-library.gog.com/users/" + kUserId + "/releases", 0) == 0) seen.endpoint = Endpoint::kDates;
     else if (request.url.rfind(kProductPrefix, 0) == 0) {
       seen.endpoint = Endpoint::kProduct;
       seen.product = std::strtoull(request.url.c_str() + kProductPrefix.size(), nullptr, 10);
@@ -188,7 +190,7 @@ class Stub {
       seen_.push_back(seen);
       if (seen.endpoint == Endpoint::kProduct) {
         products = products_;
-      } else if (seen.endpoint == Endpoint::kTags && tags_.empty()) {
+      } else if ((seen.endpoint == Endpoint::kTags && tags_.empty()) || (seen.endpoint == Endpoint::kDates && dates_.empty())) {
         step = {Answer(503, ""), nullptr};
       } else if (seen.endpoint == Endpoint::kOther || Queue(seen.endpoint).empty()) {
         std::fprintf(stderr, "unscripted request\n");
@@ -217,6 +219,7 @@ class Stub {
   std::deque<Step> users_;
   std::deque<Step> owned_;
   std::deque<Step> tags_;
+  std::deque<Step> dates_;
   ProductHandler products_;
   std::vector<Seen> seen_;
 };

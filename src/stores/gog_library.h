@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -96,6 +97,8 @@ class GogLibrarySource final : public LibrarySource {
   std::optional<std::vector<LibraryCollection>> SavedTags(std::uint64_t account) const;
   // The tags read from GOG now, or none (the saved ones then stay).
   std::optional<std::vector<LibraryCollection>> FetchTags(const Job& job);
+  // When the account got each product, as far as GOG says; empty when it can't be asked.
+  std::map<std::uint64_t, std::uint64_t> FetchDates(const Job& job);
 
   gog::Session& session_;
   gog::Transport transport_;

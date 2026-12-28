@@ -303,6 +303,22 @@ std::optional<std::vector<LibraryCollection>> GogLibrarySource::FetchTags(const 
   return tags;
 }
 
+std::map<std::uint64_t, std::uint64_t> GogLibrarySource::FetchDates(const Job& job) {
+  auto token = session_.Token(*job.cancel);
+  const auto identity = session_.identity();
+  if (token.status != gog::AccessToken::Status::kOk || token.generation != session_.generation() ||
+      identity.account_key != job.account) {
+    Log("library dates result=no_token");
+    return {};
+  }
+  auto result = gog::FetchReleaseDates(transport_, identity.user_id, token.token, *job.cancel);
+  Log("library dates=" + std::to_string(result.owned_since.size()) + " status=" + std::to_string(result.status) +
+      " pages=" + std::to_string(result.pages) + (result.ok ? "" : " result=incomplete"));
+  // Signed out, or in again, while GOG answered: these dates are the earlier session's.
+  if (token.generation != session_.generation()) return {};
+  return std::move(result.owned_since);
+}
+
 void GogLibrarySource::ExecuteLoadCached(const Job& job) {
   if (!Current(job)) return;
   auto loaded = cache_.Load(job.account);
@@ -351,6 +367,8 @@ void GogLibrarySource::ExecuteRefresh(const Job& job) {
   }
 
   bool cache_available = false;
+  // When the account got each game: the saved dates, then what GOG says in this refresh.
+  std::map<GameId, std::uint64_t> dates;
   // The tags saved by an earlier refresh: sent with the saved library and every batch, kept if GOG can't give them.
   std::optional<std::vector<LibraryCollection>> tags = SavedTags(job.account);
   const auto with_tags = [&tags](LibraryEvent& event) {
@@ -363,6 +381,8 @@ void GogLibrarySource::ExecuteRefresh(const Job& job) {
     if (!Current(job)) return;
     if (saved.ok() && saved.value().retrieved_at_unix_seconds <= kMaximumTimestamp) {
       cache_available = true;
+      for (const auto& game : saved.value().games)
+        if (game.added_at_unix_seconds) dates.emplace(game.id, *game.added_at_unix_seconds);
       auto cached = Event(job, LibraryEventKind::kCached);
       cached.games = std::move(saved.value().games);
       cached.retrieved_at_unix_seconds = saved.value().retrieved_at_unix_seconds;
@@ -426,8 +446,12 @@ void GogLibrarySource::ExecuteRefresh(const Job& job) {
   }
   const auto games = [&] {
     std::vector<GameSummary> list;
-    for (std::size_t i = 0; i < ids.size(); ++i)
-      if (known[i] && known[i]->kind == gog::ProductInfo::Kind::kGame) list.push_back(Summary(ids[i], *known[i]));
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+      if (!known[i] || known[i]->kind != gog::ProductInfo::Kind::kGame) continue;
+      auto game = Summary(ids[i], *known[i]);
+      if (const auto date = dates.find(game.id); date != dates.end()) game.added_at_unix_seconds = date->second;
+      list.push_back(std::move(game));
+    }
     return list;
   };
 
@@ -493,6 +517,10 @@ void GogLibrarySource::ExecuteRefresh(const Job& job) {
   }
 
   counts(fetched, not_modified, missing, failed);
+
+  // Never fails the library: without an answer the saved dates stay.
+  for (const auto& [id, date] : FetchDates(job)) dates[GameId::Gog(id)] = date;
+  if (!Current(job)) return;
 
   LibrarySnapshot snapshot;
   snapshot.schema_version = kSchema;
