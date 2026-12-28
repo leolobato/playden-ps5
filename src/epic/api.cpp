@@ -4,6 +4,7 @@
 #include "epic/auth.h"
 #include "epic/hash.h"
 #include "platform/secret.h"
+#include "platform/utc_time.h"
 #include "steam/backend/json.h"
 
 #include <algorithm>
@@ -232,6 +233,8 @@ LibraryRecordsResult FetchLibraryRecords(Transport& transport, const ClientConfi
       rec.catalog_item_id = LowerAscii(cid->text());
       if (const auto* app = r.Find("appName"); app && app->is_string()) rec.app_name = app->text();
       if (const auto* sb = r.Find("sandboxType"); sb && sb->is_string()) rec.sandbox_type = sb->text();
+      if (const auto* date = r.Find("acquisitionDate"); date && date->is_string())
+        rec.acquired_at = platform::ParseIsoTime(date->text());
       out.records.push_back(std::move(rec));
     }
 

@@ -70,6 +70,7 @@ struct InstalledAssetBinding {
 struct SelectedEpicAsset {
   Asset asset;
   std::string sandbox_type;
+  std::optional<std::uint64_t> acquired_at;  // unix seconds, from the library record; nothing when it has none
 };
 
 struct DuplicateCatalogClaim {

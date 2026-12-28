@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <chrono>
 #include <limits>
+#include <map>
 #include <utility>
 
 namespace playden::stores {
@@ -353,6 +354,8 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
   }
 
   bool cache_available = false;
+  // Acquisition dates from the saved library, kept when Epic's records have none for a game.
+  std::map<GameId, std::uint64_t> saved_added_at;
   // The collections saved by an earlier refresh: sent with the saved library and every batch, kept if Epic can't give
   // them.
   std::optional<std::vector<LibraryCollection>> collections = SavedCollections(job.account);
@@ -366,6 +369,8 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
     if (!Current(job)) return;
     if (saved.ok() && saved.value().retrieved_at_unix_seconds <= kMaximumTimestamp) {
       cache_available = true;
+      for (const auto& game : saved.value().games)
+        if (game.added_at_unix_seconds) saved_added_at.emplace(game.id, *game.added_at_unix_seconds);
       auto cached = Event(job, LibraryEventKind::kCached);
       cached.games = std::move(saved.value().games);
       cached.retrieved_at_unix_seconds = saved.value().retrieved_at_unix_seconds;
@@ -474,7 +479,13 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
     std::lock_guard<std::mutex> lock(store_keys_mutex_);
     for (std::size_t i = 0; i < candidates.size(); ++i) {
       if (!known[i] || !epic::IsVisibleLibraryGame(known[i]->item)) continue;
-      list.push_back(Summary(known[i]->item));
+      auto game = Summary(known[i]->item);
+      if (candidates[i].acquired_at) {
+        game.added_at_unix_seconds = candidates[i].acquired_at;
+      } else if (const auto saved = saved_added_at.find(game.id); saved != saved_added_at.end()) {
+        game.added_at_unix_seconds = saved->second;
+      }
+      list.push_back(std::move(game));
       if (!known[i]->item.namespace_id.empty())
         store_keys_[known[i]->item.id] = StoreKey{known[i]->item.namespace_id, known[i]->item.title};
     }
@@ -564,13 +575,15 @@ void EpicLibrarySource::ExecuteRefresh(const Job& job) {
   cfg.Wipe();
   platform::ZeroizeSecret(active_token);
 
-  std::size_t hidden = 0;
-  for (const auto& entry : known) {
-    if (entry && !epic::IsVisibleLibraryGame(entry->item)) ++hidden;
+  std::size_t hidden = 0, dated = 0;
+  for (std::size_t i = 0; i < candidates.size(); ++i) {
+    if (!known[i]) continue;
+    if (!epic::IsVisibleLibraryGame(known[i]->item)) ++hidden;
+    else if (candidates[i].acquired_at) ++dated;
   }
   Log("library candidates=" + std::to_string(candidates.size()) + " fetched=" + std::to_string(fetched) +
       " cached=" + std::to_string(cached_fresh) + " missing=" + std::to_string(missing) +
-      " hidden=" + std::to_string(hidden) + " failed=" + std::to_string(failed));
+      " hidden=" + std::to_string(hidden) + " failed=" + std::to_string(failed) + " dated=" + std::to_string(dated));
 
   // Do not overwrite a good saved library snapshot with an incomplete one when catalog fetches failed without cached
   // entries to stand in for them.

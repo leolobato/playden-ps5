@@ -108,6 +108,9 @@ int main(int argc, char** argv) {
   bool outage = false;
   bool collections_down = false;
   int catalog_fetches = 0;
+  // When the account got Game1 (a repeated record: the earliest counts); Game2's record has no date.
+  std::string library_records =
+      R"({"records":[{"namespace":"ns1","catalogItemId":"11111111111111111111111111111111","appName":"Game1App","acquisitionDate":"2026-12-28T17:00:05.123Z"},{"namespace":"ns1","catalogItemId":"11111111111111111111111111111111","appName":"Game1App","acquisitionDate":"2026-12-27T00:00:00Z"},{"namespace":"ns2","catalogItemId":"22222222222222222222222222222222","appName":"Game2Ovt"}],"responseMetadata":{}})";
   std::string game1_process_names;  // Game1's catalog ProcessNames, when set
 
   // Build a JSON BuildPatch manifest (UE 3-digit little-endian byte blobs) where TWO files share ONE 4096-byte chunk
@@ -172,7 +175,7 @@ int main(int argc, char** argv) {
       return Json(200, R"({"data":{"Library":{"collection":{"items":{"records":[],"responseMetadata":{}}}}}})");
     }
     if (req.url.find("/library/api/public/items") != std::string::npos) {
-      return Json(200, R"({"records":[],"responseMetadata":{}})");
+      return Json(200, library_records);
     }
     if (req.url.find("/catalog/api/shared/namespace/ns1/bulk/items") != std::string::npos) {
       ++catalog_fetches;
@@ -225,6 +228,14 @@ int main(int argc, char** argv) {
   CHECK(complete.kind == LibraryEventKind::kComplete && complete.games.size() == 2);
   CHECK(complete.games[0].id == (GameId{Store::kEpic, kGame1}) && complete.games[0].title == "Delores");
   CHECK(complete.games[1].id == (GameId{Store::kEpic, kGame2Ovt}) && complete.games[1].title == "Maneater");
+  // Each game is dated by when the account got it, for "Recently added"; one Epic gives no date for has none.
+  constexpr std::uint64_t kAcquired = 1'798'329'600;  // 2026-12-27T00:00:00Z
+  CHECK(complete.games[0].added_at_unix_seconds == kAcquired && !complete.games[1].added_at_unix_seconds);
+  {
+    const auto saved = lib_cache.Load(key);
+    CHECK(saved.ok() && saved.value().games[0].added_at_unix_seconds == kAcquired);
+    CHECK(!saved.value().games[1].added_at_unix_seconds);
+  }
   // A catalog description that only repeats the title is no description: the page says "Description unavailable."
   CHECK(complete.games[0].description.empty());
   CHECK(complete.games[1].description == "Eat, explore and evolve.");
@@ -267,11 +278,17 @@ int main(int argc, char** argv) {
     collections_down = false;
   }
 
-  // Second refresh within TTL reuses CatalogCache (0 new catalog HTTP calls!).
+  // Second refresh within TTL reuses CatalogCache (0 new catalog HTTP calls!). Epic's records name no date this time:
+  // the saved one stays.
+  {
+    std::lock_guard<std::mutex> lk(mu);
+    library_records = R"({"records":[],"responseMetadata":{}})";
+  }
   now_unix += 60;
   CHECK(lib.Refresh(key, 1) != 0);
   const auto complete2 = WaitTerminal(lib);
   CHECK(complete2.kind == LibraryEventKind::kComplete && complete2.games.size() == 2);
+  CHECK(complete2.games[0].added_at_unix_seconds == kAcquired && !complete2.games[1].added_at_unix_seconds);
   CHECK(catalog_fetches == 3);
 
   // Outage preserves cached snapshot!

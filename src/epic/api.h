@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -32,6 +33,7 @@ struct LibraryRecord {
   std::string catalog_item_id;
   std::string app_name;
   std::string sandbox_type;
+  std::optional<std::uint64_t> acquired_at;  // unix seconds the account got it (acquisitionDate)
 };
 
 // How many program names a catalog item keeps, and how long one may be.

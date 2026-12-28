@@ -1952,6 +1952,21 @@ void live_filters_only_use_available_facts() {
     const auto ordered=dated.visible_games();
     check(ordered.size()==3 && ordered[0]->id==SteamId(43) && ordered[1]->id==SteamId(42) && ordered[2]->id==SteamId(44),
           "newest acquisition first, undated last");
+
+    // Every store's dates sort together: a game just got on Epic comes before older Steam ones.
+    std::vector<playden::GameId> expected{playden::GameId{playden::Store::kEpic,"11111111111111111111111111111111"},SteamId(43),playden::GameId::Gog(7),
+                                 playden::GameId::Ea("196216"),SteamId(42)};
+    const std::uint64_t dates[]={1700000000,0,1450000000,1420000000,0};
+    for (const std::size_t index:{std::size_t{0},std::size_t{2},std::size_t{3}}) {
+        LibraryUpdate update;
+        update.source=expected[index].store;
+        update.games={game(expected[index],"Store game")};
+        update.games[0].added_at_unix_seconds=dates[index];
+        check(dated.UpdateLibrary(update),"another store's dated library loaded");
+    }
+    const auto mixed=dated.visible_games();
+    check(mixed.size()==6 && mixed.back()->id==SteamId(44),"undated game last among every store");
+    for (std::size_t i=0;i<expected.size() && i<mixed.size();++i) check(mixed[i]->id==expected[i],"stores sorted together by date");
 }
 
 // #976: the Library's old Playable filter kept only the games the player had rated Works or Playable, so on a library

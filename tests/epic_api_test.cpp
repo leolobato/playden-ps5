@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "epic/api.h"
+#include "epic/catalog_cache.h"
 #include "epic/chunk.h"
 #include "epic/hash.h"
 #include "epic/manifest.h"
+#include "platform/utc_time.h"
 
 #include <atomic>
 #include <cstdio>
@@ -67,17 +69,63 @@ void TestAssetsRecordsAndCatalog() {
       CHECK(req.url.find("cursor=") == std::string::npos);
       return JsonResponse(
           200,
-          R"({"records":[{"namespace":"ns1","catalogItemId":"0F8FAD5BD9CB469FA16570867728950E","appName":"App1","sandboxType":"Public"}],"responseMetadata":{"nextCursor":"page2"}})");
+          R"({"records":[{"namespace":"ns1","catalogItemId":"0F8FAD5BD9CB469FA16570867728950E","appName":"App1","sandboxType":"Public","acquisitionDate":"2026-12-28T17:00:05.123Z"}],"responseMetadata":{"nextCursor":"page2"}})");
     }
     CHECK(req.url.find("cursor=page2") != std::string::npos);
     return JsonResponse(
         200,
-        R"({"records":[{"namespace":"ns2","catalogItemId":"7c9e6679742540de944be07fc1f90ae7","appName":"App2","sandboxType":"Mods"}],"responseMetadata":{}})");
+        R"({"records":[{"namespace":"ns2","catalogItemId":"7c9e6679742540de944be07fc1f90ae7","appName":"App2","sandboxType":"Mods","acquisitionDate":"yesterday"}],"responseMetadata":{}})");
   };
   const auto records = FetchLibraryRecords(lib_tx, cfg, "tok", cancel);
   CHECK(records.status == ApiStatus::kOk && pages == 2 && records.records.size() == 2);
   CHECK(records.records[0].catalog_item_id == "0f8fad5bd9cb469fa16570867728950e");
   CHECK(records.records[1].sandbox_type == "Mods");
+  // When the account got it; a date that doesn't read as one is none.
+  CHECK(records.records[0].acquired_at == 1'798'477'205u && !records.records[1].acquired_at);
+  {
+    using playden::platform::ParseIsoTime;
+    CHECK(ParseIsoTime("2026-12-28T17:00:05Z") == 1'798'477'205u);
+    CHECK(ParseIsoTime("2026-12-28T17:00:05+0000") == 1'798'477'205u);
+    CHECK(ParseIsoTime("2026-12-28T18:30:05.5+01:30") == 1'798'477'205u);
+    CHECK(ParseIsoTime("2026-12-28T12:00:05-05:00") == 1'798'477'205u);
+    CHECK(ParseIsoTime("2024-02-29T00:00:00Z") == 1'709'164'800u && !ParseIsoTime("2023-02-29T00:00:00Z"));
+    for (const char* bad : {"", "2026-12-28", "2026-12-28T17:00:05", "2026-12-28 17:00:05Z", "2026-13-01T00:00:00Z",
+                            "2026-12-32T00:00:00Z", "2026-12-28T24:00:00Z", "2026-12-28T17:00:05.Z",
+                            "2026-12-28T17:00:05Zx", "2026-12-28T17:00:05+1:00x", "2026-12-28T17:00:05+ab:cd",
+                            "1970-01-01T00:00:00Z", "0001-01-01T00:00:00Z", "20x6-12-28T17:00:05Z"})
+      CHECK(!ParseIsoTime(bad));
+  }
+
+  // The date joins its asset by app name; an asset whose record names no app takes its item's date.
+  {
+    const auto asset = [](const char* app, const char* id) {
+      Asset a;
+      a.app_name = app;
+      a.catalog_item_id = id;
+      a.namespace_id = "ns";
+      return a;
+    };
+    const auto record = [](const char* app, const char* id, std::uint64_t date) {
+      LibraryRecord r;
+      r.namespace_id = "ns";
+      r.catalog_item_id = id;
+      r.app_name = app;
+      r.acquired_at = date;
+      return r;
+    };
+    constexpr char kOne[] = "11111111111111111111111111111111";
+    constexpr char kTwo[] = "22222222222222222222222222222222";
+    constexpr char kThree[] = "33333333333333333333333333333333";
+    constexpr char kFour[] = "44444444444444444444444444444444";
+    const auto selected = SelectLibraryAssets({asset("One", kOne), asset("Two", kTwo), asset("Three", kThree),
+                                               asset("Four", kFour)},
+                                              {record("One", kOne, 50), record("Other", kOne, 10), record("", kTwo, 30),
+                                               record("", kTwo, 20), record("FourStaging", kFour, 40)});
+    CHECK(selected.candidates.size() == 4);
+    CHECK(!selected.candidates[3].acquired_at);  // another app's date is not this one's
+    CHECK(selected.candidates[0].acquired_at == 50u && selected.candidates[1].acquired_at == 20u);
+    CHECK(!selected.candidates[2].acquired_at);
+  }
 
   // Catalog response: cover/hero filtering, offline default true unless "false", OwnershipToken, partner store.
   const auto cat = ParseCatalogResponse(

@@ -425,8 +425,22 @@ AssetSelectionResult SelectLibraryAssets(const std::vector<Asset>& windows_asset
   // Map (namespace, catalog_item_id, app_name) and (namespace, catalog_item_id) to sandbox_type from library records.
   std::map<std::tuple<std::string, std::string, std::string>, std::string> exact_sandbox;
   std::map<std::pair<std::string, std::string>, std::string> item_sandbox;
+  // The same for the acquisition date: the earliest one when an item has several records. By item only from a record
+  // that names no app: one that names another app dates that one.
+  std::map<std::tuple<std::string, std::string, std::string>, std::uint64_t> exact_acquired;
+  std::map<std::pair<std::string, std::string>, std::uint64_t> item_acquired;
+  const auto keep_earliest = [](auto& dates, auto key, std::uint64_t date) {
+    const auto [entry, inserted] = dates.emplace(std::move(key), date);
+    if (!inserted) entry->second = std::min(entry->second, date);
+  };
   for (const auto& rec : library_records) {
     const std::string cid = LowerAscii(rec.catalog_item_id);
+    if (rec.acquired_at) {
+      if (!rec.app_name.empty())
+        keep_earliest(exact_acquired, std::tuple(rec.namespace_id, cid, rec.app_name), *rec.acquired_at);
+      else if (LowerAscii(rec.sandbox_type) != "mods")
+        keep_earliest(item_acquired, std::pair(rec.namespace_id, cid), *rec.acquired_at);
+    }
     if (!rec.app_name.empty()) exact_sandbox[{rec.namespace_id, cid, rec.app_name}] = rec.sandbox_type;
     if (!rec.sandbox_type.empty()) item_sandbox[{rec.namespace_id, cid}] = rec.sandbox_type;
   }
@@ -452,7 +466,15 @@ AssetSelectionResult SelectLibraryAssets(const std::vector<Asset>& windows_asset
       ++out.filtered_non_game;
       continue;
     }
-    by_catalog_id[asset.catalog_item_id].push_back(SelectedEpicAsset{std::move(asset), std::move(sandbox)});
+    std::optional<std::uint64_t> acquired;
+    if (const auto it = exact_acquired.find({asset.namespace_id, asset.catalog_item_id, asset.app_name});
+        it != exact_acquired.end()) {
+      acquired = it->second;
+    } else if (const auto it2 = item_acquired.find({asset.namespace_id, asset.catalog_item_id});
+               it2 != item_acquired.end()) {
+      acquired = it2->second;
+    }
+    by_catalog_id[asset.catalog_item_id].push_back(SelectedEpicAsset{std::move(asset), std::move(sandbox), acquired});
   }
 
   for (auto& [cid, group] : by_catalog_id) {
