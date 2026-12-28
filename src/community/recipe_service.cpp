@@ -46,6 +46,16 @@ std::string Header(const steam::HttpResponse& response, const char* name) {
   return {};
 }
 
+// Whether a recipe that names a minimum Playden this one meets has no file here. An older Playden can't parse a setting
+// it doesn't know, so it dropped the file when it fetched the release.
+bool LacksReadableRecipe(const RecipeIndex& index, const RecipeStore& store) {
+  const auto self = update::CurrentVersion();
+  for (const auto& [game, listed] : index.games)
+    for (const auto& entry : listed.recipes)
+      if (!entry.min_playden.empty() && !NeedsNewerPlayden(entry, self) && !store.ReadObject(entry.revision)) return true;
+  return false;
+}
+
 }  // namespace
 
 const std::vector<RecipeSummary>* RecipeSnapshot::For(const GameRef& game) const {
@@ -386,7 +396,11 @@ bool CommunityRecipeService::Refresh(std::string* error) {
   std::string index_json;
   std::optional<RecipeIndex> index;
   std::vector<std::string> good;
-  if (stored_index && (index = ParseRecipeIndex(*stored_index, nullptr))) {
+  if (stored_index && (index = ParseRecipeIndex(*stored_index, nullptr)) && LacksReadableRecipe(*index, *store_)) {
+    Log("community recipes: release " + release->tag + " again: an older Playden left out recipes this one reads");
+    stored_index.reset();
+  }
+  if (stored_index && index) {
     index_json = *stored_index;  // the same release: nothing to download
   } else {
     auto downloaded = Get(index_asset->url, kMaxIndexBytes, "application/octet-stream", &reason);

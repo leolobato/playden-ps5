@@ -207,6 +207,7 @@ struct Recipe {
   std::string id;
   std::string bytes;
   std::string listed_revision;  // empty: its own sha256; "-": not in the index
+  std::string min_playden = {};
 };
 
 struct Published {
@@ -231,7 +232,8 @@ Published Publish(Network& network, const Site& site, const std::string& tag, co
     if (!list.empty()) list += ",";
     list += R"({"id":")" + recipe.id + R"(","title":"t","status":"works","author":"a","contributors":[],)"
             R"("tested_kit":"0.12","min_kit":"","tested_firmware":"","tested_date":"","revision":")" +
-            (recipe.listed_revision.empty() ? Sha256Hex(recipe.bytes) : recipe.listed_revision) + R"("})";
+            (recipe.listed_revision.empty() ? Sha256Hex(recipe.bytes) : recipe.listed_revision) +
+            (recipe.min_playden.empty() ? "" : R"(","min_playden":")" + recipe.min_playden) + R"("})";
   }
   std::string games_json;
   for (const auto& [game, list] : games)
@@ -713,6 +715,41 @@ int main(int argc, char** argv) {
     CHECK(h.network.Count(h.site.latest) == 1);
     CHECK(service->Snapshot()->release_tag == "r20261024.1");
     CHECK(h.Logged("refresh already running"));
+  }
+
+  // After an update of Playden, the release it already has: the older one couldn't read a recipe and kept no file of it,
+  // so the release is fetched again, once. A recipe that still needs a newer Playden doesn't ask for that.
+  {
+    Harness updated;
+    const std::string updated_root = TempRoot("community-after-update");
+    const std::string zip_url = updated.site.assets + "r20261227.1/recipes.zip";
+    const auto darkwood = GameRef::Steam(274520);
+    Publish(updated.network, updated.site, "r20261227.1",
+            {{"recipes/steam/274520/120hz-left-stick-pointer.json", good_id, good, ""},
+             {"recipes/steam/274520/second.json", "community-steam-274520-second", second, "", "0.1.0"},
+             {"recipes/steam/10/other.json", "community-steam-10-other", other_app, "", "99.0.0"}});
+    const auto start = [&] {
+      auto service = updated.Make(updated_root);
+      updated.network.Clear();
+      service->Start();
+      service->Wait();
+      return service->Snapshot();
+    };
+    CHECK(start()->For(darkwood)->size() == 2);
+    const auto object = [&](const std::string& bytes) { return fs::path(updated_root) / "objects" / (Sha256Hex(bytes) + ".json"); };
+    CHECK(fs::remove(object(second)) && fs::remove(object(other_app)));
+    auto snapshot = start();
+    CHECK(updated.network.Count(zip_url) == 1);
+    CHECK(Find(*snapshot, darkwood, "community-steam-274520-second"));
+    CHECK(updated.Logged("an older Playden left out recipes"));
+    CHECK(fs::remove(object(other_app)));
+    snapshot = start();
+    CHECK(updated.network.Count(zip_url) == 0 && snapshot->For(darkwood)->size() == 2);
+    // Offline after the update: the recipes it has stay in use.
+    CHECK(fs::remove(object(second)));
+    updated.network.offline = true;
+    snapshot = start();
+    CHECK(snapshot->release_tag == "r20261227.1" && Find(*snapshot, darkwood, good_id));
   }
 
   // Refused releases leave the copy in use.
