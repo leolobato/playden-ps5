@@ -15,6 +15,7 @@
 #include <filesystem>
 #include <map>
 #include <optional>
+#include <set>
 
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -173,6 +174,11 @@ void AddGroup(const std::string& source, const VdfNode& group, const std::string
       static const Keymap right_keys = {{"dpad_north", "DRJOYUP"}, {"dpad_south", "DRJOYDOWN"}, {"dpad_west", "DRJOYLEFT"},
                                         {"dpad_east", "DRJOYRIGHT"}, {"click", "RSTICK"}};
       AddInputs(group, source == "dpad" ? ButtonKeys() : left ? left_keys : right_keys, bindings);
+    } else if (source != "dpad" && (mode == "joystick_mouse" || mode == "absolute_mouse")) {
+      // The emulator can't move a mouse with the stick, but its click is an ordinary button.
+      static const Keymap left_click = {{"click", "LSTICK"}};
+      static const Keymap right_click = {{"click", "RSTICK"}};
+      AddInputs(group, left ? left_click : right_click, bindings);
     }
   }
 }
@@ -218,6 +224,18 @@ fs::path EntryIn(const fs::path& folder, std::string_view name) {
   return {};
 }
 
+// Steam takes the manifest from the path in the game's appinfo (steaminputmanifestpath). Games name it
+// steam_input_manifest.vdf (No Man's Sky) or action_manifest.vdf (Black Mesa); the second name is common, so it counts
+// only when the file really is an action manifest.
+bool IsManifest(const fs::path& path, const std::string& name) {
+  if (name == "steam_input_manifest.vdf") return true;
+  if (name != "action_manifest.vdf") return false;
+  const auto text = ReadFile(path, kMaxVdfFileBytes);
+  if (!text) return false;
+  const auto root = steam::ParseVdf(*text);
+  return root && root->Find("Action Manifest");
+}
+
 void FindManifest(const fs::path& folder, int depth, std::size_t* entries, fs::path* found) {
   std::error_code error;
   std::vector<fs::path> folders;
@@ -227,7 +245,7 @@ void FindManifest(const fs::path& folder, int depth, std::size_t* entries, fs::p
     if (name.empty() || name[0] == '.') continue;
     const auto status = it->symlink_status(error);
     if (error) { error.clear(); continue; }
-    if (fs::is_regular_file(status) && Lower(name) == "steam_input_manifest.vdf") {
+    if (fs::is_regular_file(status) && IsManifest(it->path(), Lower(name))) {
       *found = it->path();
       return;
     }
@@ -239,6 +257,45 @@ void FindManifest(const fs::path& folder, int depth, std::size_t* entries, fs::p
     FindManifest(sub, depth + 1, entries, found);
     if (!found->empty() || *entries > kMaxEntries) return;
   }
+}
+
+// Steam gives a game a handle for every action set and action its manifest declares, bound or not. The emulator knows
+// only what its files name, and an action only with a button. A game that checks its handles (Black Mesa) sets up no
+// controller at all when one is missing. So a declared set with nothing bound gets an empty file, and the actions
+// nothing binds go in a set of their own (kSteamInputUnboundSet): the game never activates it, so they read as inactive.
+void DeclareManifestActions(std::string_view manifest_vdf, std::vector<SteamInputActionSet>* sets) {
+  if (sets->empty()) return;  // no controller for this game: nothing to declare
+  const auto root = steam::ParseVdf(manifest_vdf);
+  const auto* manifest = root ? root->Find("Action Manifest") : nullptr;
+  const auto* actions = manifest ? manifest->Find("actions") : nullptr;
+  if (!actions || !actions->is_dict) return;
+  std::set<std::string> known;  // lower case: the emulator's names have no case
+  for (const auto& set : *sets) {
+    std::size_t at = 0;
+    while (at < set.text.size()) {
+      const auto end = std::min(set.text.find('\n', at), set.text.size());
+      const auto line = std::string_view(set.text).substr(at, end - at);
+      known.insert(Lower(line.substr(0, line.find('='))));
+      at = end + 1;
+    }
+  }
+  Bindings unbound;
+  for (const auto& [name, declared] : actions->children) {
+    if (!declared.is_dict || !Plain(name)) continue;
+    if (std::none_of(sets->begin(), sets->end(), [&](const auto& set) { return Lower(set.name) == Lower(name); }))
+      sets->push_back({name, {}});
+    for (const auto& [kind, group] : declared.children) {
+      const auto type = Lower(kind);
+      const bool button = type == "button";
+      const bool trigger = type == "analogtrigger";
+      if (!group.is_dict || (!button && !trigger && type != "stickpadgyro")) continue;
+      for (const auto& [action, unused] : group.children)
+        if (Plain(action) && known.insert(Lower(action)).second)
+          unbound.Add(action, button ? "A" : trigger ? "LTRIGGER" : "LJOY",
+                      button ? "" : trigger ? "trigger" : "joystick_move");
+    }
+  }
+  if (!unbound.Empty()) sets->push_back({kSteamInputUnboundSet, unbound.Text()});
 }
 
 }  // namespace
@@ -347,7 +404,9 @@ std::vector<SteamInputActionSet> SteamInputActionSets(const std::string& install
   if (!text) return {};
   std::string_view view(*text);
   while (!view.empty() && view.back() == '\0') view.remove_suffix(1);
-  return ConvertSteamInputConfig(view, lost_actions, keep_partial);
+  auto sets = ConvertSteamInputConfig(view, lost_actions, keep_partial);
+  DeclareManifestActions(*manifest, &sets);
+  return sets;
 }
 
 std::optional<SteamInputConfigCache> ReadSteamInputConfigCache(const std::string& install_root) {

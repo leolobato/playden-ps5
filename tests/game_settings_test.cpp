@@ -3678,9 +3678,13 @@ int main(int argc, char** argv) {
   std::vector<SettingsPreset> loaded_presets;
   std::vector<GameRecipe> loaded_recipes;
   CHECK(LoadSettingsData((source / "runtime").string(), &loaded_presets, &loaded_recipes, &reason));
-  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 16 && loaded_recipes.front().app_id == 220 &&
-        loaded_recipes.back().id == "steam-1868140-davethediver-v1");
+  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 17 && loaded_recipes.front().app_id == 220 &&
+        loaded_recipes.back().id == "steam-362890-blackmesa-v1");
   CHECK(!LoadSettingsData((source / "missing").string(), &loaded_presets, &loaded_recipes, &reason));
+  // Black Mesa reads the controller only through Steam Input, and Automatic leaves its layout out (the menu's mouse stick
+  // can't convert), so its recipe keeps the layout.
+  CHECK(loaded_recipes.back().app_id == 362890 && loaded_recipes.back().defaults.at("steam_input") == "on" &&
+        loaded_recipes.back().defaults.at("steam_features") == "emulate");
   // FINAL FANTASY VII REBIRTH (#1297): Steam starts it with -dx11, which stops with a fatal error, and with -dx12 it asks
   // D3D12CreateDevice for feature level 12_2. Its recipe starts -dx12 on vkd3d-proton at 12_2; every other vkd3d-proton
   // game keeps Playden's 12_0.

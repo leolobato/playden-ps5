@@ -33,8 +33,13 @@ std::vector<SteamInputActionSet> ConvertSteamInputConfig(std::string_view contro
 // stands in for, relative to the manifest's folder. Xbox first: its button names are the emulator's. Empty: none.
 std::string SteamInputConfigPath(std::string_view manifest_vdf);
 
-// Finds the game's Steam Input action manifest (steam_input_manifest.vdf, in any case) in its install and converts
-// the configuration it names. Empty when the game has none or the map loses a stick or trigger: the emulator then
+// The action set that holds the actions a manifest declares and its configuration doesn't bind, so the emulator has a
+// handle for them. No game activates it. "_" sorts after letters: the emulator starts on the first set by name.
+inline constexpr const char* kSteamInputUnboundSet = "_playden_unbound";
+
+// Finds the game's Steam Input action manifest (steam_input_manifest.vdf, or an action_manifest.vdf that is one, in any
+// case) in its install and converts the configuration it names, with every action set and action the manifest declares.
+// Empty when the game has none or the map loses a stick or trigger: the emulator then
 // reports no Steam Input controller. `keep_partial` as for ConvertSteamInputConfig. `manifest_found`, when set, tells
 // whether the install has a manifest at all (it wins over a configuration from Steam, even when it converts to none).
 std::vector<SteamInputActionSet> SteamInputActionSets(const std::string& install_root,

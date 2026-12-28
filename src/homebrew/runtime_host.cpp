@@ -1983,7 +1983,14 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     identity.imported = imported;
     // Game settings › Steam Input: Automatic leaves out a map that loses a stick or trigger, Steam Input keeps it,
     // Game's own gives none. No sets also takes away the files an earlier start wrote.
-    const auto steam_input = files.settings.values.at("steam_input").value;
+    // A game set up before Playden shipped a recipe for it keeps its generated one, and still follows the shipped recipe
+    // here (Black Mesa reads the controller only through Steam Input), unless the player or a preset chose.
+    const auto& input_row = files.settings.values.at("steam_input");
+    auto steam_input = input_row.value;
+    if (input_row.source == rt::ValueSource::kPlayden && files.game_files_recipe)
+      if (const auto shipped = files.game_files_recipe->defaults.find("steam_input");
+          shipped != files.game_files_recipe->defaults.end())
+        steam_input = shipped->second;
     std::vector<std::string> lost_actions;
     bool manifest_found = false;
     const char* input_source = "game";

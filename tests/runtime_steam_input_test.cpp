@@ -230,6 +230,7 @@ const char* const kMouseStickConfig = R"VDF("controller_mappings"
 		"id"		"3"
 		"mode"		"joystick_mouse"
 		"gameactions" { "driving" "driving_mouse_look" }
+		"inputs" { "click" { "activators" { "Full_Press" { "bindings" { "binding" "game_action driving driving_horn, #Horn" } } } } }
 	}
 	"group"
 	{
@@ -337,6 +338,7 @@ void TestLeavesOutMapThatLosesSticks() {
   const auto* driving = Find(partial, "driving");
   CHECK(driving && driving->text.find("driving_steering=LJOY=joystick_move\n") != std::string::npos &&
         driving->text.find("driving_mouse_look") == std::string::npos);
+  CHECK(driving->text.find("driving_horn=RSTICK\n") != std::string::npos);  // that stick's click still works
 }
 
 void TestRejectsOtherText() {
@@ -430,6 +432,46 @@ void TestKeepsConfigFromSteam() {
   fs::remove_all(root);
 }
 
+// Black Mesa names its manifest steam_input/action_manifest.vdf (appinfo steaminputmanifestpath). That name is common,
+// so a file of that name that isn't an action manifest doesn't stop the search.
+void TestFindsActionManifest() {
+  const auto root = TempRoot("playden-steam-input-action");
+  Write(root / "bms" / "action_manifest.vdf", "\"controller_mappings\" { }");
+  Write(root / "steam_input" / "action_manifest.vdf", kManifest);
+  Write(root / "steam_input" / "configs" / "controller_xboxone.vdf", kConfig);
+  const auto sets = SteamInputActionSets(root.string());
+  CHECK(sets.size() == 2);
+  CHECK(Find(sets, "OnFoot"));
+  fs::remove_all(root);
+}
+
+// Black Mesa sets up no controller unless every action set and action its manifest declares has a handle, bound or not.
+void TestDeclaresUnboundActions() {
+  const auto root = TempRoot("playden-steam-input-declared");
+  Write(root / "steam_input_manifest.vdf", R"VDF("Action Manifest"
+{
+	"configurations" { "controller_xboxone" { "0" { "path" "controller.vdf" } } }
+	"actions"
+	{
+		"onfoot" { "Button" { "menu_close" "#Close" } "StickPadGyro" { "Gyro" { "input_mode" "absolute_mouse" } } }
+		"Spectator" { "Button" { "menu_close" "#Close" "bad name" "#Bad" } "AnalogTrigger" { "Throttle" "#Throttle" } }
+	}
+}
+)VDF");
+  Write(root / "controller.vdf", kConfig);
+  const auto sets = SteamInputActionSets(root.string());
+  CHECK(sets.size() == 4);  // the configuration's two, Spectator and the unbound actions
+  const auto* spectator = Find(sets, "Spectator");
+  CHECK(spectator && spectator->text.empty());
+  CHECK(!Find(sets, "onfoot"));  // the configuration's OnFoot already is that set
+  CHECK(sets.back().name == kSteamInputUnboundSet);
+  CHECK(sets.back().text == "menu_close=A\nGyro=LJOY=joystick_move\nThrottle=LTRIGGER=trigger\n");
+  // A configuration that gives no map still gives none.
+  Write(root / "controller.vdf", kMouseStickConfig);
+  CHECK(SteamInputActionSets(root.string()).empty());
+  fs::remove_all(root);
+}
+
 }  // namespace
 
 int main() {
@@ -439,6 +481,8 @@ int main() {
   TestPicksXboxConfig();
   TestFindsManifestInInstall();
   TestKeepsConfigFromSteam();
+  TestFindsActionManifest();
+  TestDeclaresUnboundActions();
   std::puts("runtime_steam_input: ok");
   return 0;
 }

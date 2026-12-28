@@ -2612,9 +2612,43 @@ void PreparesGameWithoutShippedRecipe() {
   CHECK(logged("steamworks app=4242 steam input off: settings"));
   CHECK(Read(pad_reg).find("SDL_GAMECONTROLLER_IGNORE_DEVICES") == std::string::npos);
   CHECK(logged("steamworks app=4242 steam input pad shown to sdl"));
+  host.Shutdown();
+  // A Playden update ships a recipe that asks for Steam Input: the game keeps its generated recipe and takes the map once
+  // its settings are applied. The player's own choice still wins.
+  {
+    const auto runtime = fixture.root / "runtime-update";
+    Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
+    for (const auto& entry : fs::directory_iterator(fs::path(g_runtime_dir) / "input"))
+      Write(runtime / "input" / entry.path().filename(), Read(entry.path()), 0644);
+    Write(runtime / "recipes/steam-4242-inputtest-v1.json", R"({
+  "recipe_id": "steam-4242-inputtest-v1", "recipe_version": 1, "app_id": 4242, "name": "Example Game",
+  "launch_entries": [{"id": "launch-1", "label": "Example Game", "executable": "Bin/Game.exe"}],
+  "architecture": "pe64", "runtime": "wine-wow64", "prefix": "game", "graphics": "dxvk",
+  "defaults": {"steam_features": "emulate", "steam_input": "on"}
+})", 0644);
+    Write(runtime / "recipes/recipes.lst", "steam-4242-inputtest-v1.json\n", 0644);
+    auto updated = config;
+    updated.runtime_dir = runtime.string();
+    updated.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+    saved_settings.clear();
+    RuntimeHost shipped(updated);
+    shipped.SetSteamAccount("player", 76561198000000001ull);
+    CHECK(shipped.Start());
+    CHECK(WaitFor(shipped, Started).kit_available);
+    const auto apply = [&shipped] {
+      const auto maintained = shipped.Snapshot().maintenance_handled;
+      shipped.Maintain(4242, RuntimeMaintenance::kApplySettings);
+      WaitFor(shipped, [maintained](const RuntimeSnapshot& s) { return s.maintenance_handled > maintained; }, 60);
+    };
+    apply();
+    CHECK(Read(game / "Bin/steam_settings/controller/drive.txt") == "steer=LJOY=joystick_move\n");
+    saved_settings = {{"steam_input", "off"}};
+    apply();
+    CHECK(!fs::exists(game / "Bin/steam_settings/controller"));
+    shipped.Shutdown();
+  }
   // Back to Online, kept for the Home screen, for the restarts below.
   saved_settings = {{"steam_features", "online"}, {"steam_sign_in", "kept"}};
-  host.Shutdown();
   // A kept file stays across a restart; once its game goes back to At each Play, Playden's next start removes it.
   OnlineSession left;
   left.app_id = 4242;
