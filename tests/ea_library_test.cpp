@@ -73,7 +73,11 @@ void TestGrouping() {
       Offer("OFR.4", "71715_pc"), Offer("OFR.5", "5"),      Offer("OFR.6", "6"),
       Offer("OFR.7", "7", "MAC"), Offer("OFR.9", "OFB-EAST:1")};
   std::size_t skipped = 0;
-  const auto games = EaGamesOf(owned, offers, &skipped);
+  auto dated = owned;
+  dated[0].acquired_at = 1600000000;  // two editions of one game: the date of the first one the account got
+  dated[1].acquired_at = 1500000000;
+  dated[4].acquired_at = 1400000000;  // not listed
+  const auto games = EaGamesOf(dated, offers, &skipped);
   CHECK(games.size() == 3);
   CHECK(skipped == 5);
   if (games.size() != 3) return;
@@ -81,6 +85,7 @@ void TestGrouping() {
   CHECK(games[0].id == GameId::Ea("1039093") && games[0].title == "Titanfall 2");
   CHECK(games[1].id == GameId::Ea("196216") && games[1].title == "Battlefield V");
   CHECK(games[2].id == GameId::Ea("71715-pc") && games[2].title == "Bejeweled 3");
+  CHECK(games[1].added_at_unix_seconds == 1500000000u && !games[0].added_at_unix_seconds);
 }
 
 // Each game's offers, the one it is named by first, with the program the catalog names.
@@ -118,6 +123,7 @@ struct StubServer {
   bool cursor_loop = false;   // p2 -> p3 -> p2, and the second p2 is the last page
   int loop_p2 = 0;
   int endless_last = 0;       // >0: pages p2..pN each name the next; page N is the last (no cursor)
+  bool dates = true;      // products say when the account got them
   bool slugs = false;     // products name their slug, and game pages answer
   bool details_down = false;  // the game pages' call fails
   int details_calls = 0;
@@ -211,6 +217,11 @@ struct StubServer {
         const auto at = answer.find(name);
         if (at != std::string::npos) answer.insert(at + name.size(), ",\"gameSlug\":\"" + slug + "\"");
       }
+    }
+    if (dates) {
+      const std::string name = "\"name\":\"Titanfall 2\"";
+      if (const auto at = answer.find(name); at != std::string::npos)
+        answer.insert(at + name.size(), R"(,"gameProductUser":{"initialEntitlementDate":"2026-12-27T00:00:00Z"})");
     }
     response.status_code = 200;
     response.body.assign(answer.begin(), answer.end());
@@ -316,14 +327,19 @@ void TestRefreshSavesAndShowsTheSavedLibraryFirst() {
     CHECK(last->games.size() == 2);
     CHECK(last->games.size() == 2 && last->games[0].id == GameId::Ea("1039093") && last->games[1].title == "Battlefield V");
   }
+  // Dated by when the account got it, for "Recently added"; a game EA gives no date for has none.
+  if (last && last->games.size() == 2)
+    CHECK(last->games[0].added_at_unix_seconds == 1798329600u && !last->games[1].added_at_unix_seconds);
   // Both pages and one definitions call, each with the account's token; no title or ID in the log.
   CHECK(f.server.calls == 3);
   CHECK(f.Logged("library owned=3 offers=3 games=2 skipped=0"));
   for (const auto& line : f.log)
     CHECK(line.find("Titanfall") == std::string::npos && line.find("OFR.") == std::string::npos &&
           line.find("synthetic-token") == std::string::npos);
-  // Saved: the next refresh shows it before asking EA; LoadCached reads it.
+  // Saved: the next refresh shows it before asking EA; LoadCached reads it. A date EA no longer gives stays.
+  f.server.dates = false;
   events = f.Await(f.source.Refresh(kAccount, 2));
+  CHECK(Last(events) && Last(events)->games.size() == 2 && Last(events)->games[0].added_at_unix_seconds == 1798329600u);
   CHECK(events.size() >= 3 && events[0].kind == LibraryEventKind::kLoading &&
         events[1].kind == LibraryEventKind::kCached && events[1].games.size() == 2);
   events = f.Await(f.source.LoadCached(kAccount, 3), LibraryEventKind::kCached);

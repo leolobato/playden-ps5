@@ -56,10 +56,11 @@ void TestRequestBodies() {
 void TestOwnedGames() {
   const auto page = ParseOwnedGames(R"({"data":{"me":{"id":"x","ownedGameProducts":{"next":"100","totalCount":2,
     "items":[{"originOfferId":"Origin.OFR.50.0001452","status":"ACTIVE","product":{"id":"p1","name":"Titanfall 2",
-    "downloadable":true,"gameSlug":"titanfall-2","baseItem":{"title":"Titanfall 2","gameType":"BASE_GAME"}}},
+    "downloadable":true,"gameSlug":"titanfall-2","baseItem":{"title":"Titanfall 2","gameType":"BASE_GAME"},
+    "gameProductUser":{"initialEntitlementDate":"2026-12-27T00:00:00Z"}}},
     {"originOfferId":"","status":"ACTIVE","product":{"name":"no offer"}},
     {"originOfferId":"Origin.OFR.50.0000002","status":"ACTIVE","product":{"name":"Not downloadable",
-    "downloadable":false,"gameSlug":"x","baseItem":null}}]}}}})");
+    "downloadable":false,"gameSlug":"x","baseItem":null,"gameProductUser":null}}]}}}})");
   CHECK(page.status == ApiStatus::kOk);
   CHECK(page.next == "100");
   CHECK(page.total == 2);
@@ -67,6 +68,8 @@ void TestOwnedGames() {
   CHECK(page.items[0].offer_id == "Origin.OFR.50.0001452");
   CHECK(page.items[0].name == "Titanfall 2");
   CHECK(page.items[0].slug == "titanfall-2");
+  CHECK(page.items[0].acquired_at == 1798329600u && !page.items[1].acquired_at);
+  CHECK(OwnedGamesBody("").find("gameProductUser { initialEntitlementDate }") != std::string::npos);
   CHECK(page.items[0].base_title == "Titanfall 2");
   CHECK(page.items[0].downloadable);
   CHECK(!page.items[1].downloadable);

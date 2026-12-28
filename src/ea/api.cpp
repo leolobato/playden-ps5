@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cctype>
 
+#include "platform/utc_time.h"
 #include "steam/backend/json.h"
 #include "steam/secret.h"
 
@@ -97,7 +98,7 @@ const char kOwnedGamesQuery[] =
     "[UserGameProductStorefront!], $platforms: [GamePlatform!]!) { me { ownedGameProducts(storefronts: $storefronts, "
     "paging: {limit: $limit, next: $next}, productFound: true, orderBy: {field: NAME, direction: ASC}, type: $type, "
     "downloadableOnly: false, platforms: $platforms) { next totalCount items { originOfferId status product { id name "
-    "downloadable gameSlug baseItem(availabilities: [VISIBLE]) { title gameType } } } } } }";
+    "downloadable gameSlug baseItem(availabilities: [VISIBLE]) { title gameType } gameProductUser { initialEntitlementDate } } } } } }";
 
 const char kLegacyOffersQuery[] =
     "query getLegacyCatalogDefs($offerIds: [String!]!) { legacyOffers(offerIds: $offerIds) { offerId: id contentId "
@@ -443,6 +444,8 @@ OwnedGamesPage ParseOwnedGames(std::string_view body) {
     owned.downloadable = Bool(product, "downloadable");
     const auto* base = product && product->is_object() ? product->Find("baseItem") : nullptr;
     owned.base_title = Text(base, "title");
+    const auto* user = product && product->is_object() ? product->Find("gameProductUser") : nullptr;
+    owned.acquired_at = platform::ParseIsoTime(Text(user, "initialEntitlementDate"));
     if (owned.offer_id.empty()) continue;  // a product with no Origin offer can't be downloaded
     page.items.push_back(std::move(owned));
   }

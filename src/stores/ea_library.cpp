@@ -47,6 +47,7 @@ std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
   std::map<std::string, const ea::LegacyOffer*> by_offer;
   for (const auto& offer : offers) by_offer.emplace(offer.offer_id, &offer);
   std::map<std::string, std::string> titles;  // value -> shortest title among its offers
+  std::map<std::string, std::uint64_t> acquired;  // value -> earliest date among its offers
   std::size_t left_out = 0;
   for (const auto& product : owned) {
     const auto found = by_offer.find(product.offer_id);
@@ -63,6 +64,10 @@ std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
     const bool named = inserted || title.size() < slot->second.size() ||
                        (title.size() == slot->second.size() && title < slot->second);
     if (named) slot->second = title;
+    if (product.acquired_at) {
+      const auto [date, first] = acquired.emplace(*value, *product.acquired_at);
+      if (!first) date->second = std::min(date->second, *product.acquired_at);
+    }
     if (game_offers) {
       auto& list = (*game_offers)[*value];
       EaGameOffer entry{product.offer_id, ea::InstallRelativePath(offer->execute_path_override),
@@ -85,6 +90,7 @@ std::vector<GameSummary> EaGamesOf(const std::vector<ea::OwnedProduct>& owned,
     GameSummary game;
     game.id = GameId::Ea(value);
     game.title = std::move(title);
+    if (const auto date = acquired.find(value); date != acquired.end()) game.added_at_unix_seconds = date->second;
     games.push_back(std::move(game));
   }
   if (skipped) *skipped = left_out;
@@ -500,9 +506,14 @@ void EaLibrarySource::ExecuteRefresh(const Job& job) {
   // asked for, kMaxGamesPerCall at a time. A game EA has no page for, or a call that fails, leaves the game as it is:
   // it is asked for again at the next refresh, and the library still loads.
   std::vector<std::size_t> missing;
+  std::size_t dated = 0;
   for (std::size_t index = 0; index < snapshot.games.size(); ++index) {
     auto& game = snapshot.games[index];
-    if (const auto saved = known.find(game.id); saved != known.end() && !saved->second.artwork_source.empty()) {
+    const auto saved = known.find(game.id);
+    // The date the account got the game: the saved one when EA gives none this time.
+    if (game.added_at_unix_seconds) ++dated;
+    else if (saved != known.end()) game.added_at_unix_seconds = saved->second.added_at_unix_seconds;
+    if (saved != known.end() && !saved->second.artwork_source.empty()) {
       game.artwork_source = saved->second.artwork_source;
       game.hero_source = saved->second.hero_source;
       game.description = saved->second.description;
@@ -538,7 +549,7 @@ void EaLibrarySource::ExecuteRefresh(const Job& job) {
   Log("library owned=" + std::to_string(owned.size()) + " offers=" + std::to_string(offers.size()) +
       " games=" + std::to_string(snapshot.games.size()) + " skipped=" + std::to_string(skipped) +
       " details_asked=" + std::to_string(missing.size()) + " pictured=" + std::to_string(pictured) +
-      " details=" + details_result + (renewed ? " renewed=1" : ""));
+      " details=" + details_result + " dated=" + std::to_string(dated) + (renewed ? " renewed=1" : ""));
   if (!Current(job)) return;
   StorageError cache_error = StorageError::kNone;
   const auto saved = cache_.Save(job.account, snapshot);

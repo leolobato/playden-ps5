@@ -76,6 +76,7 @@ struct OwnedProduct {
   std::string base_title;  // the base game's title, when the product names one
   std::string status;      // the account's status for it ("ACTIVE", ...)
   bool downloadable = false;
+  std::optional<std::uint64_t> acquired_at;  // unix seconds the account first got it (initialEntitlementDate)
 };
 
 struct OwnedGamesPage {
