@@ -296,7 +296,13 @@ fs::path OriginalFor(const fs::path& root, const std::vector<std::string>& found
 }  // namespace
 
 std::vector<std::string> RetiredSteamApiSha256() {
-  return {"662ede9482359cc21351c622c8b483e6a0252ec6e5cf6d9315b04886f7ddc763",   // old-style Workshop files (46536690), 32-bit
+  return {"423b0517a58dfbb21d507f9cd582536429b1e210f5aaba89207dd681b45e3232",   // Steam Input mouse clicks test build (37e9715f), 32-bit
+          "da404364257dd06bb4e3bd0528e673abe8ba4ac06965dd2b2760543d06e8f12c",   // Steam Input mouse clicks test build (37e9715f), 64-bit
+          "0cf8f9c4378ffb6ee658731106c35e0c16d20006147e18f4f7086cdf916dad8d",   // Steam Input mouse sticks test build (57637e74), 32-bit
+          "8e24503ef875d3eb7acd13c13c74602e3ffa87d5986c08aa83a522ad3421ec03",   // Steam Input mouse sticks test build (57637e74), 64-bit
+          "cdfd77318f1438a6f517e3577fa9392d960251d0b83f545709dada6bd7d3e88d",   // PlayStation buttons (ac5e15c0), 32-bit
+          "f49f1f67c5a2bf7a06694fea29c8b07fbc0e36661843ec190959d3ac7584b2cc",   // PlayStation buttons (ac5e15c0), 64-bit
+          "662ede9482359cc21351c622c8b483e6a0252ec6e5cf6d9315b04886f7ddc763",   // old-style Workshop files (46536690), 32-bit
           "5ac3c30cfaf4008f7d03ece2615ab4822e968bcac2e6ae80db17bc3dc5e3a569",   // old-style Workshop files (46536690), 64-bit
           "41ae505b73e115afa9b237e49b13d208543a022952ee32c7b6dec5370c089666",   // old-style Workshop test build (0f9543c0), 32-bit
           "a7cd9c13ce1303e4b3ac8702ca12071e37db21b392811d174651596fb679c0e5",   // old-style Workshop test build (0f9543c0), 64-bit
@@ -376,6 +382,19 @@ std::vector<std::string> SteamInterfaces(std::string_view bytes) {
       it = it->rfind("SteamClient", 0) == 0 && *it != keep ? found.erase(it) : std::next(it);
   }
   return {found.begin(), found.end()};
+}
+
+bool ShipsEarlierEmulator(const std::string& install_root, const std::vector<std::string>& steam_api_copies,
+                          const std::vector<std::string>& retired) {
+  auto found = FindSteamApi(install_root);
+  DropSteamApiCopies(steam_api_copies, &found);
+  return std::any_of(found.begin(), found.end(), [&](const std::string& relative) {
+    const auto path = fs::path(install_root) / relative;
+    const auto bytes = ReadFile(path, kMaxDllBytes);
+    const auto digest = bytes ? HashArtifactBytes(*bytes) : std::nullopt;
+    return digest && *digest != kSteamApi32Sha256 && *digest != kSteamApi64Sha256 &&
+           ShippedEmulator(*digest, *bytes, fs::path(path.string() + ".orig"), retired);
+  });
 }
 
 SteamworksResult EmulateSteamworks(const std::string& install_root, const std::string& emulator_dir,

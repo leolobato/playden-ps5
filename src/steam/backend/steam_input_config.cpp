@@ -79,6 +79,19 @@ std::vector<SteamInputConfigChoice> SteamInputConfigChoices(std::string_view app
   return out;
 }
 
+std::string SteamInputManifestPath(std::string_view appinfo) {
+  while (!appinfo.empty() && appinfo.back() == '\0') appinfo.remove_suffix(1);
+  const auto doc = ParseVdf(appinfo);
+  const VdfNode* root = doc ? doc->Find("appinfo") : nullptr;
+  const VdfNode* config = root ? root->Find("config") : nullptr;
+  const auto path = config ? config->String("steaminputmanifestpath") : std::nullopt;
+  // One short line, as the cache beside the game keeps it (runtime::IsSteamInputManifestPath).
+  if (!path || path->size() > 512) return {};
+  for (const unsigned char c : *path)
+    if (c < 0x20 || c == 0x7f) return {};
+  return std::string(*path);
+}
+
 std::optional<SteamInputConfigChoice> ChooseSteamInputConfig(std::string_view appinfo) {
   auto choices = SteamInputConfigChoices(appinfo);
   if (choices.empty()) return std::nullopt;
@@ -99,8 +112,13 @@ SteamInputConfigFetch FetchSteamInputConfig(const SteamInputAppInfoFn& app_info,
     out.detail = "appinfo=" + (why.empty() ? std::string("failed") : why);
     return out;
   }
-  const auto choices = SteamInputConfigChoices(*appinfo);
   out.outcome = SteamInputConfigOutcome::kNone;
+  out.manifest_path = SteamInputManifestPath(*appinfo);
+  if (!out.manifest_path.empty()) {
+    out.detail = "manifest=1";
+    return out;
+  }
+  const auto choices = SteamInputConfigChoices(*appinfo);
   out.detail = "listed=0";
   for (const auto& choice : choices) {
     if (cancel.load()) {

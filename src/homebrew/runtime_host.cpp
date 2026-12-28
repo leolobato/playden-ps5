@@ -1983,24 +1983,14 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
     identity.imported = imported;
     // Game settings › Steam Input: Automatic leaves out a map that loses a stick or trigger, Steam Input keeps it,
     // Game's own gives none. No sets also takes away the files an earlier start wrote.
-    // A game set up before Playden shipped a recipe for it keeps its generated one, and still follows the shipped recipe
-    // here (Black Mesa reads the controller only through Steam Input), unless the player or a preset chose.
-    const auto& input_row = files.settings.values.at("steam_input");
-    auto steam_input = input_row.value;
-    if (input_row.source == rt::ValueSource::kPlayden && files.game_files_recipe)
-      if (const auto shipped = files.game_files_recipe->defaults.find("steam_input");
-          shipped != files.game_files_recipe->defaults.end())
-        steam_input = shipped->second;
+    const auto& steam_input = files.settings.values.at("steam_input").value;
     std::vector<std::string> lost_actions;
-    bool manifest_found = false;
     const char* input_source = "game";
-    if (steam_input != "off")
-      for (auto& set : rt::SteamInputActionSets(root.string(), &lost_actions, steam_input == "on", &manifest_found))
-        identity.steam_input_sets.emplace_back(set.name, set.text);
-    // A Steam game that ships no manifest: the configuration its developer published on Steam (#1500), asked once and
-    // kept beside the game. A manifest the game ships always wins, even one that converts to none.
-    if (steam_input != "off" && !manifest_found && !other_store) {
-      auto cache = rt::ReadSteamInputConfigCache(root.string());
+    // What Steam says about the game's layout, asked once and kept beside the game: where its manifest is, or, for a
+    // game that ships none, the configuration its developer published (#1500).
+    std::optional<rt::SteamInputConfigCache> cache;
+    if (steam_input != "off" && !other_store) {
+      cache = rt::ReadSteamInputConfigCache(root.string());
       const auto failed = steam_input_failed_.find(steam_app.app_id);
       const bool waits = failed != steam_input_failed_.end() &&
                          std::chrono::steady_clock::now() - failed->second < kSteamInputRetryWait;
@@ -2015,11 +2005,19 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
           auto fetched = config_.steam_input_config(steam_app.app_id, *batch_online_session_, cancel_downloads_, &detail);
           if (fetched) {
             fetched->checked = static_cast<std::int64_t>(std::time(nullptr));
+            // The install may not have the manifest Steam names (another branch): the configuration kept so far stays
+            // for that.
+            if (!fetched->manifest_path.empty() && fetched->published_file_id == 0 && cache && cache->published_file_id != 0) {
+              fetched->published_file_id = cache->published_file_id;
+              fetched->controller_type = cache->controller_type;
+              fetched->text = cache->text;
+            }
             const bool kept = rt::WriteSteamInputConfigCache(root.string(), *fetched);
             Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input config from steam: " +
-                (fetched->published_file_id ? "file=" + std::to_string(fetched->published_file_id) + " type=" +
-                                                  fetched->controller_type
-                                            : std::string("none")) +
+                (!fetched->manifest_path.empty() ? "manifest=" + fetched->manifest_path
+                 : fetched->published_file_id    ? "file=" + std::to_string(fetched->published_file_id) + " type=" +
+                                                    fetched->controller_type
+                                                 : std::string("none")) +
                 " " + detail + (kept ? "" : " cache=write-failed"));
             cache = std::move(fetched);
             steam_input_failed_.erase(steam_app.app_id);
@@ -2030,13 +2028,24 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
           }
         }
       }
-      if (cache && cache->published_file_id != 0) {
+    }
+    if (steam_input != "off") {
+      bool manifest_found = false;
+      auto sets = rt::SteamInputActionSets(root.string(), &lost_actions, steam_input == "on", &manifest_found,
+                                           cache ? cache->manifest_path : std::string());
+      // A manifest the game ships always wins, even one that converts to none.
+      if (!manifest_found && cache && cache->published_file_id != 0) {
         input_source = "steam";
-        std::string_view text(cache->text);
-        while (!text.empty() && text.back() == '\0') text.remove_suffix(1);
-        for (auto& set : rt::ConvertSteamInputConfig(text, &lost_actions, steam_input == "on"))
-          identity.steam_input_sets.emplace_back(set.name, set.text);
+        sets = rt::ConvertSteamInputConfig(cache->text, &lost_actions, steam_input == "on");
       }
+      // An imported copy keeps the emulator it ships, and an earlier one takes a stick that moves the mouse for a plain
+      // stick.
+      if (steam_input != "on" && emulate && imported && rt::SteamInputMovesMouse(sets) &&
+          rt::ShipsEarlierEmulator(root.string(), *files.steam_api_copies)) {
+        sets.clear();
+        lost_actions.assign(1, "mouse sticks (the game's own emulator is older)");
+      }
+      for (auto& set : sets) identity.steam_input_sets.emplace_back(std::move(set.name), std::move(set.text));
     }
     if (steam_input == "off") {
       Log("steamworks app=" + std::to_string(record.runtime_number) + " steam input off: settings");
@@ -5900,8 +5909,9 @@ std::string RuntimeHost::RefreshChangedFiles(Composition& c, const RuntimePrepar
   // Game settings choices a fresh preparation uses: a program the player chose still starts while it is there,
   // and one that is gone is refused as a fresh preparation refuses it. A shipped recipe names its programs itself.
   if (rt::IsGeneratedRecipeId(record.recipe_id)) {
+    // The game keeps its generated recipe even when Playden ships one for it now.
     std::string reason;
-    const auto* recipe = RecipeForPrepare(c, request, &reason);
+    const auto* recipe = GenerateRecipeForPrepare(c, request, &reason, false);
     if (!recipe) {
       Log("files changed app=" + app + " recipe refused: " + reason);
       return reason;

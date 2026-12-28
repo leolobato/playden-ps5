@@ -442,14 +442,14 @@ std::vector<SettingDefinition> BuildCatalogue() {
                          {"offline", "Offline", "Steam is offline and the emulator stays off the network."}},
                         "online", 1, ApplyMode::kGameClosed));
   // A game with a Steam Input map gets it from the emulator, as Steam would give it. Some of those games read the
-  // controller themselves too and stop once Steam Input reports one (Euro Truck Simulator 2), and the emulator can't
-  // drive a stick that moves the mouse in the map, so Automatic leaves out a map that would lose a stick or trigger.
+  // controller themselves too and stop once Steam Input reports one (Euro Truck Simulator 2), so Automatic leaves out a
+  // map that would lose a stick or trigger.
   list.push_back(Choice("steam_input", "Steam Input", "Whether the game gets its Steam Input controller layout.",
                         "steam_settings/controller", G::kSteam,
                         {{"auto", "Automatic",
                           "The game's Steam Input layout, unless a stick or trigger in it can't work. Then the game "
                           "reads the controller itself."},
-                         {"on", "Steam Input", "Always the game's Steam Input layout. Sticks that move the mouse in it don't work."},
+                         {"on", "Steam Input", "Always the game's Steam Input layout, even when a stick or trigger in it can't work."},
                          {"off", "Game's own", "No Steam Input: the game reads the controller itself, as an Xbox controller."}},
                         "auto", 1, ApplyMode::kGameClosed));
   // Compatibility › Windows.

@@ -230,6 +230,15 @@ void TestStopsEarly() {
   none.appinfo = std::string(R"("appinfo" { "config" { } })");
   CHECK(none.Fetch().outcome == SteamInputConfigOutcome::kNone);
   CHECK(none.detail_calls == 0);
+  // A game that ships its own manifest: Steam names where it is, and that is the answer, whatever else it lists.
+  Fake manifest;
+  manifest.appinfo = std::string(R"("appinfo" { "config" { "steaminputmanifestpath" "steam_input/action_manifest_hl2.vdf"
+      "steamcontrollerconfigdetails" { "11" { "controller_type" "controller_xboxone" "enabled_branches" "default" } } } })") + '\0';
+  const auto named = manifest.Fetch();
+  CHECK(named.outcome == SteamInputConfigOutcome::kNone && named.manifest_path == "steam_input/action_manifest_hl2.vdf");
+  CHECK(manifest.detail_calls == 0 && manifest.http_calls == 0);
+  CHECK(got.manifest_path.empty() && SteamInputManifestPath(kKamurocho).empty() && SteamInputManifestPath("not vdf {").empty());
+  CHECK(SteamInputManifestPath("\"appinfo\" { \"config\" { \"steaminputmanifestpath\" \"two\nlines\" } }").empty());
   // The details call fails: failed.
   Fake cm;
   cm.call_error = CmError::kTimeout;

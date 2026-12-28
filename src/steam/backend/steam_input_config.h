@@ -42,7 +42,7 @@ std::optional<SteamInputConfigChoice> ChooseSteamInputConfig(std::string_view ap
 
 enum class SteamInputConfigOutcome {
   kFound,   // `text` holds the configuration
-  kNone,    // the game has none Playden can use: no need to ask again soon
+  kNone,    // the game has none Playden can use, or ships its own (manifest_path): no need to ask again soon
   kFailed,  // Steam couldn't be asked or the file didn't arrive whole: ask again at the next start
 };
 
@@ -50,6 +50,7 @@ struct SteamInputConfigFetch {
   SteamInputConfigOutcome outcome = SteamInputConfigOutcome::kFailed;
   std::string text;
   SteamInputConfigChoice choice;
+  std::string manifest_path;  // where the game's own manifest is in its install, when Steam names it
   std::string detail;  // short, for a log line ("appinfo=network", "details=missing", "http=404", "sha1")
 };
 
@@ -57,7 +58,13 @@ struct SteamInputConfigFetch {
 using SteamInputAppInfoFn =
     std::function<std::optional<std::string>(std::uint32_t app_id, const std::atomic<bool>& cancel, std::string* detail)>;
 
-// Reads the app's appinfo, chooses a configuration, asks Steam for its file's details (PublishedFile.GetDetails#1
+// Where the game's own Steam Input manifest is, relative to its install: appinfo config/steaminputmanifestpath
+// ("steam_input/action_manifest_hl2.vdf"). Its name is the game's choice, so this is how Steam finds it. Empty when
+// Steam names none, or something Playden can't keep.
+std::string SteamInputManifestPath(std::string_view appinfo);
+
+// Reads the app's appinfo. When it names the game's own manifest, that is the answer and nothing is downloaded.
+// Otherwise chooses a configuration, asks Steam for its file's details (PublishedFile.GetDetails#1
 // over `run`) and downloads it over `perform` from Steam's user content server: https, at most
 // kSteamInputConfigMaxBytes, and the SHA-1 the URL names. A file Steam can't serve that way (too large, no usable URL,
 // banned) is passed over for the next one.

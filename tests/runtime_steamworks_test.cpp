@@ -392,7 +392,7 @@ int main(int argc, char** argv) {
     CHECK(!restored.ok && restored.message.find("reinstall the game") != std::string::npos);
     CHECK(Read(game / "steam_api.dll") == emulator32);
     // The pins Playden ships cover both architectures of every earlier build.
-    CHECK(RetiredSteamApiSha256().size() == 14);
+    CHECK(RetiredSteamApiSha256().size() == 20);
     // Test builds that reached a console count too: a game set up with one keeps its own DLL as the original.
     const auto retired_list = RetiredSteamApiSha256();
     CHECK(std::find(retired_list.begin(), retired_list.end(),
@@ -437,6 +437,12 @@ int main(int argc, char** argv) {
     Write(dll, earlier);
     swapped = EmulateSteamworks(game.string(), emulator, imported, retired);
     CHECK(swapped.ok && swapped.changed.empty() && swapped.shipped.size() == 1 && Read(dll) == earlier);
+    CHECK(ShipsEarlierEmulator(game.string(), {}, retired));
+    CHECK(!ShipsEarlierEmulator(game.string(), {"platform/steam/steam_api64.dll"}, retired));
+    CHECK(!ShipsEarlierEmulator(game.string(), {}));  // not one Playden knows: it is replaced
+    Write(game / "platform/steam/steam_api64.dll.orig", own);
+    CHECK(!ShipsEarlierEmulator(game.string(), {}, retired));  // Playden's own, which it replaces
+    fs::remove(game / "platform/steam/steam_api64.dll.orig");
     restored = RestoreSteamworks(game.string(), retired, {}, true);
     CHECK(restored.ok && restored.shipped.size() == 1 && Read(dll) == earlier);
     // The online bridge only ever came from Playden: without its .orig it is still refused, imported or not.

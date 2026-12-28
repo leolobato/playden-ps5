@@ -2226,13 +2226,13 @@ void PreparesGameWithoutShippedRecipe() {
   Write(game / "Bin/steam_api64.dll", own_api, 0644);
   // 4270 was turned off at install: the game isn't told about it. Its Cloud saves go in a LocalLow folder (#714).
   Write(game / ".playden-steam", "depots=4243\ndlc=4250\nnodlc=4270\nsave=AppData/LocalLow/Studio/Example Game/Saves\n", 0644);
-  // A Steam Input map whose right stick moves the mouse: the emulator can't drive it.
+  // A Steam Input map whose right stick is in a mode the emulator does not have.
   Write(game / "Input/steam_input_manifest.vdf",
         "\"Action Manifest\" { \"configurations\" { \"controller_xboxone\" { \"0\" { \"path\" \"xbox.vdf\" } } } }\n", 0644);
   Write(game / "Input/xbox.vdf",
         "\"controller_mappings\" { \"actions\" { \"drive\" { } }\n"
         "\"group\" { \"id\" \"0\" \"mode\" \"joystick_move\" \"gameactions\" { \"drive\" \"steer\" } }\n"
-        "\"group\" { \"id\" \"1\" \"mode\" \"joystick_mouse\" \"gameactions\" { \"drive\" \"look\" } }\n"
+        "\"group\" { \"id\" \"1\" \"mode\" \"flickstick\" \"gameactions\" { \"drive\" \"look\" } }\n"
         "\"preset\" { \"id\" \"0\" \"name\" \"drive\" \"group_source_bindings\" { \"0\" \"joystick active\" \"1\" "
         "\"right_joystick active\" } } }\n",
         0644);
@@ -2285,14 +2285,17 @@ void PreparesGameWithoutShippedRecipe() {
     session.login_id = 5;
     return session;
   };
-  // The configuration the game's developer published on Steam (#1500): asked only for a game that ships no manifest.
+  // What Steam says about the game's layout: the configuration its developer published (#1500), or its manifest's path.
+  std::string steam_input_manifest;
   std::vector<std::pair<std::uint32_t, std::uint64_t>> steam_input_asked;
-  config.steam_input_config = [&steam_input_asked](std::uint32_t app, const OnlineSession& session,
+  config.steam_input_config = [&steam_input_asked, &steam_input_manifest](std::uint32_t app, const OnlineSession& session,
                                                    const std::atomic<bool>&,
                                                    std::string* detail) -> std::optional<SteamInputConfigCache> {
     steam_input_asked.emplace_back(app, session.steam_id);
     *detail = "bytes=1";
     SteamInputConfigCache cache;
+    cache.manifest_path = steam_input_manifest;
+    if (!cache.manifest_path.empty()) return cache;
     cache.published_file_id = 2249297099ull;
     cache.controller_type = "controller_xboxone";
     cache.text = "\"controller_mappings\" { \"actions\" { \"walk\" { } }\n"
@@ -2566,9 +2569,9 @@ void PreparesGameWithoutShippedRecipe() {
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kRunning; }, 30);
   Write(sessions / (second + ".json"), second_record("exited"), 0600);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.launch && s.launch->state == LaunchState::kExited; }, 30);
-  // The game shipped a manifest, so Steam was never asked. Without one, Play takes the configuration its developer
-  // published on Steam, once, and keeps it beside the game; the next Play reads it from there (#1500).
-  CHECK(steam_input_asked.empty());
+  // Steam was asked once about the game's layout, and the manifest the game ships won. Without one, Play takes the
+  // configuration its developer published on Steam, kept beside the game (#1500).
+  CHECK(steam_input_asked.size() == 1);
   const auto manifest_text = Read(game / "Input/steam_input_manifest.vdf");
   fs::remove(game / "Input/steam_input_manifest.vdf");
   saved_settings.clear();
@@ -2604,7 +2607,26 @@ void PreparesGameWithoutShippedRecipe() {
   CHECK(logged("steamworks app=4242 steam input pad hidden from sdl"));
   const auto kept_config = ReadSteamInputConfigCache(game.string());
   CHECK(kept_config && kept_config->published_file_id == 2249297099ull && kept_config->text.find("walk") != std::string::npos);
-  Write(game / "Input/steam_input_manifest.vdf", manifest_text, 0644);
+  // Kept from before Playden asked for the manifest's path: asked again. Two manifests the install holds say nothing
+  // about which is the game's; the path from Steam does, and it wins over the kept configuration.
+  Write(game / "Input/action_manifest_a.vdf", manifest_text, 0644);
+  Write(game / "Input/action_manifest_b.vdf",
+        "\"Action Manifest\" { \"configurations\" { \"controller_xboxone\" { \"0\" { \"path\" \"b.vdf\" } } } }\n", 0644);
+  Write(game / "Input/b.vdf", kept_config ? kept_config->text : std::string(), 0644);
+  Write(game / kSteamInputConfigFile, "playden-steam-input 1 2249297099 controller_xboxone " + std::to_string(std::time(nullptr)) +
+        "\n" + (kept_config ? kept_config->text : std::string()), 0644);
+  steam_input_manifest = "input/ACTION_MANIFEST_A.vdf";
+  saved_settings = {{"steam_input", "on"}};
+  host.Play(4242);
+  WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
+  CHECK(steam_input_asked.size() == 2);
+  CHECK(logged("steamworks app=4242 steam input config from steam: manifest=input/ACTION_MANIFEST_A.vdf"));
+  CHECK(fs::exists(game / "Bin/steam_settings/controller/drive.txt") && !fs::exists(game / "Bin/steam_settings/controller/walk.txt"));
+  // What was kept stays, for an install that doesn't have the manifest Steam names.
+  const auto with_path = ReadSteamInputConfigCache(game.string());
+  CHECK(with_path && with_path->manifest_path == steam_input_manifest && with_path->published_file_id == 2249297099ull &&
+        with_path->text == kept_config->text);
+  run_to_exit();
   saved_settings = {{"steam_input", "off"}};
   host.Play(4242);
   WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30);
@@ -2612,43 +2634,9 @@ void PreparesGameWithoutShippedRecipe() {
   CHECK(logged("steamworks app=4242 steam input off: settings"));
   CHECK(Read(pad_reg).find("SDL_GAMECONTROLLER_IGNORE_DEVICES") == std::string::npos);
   CHECK(logged("steamworks app=4242 steam input pad shown to sdl"));
-  host.Shutdown();
-  // A Playden update ships a recipe that asks for Steam Input: the game keeps its generated recipe and takes the map once
-  // its settings are applied. The player's own choice still wins.
-  {
-    const auto runtime = fixture.root / "runtime-update";
-    Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
-    for (const auto& entry : fs::directory_iterator(fs::path(g_runtime_dir) / "input"))
-      Write(runtime / "input" / entry.path().filename(), Read(entry.path()), 0644);
-    Write(runtime / "recipes/steam-4242-inputtest-v1.json", R"({
-  "recipe_id": "steam-4242-inputtest-v1", "recipe_version": 1, "app_id": 4242, "name": "Example Game",
-  "launch_entries": [{"id": "launch-1", "label": "Example Game", "executable": "Bin/Game.exe"}],
-  "architecture": "pe64", "runtime": "wine-wow64", "prefix": "game", "graphics": "dxvk",
-  "defaults": {"steam_features": "emulate", "steam_input": "on"}
-})", 0644);
-    Write(runtime / "recipes/recipes.lst", "steam-4242-inputtest-v1.json\n", 0644);
-    auto updated = config;
-    updated.runtime_dir = runtime.string();
-    updated.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
-    saved_settings.clear();
-    RuntimeHost shipped(updated);
-    shipped.SetSteamAccount("player", 76561198000000001ull);
-    CHECK(shipped.Start());
-    CHECK(WaitFor(shipped, Started).kit_available);
-    const auto apply = [&shipped] {
-      const auto maintained = shipped.Snapshot().maintenance_handled;
-      shipped.Maintain(4242, RuntimeMaintenance::kApplySettings);
-      WaitFor(shipped, [maintained](const RuntimeSnapshot& s) { return s.maintenance_handled > maintained; }, 60);
-    };
-    apply();
-    CHECK(Read(game / "Bin/steam_settings/controller/drive.txt") == "steer=LJOY=joystick_move\n");
-    saved_settings = {{"steam_input", "off"}};
-    apply();
-    CHECK(!fs::exists(game / "Bin/steam_settings/controller"));
-    shipped.Shutdown();
-  }
   // Back to Online, kept for the Home screen, for the restarts below.
   saved_settings = {{"steam_features", "online"}, {"steam_sign_in", "kept"}};
+  host.Shutdown();
   // A kept file stays across a restart; once its game goes back to At each Play, Playden's next start removes it.
   OnlineSession left;
   left.app_id = 4242;
@@ -3461,8 +3449,36 @@ void UpdatedFilesSetUpTheLaunchAgain() {
   // Play goes ahead now.
   host.Play(4243);
   CHECK(WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready; }, 30).handoff_ready);
-  CHECK(host.Handoff());
   host.Shutdown();
+
+  // A Playden update ships a recipe for the game: it keeps the generated one it was set up with, and its next update
+  // still sets the launch up again instead of asking for a new bottle.
+  const auto runtime = fixture.root / "runtime-update";
+  Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
+  for (const auto& entry : fs::directory_iterator(fs::path(g_runtime_dir) / "input"))
+    Write(runtime / "input" / entry.path().filename(), Read(entry.path()), 0644);
+  Write(runtime / "recipes/steam-4243-shipped-v1.json", R"({
+  "recipe_id": "steam-4243-shipped-v1", "recipe_version": 1, "app_id": 4243, "name": "Updated Game",
+  "launch_entries": [{"id": "launch-1", "label": "Updated Game", "executable": "Bin/Game2.exe"}],
+  "architecture": "pe64", "runtime": "wine-wow64", "prefix": "game", "graphics": "dxvk"
+})", 0644);
+  Write(runtime / "recipes/recipes.lst", "steam-4243-shipped-v1.json\n", 0644);
+  auto updated = config;
+  updated.runtime_dir = runtime.string();
+  updated.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  Write(marker, "v1\n", 0644);
+  RuntimeHost shipped(updated);
+  CHECK(shipped.Start());
+  const auto started = WaitFor(shipped, Started);
+  CHECK(started.installs.size() == 1 && started.installs[0].files_changed);
+  const auto recipe_id = started.installs[0].recipe_id;
+  const auto handled = started.prepares_handled;
+  shipped.Prepare(request);
+  done = WaitFor(shipped, [handled](const RuntimeSnapshot& s) { return s.prepares_handled > handled && !s.preparing_app; }, 60);
+  if (done.refusals.count(4243)) std::fprintf(stderr, "Shipped refresh refused: %s\n", done.refusals.at(4243).c_str());
+  CHECK(!done.refusals.count(4243) && !done.installs[0].files_changed && !fs::exists(marker));
+  CHECK(done.installs[0].recipe_id == recipe_id && done.installs[0].launch_path == "Tool.exe");
+  shipped.Shutdown();
 }
 
 // Run launcher or setup: Play with a program from the game folder publishes it, with the Mouse preset, for one start. The

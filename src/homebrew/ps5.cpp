@@ -982,8 +982,9 @@ int main() {
             // What Playden downloads for a game's bottle (Microsoft's Visual C++ redistributable, for games that need
             // MFC): ranged HTTPS GETs on the worker, with its own client made on first use. Redirects are followed by
             // hand to other HTTPS addresses; the bytes are checked against their pinned SHA-256 afterwards.
-            // The configuration a Steam game's developer published for Steam Input (#1500), for a game that ships
-            // none: appinfo, the Workshop file's details and its download, with the session the worker read.
+            // Where a Steam game keeps its Steam Input manifest, or for a game that ships none the configuration its
+            // developer published (#1500): appinfo, and for the second the Workshop file's details and its download,
+            // with the session the worker read.
             config.steam_input_config = [&steam_input_cm, client = std::make_shared<std::unique_ptr<playden::steam::HttpClient>>(),
                                          trust = paths.trust_store](
                                             std::uint32_t app, const rt::OnlineSession& online,
@@ -1000,6 +1001,7 @@ int main() {
                 *detail = got.detail;
                 if (got.outcome == playden::steam::SteamInputConfigOutcome::kFailed) return std::nullopt;
                 rt::SteamInputConfigCache cache;
+                cache.manifest_path = got.manifest_path;
                 if (got.outcome == playden::steam::SteamInputConfigOutcome::kFound) {
                     cache.published_file_id = got.choice.published_file_id;
                     cache.controller_type = got.choice.controller_type;

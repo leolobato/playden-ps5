@@ -6,7 +6,7 @@
   "launch_entries": [
     {"id": "launch-1", "label": "Black Mesa", "executable": "bms.exe"}
   ],
-  "arguments": "-steam -disabledxvk {resolution}",
+  "arguments": "-steam -disabledxvk {resolution} -oldgameui",
   "resolution_arguments": "-w {w} -h {h}",
   "dll_overrides": "d3d8,d3d9,d3d10core,d3d11,dxgi=n",
   "architecture": "pe32",
@@ -14,9 +14,7 @@
   "prefix": "game",
   "graphics": "dxvk",
   "defaults": {
-    "steam_features": "emulate",
-    "steam_input": "on",
-    "extra_arguments": "-oldgameui"
+    "steam_features": "emulate"
   },
   "locked": []
 }
