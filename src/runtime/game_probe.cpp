@@ -804,15 +804,25 @@ bool RenpyLayout(const fs::path& root, const std::string& folder, const std::vec
   return Find(Entries(above == std::string::npos ? root : root / lib.substr(0, above)), "renpy", true).has_value();
 }
 
-// MonoGame's DesktopGL build: MonoGame.Framework.dll with SDL2.dll beside it, which it draws through with OpenGL
-// (Stardew Valley, a .NET 6 app host whose program names nothing of the framework). The WindowsDX build ships the same
-// MonoGame.Framework.dll with SharpDX for Direct3D 11, so a SharpDX library beside it keeps DXVK.
-bool MonoGameDesktopGL(const std::vector<std::pair<std::string, bool>>& here) {
-  if (!Find(here, "monogame.framework.dll", false) || !Find(here, "sdl2.dll", false)) return false;
-  return std::none_of(here.begin(), here.end(), [](const auto& entry) {
-    const auto lower = Lower(entry.first);
-    return !entry.second && lower.rfind("sharpdx", 0) == 0 && EndsWith(lower, ".dll");
-  });
+// MonoGame's WindowsDX build: MonoGame.Framework.dll with SharpDX's Direct3D 11 library beside it, which it draws
+// through (Star Singularity, #1521). Another SharpDX library alone says nothing about drawing: TowerFall, an XNA game,
+// ships SharpDX.DirectInput.dll.
+bool MonoGameWindowsDX(const std::vector<std::pair<std::string, bool>>& here) {
+  return Find(here, "monogame.framework.dll", false) && Find(here, "sharpdx.direct3d11.dll", false);
+}
+
+// MonoGame's DesktopGL build: MonoGame.Framework.dll with SDL2.dll, which it draws through with OpenGL (Stardew Valley,
+// a .NET 6 app host whose program names nothing of the framework). SDL2.dll is beside it, or in the x64 or x86 folder
+// MonoGame loads it from by the process's architecture (Quaver, #1607). A 32-bit .NET program may run as either.
+bool MonoGameDesktopGL(const fs::path& directory, const std::vector<std::pair<std::string, bool>>& here,
+                       const GameProbe& probe) {
+  if (!Find(here, "monogame.framework.dll", false) || MonoGameWindowsDX(here)) return false;
+  if (Find(here, "sdl2.dll", false)) return true;
+  const auto in = [&](const char* folder) {
+    const auto name = Find(here, folder, true);
+    return name && Find(Entries(directory / *name), "sdl2.dll", false);
+  };
+  return ((probe.x64 || probe.dotnet) && in("x64")) || (!probe.x64 && in("x86"));
 }
 
 // Godot's pack reader (core/io/file_access_pack.cpp), read back from a positioned file: a chunk at a time, so a
@@ -1242,11 +1252,20 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
     probe.engine = "idtech3";  // Quake III Arena's engine and its heirs: data in .pk3 files one folder down
   } else if (RenpyLayout(root, folder, here)) {
     probe.engine = "renpy";  // Ren'Py draws with OpenGL through SDL, which its Python loads at run time
-  } else if (marked_engine.empty() && MonoGameDesktopGL(here)) {
+  } else if (marked_engine.empty() && !probe.imports_graphics && MonoGameDesktopGL(root / folder, here, probe)) {
     // A .NET Framework program that names XNA's parts stays "xna": it is the game, not a .NET launcher.
     probe.engine = "monogame";
+  } else if (marked_engine.empty() && probe.dotnet && !probe.imports_graphics && Find(here, "fna.dll", false)) {
+    // FNA is XNA's reimplementation. A program that leaves the game to a library of its own names nothing of it
+    // (Amorous.Game.Windows.exe, whose game is in Amorous.Game.dll, #1564).
+    probe.engine = "xna";
+    probe.xna_from_folder = true;
   } else {
     probe.engine = marked_engine;
+    if (marked_engine == "xna" && MonoGameWindowsDX(here)) {
+      probe.monogame_directx = true;
+      probe.apis.insert("d3d11");
+    }
   }
   if (probe.engine != "unreal") probe.unreal5 = false;  // the mark only means Unreal 5 in an Unreal game
   if (probe.unreal5 && read_packages) {
@@ -1292,8 +1311,9 @@ int DefaultsRevision(std::string_view engine) {
   engine = engine.substr(0, engine.find_first_of(", "));
   if (engine == "nwjs") return 2;  // 1: low-end device mode and a larger V8 heap. 2: low-end device mode gone
   // 1: XNA's name alone no longer makes a .NET launcher the game (Borderlands 2). 2: the profile turns Wine's d3d11 off
-  // (ProfileDllOverrides), so an XNA game set up before is published again.
-  if (engine == "xna") return 2;
+  // (ProfileDllOverrides), so an XNA game set up before is published again. 3: MonoGame's WindowsDX build, which names
+  // XNA's parts too, gets DXVK (Star Singularity, #1521).
+  if (engine == "xna") return 3;
   // 1: Unreal needs Unreal's own folders beside Engine (UnrealLayout), so a game set up before is read again: another
   // engine's root program beside an "engine" folder (Cyberpunk 2077's REDprelauncher.exe, #1163) is not Unreal's.
   // 2 (Unreal 5): one cooked with Shader Model 5 only on vkd3d-proton starts without -dx12, on the renderer its
@@ -1309,7 +1329,9 @@ int DefaultsRevision(std::string_view engine) {
   // so a game set up before with no engine is read once more for it. 3: MonoGame's DesktopGL build is detected (Stardew
   // Valley, #1224); a game set up at 2 (Ren'Py's) had no engine either, so it is read once more for MonoGame. 4: ScummVM
   // is detected by its program (Myst: Masterpiece Edition, #440), so one set up at 3 is read once more for it.
-  if (engine == "unknown") return 4;
+  // 5: MonoGame's DesktopGL build with SDL2.dll in an x64 or x86 folder (Quaver, #1607), and a .NET program with FNA.dll
+  // beside it (Amorous, #1564).
+  if (engine == "unknown") return 5;
   return 0;
 }
 
@@ -1382,7 +1404,9 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
   } else if (probe.engine == "xna") {
     // Automatic graphics leave FNA without a GL pixel format ("No matching GL pixel format available").
     // Wine Mono's FNA3D would still pick Wine's Direct3D 11: the profile turns it off (ProfileDllOverrides).
-    out.graphics = "opengl";
+    // MonoGame's WindowsDX build draws with Direct3D 11 only: without d3d11.dll it stops at "Failed to create graphics
+    // device!" (Star Singularity, #1521), and under DXVK it draws (Rogue Heroes, #706).
+    out.graphics = probe.monogame_directx ? "dxvk" : "opengl";
   } else if (probe.engine == "love" || probe.engine == "sil" || probe.engine == "java" || probe.engine == "renpy" ||
              probe.engine == "monogame" || probe.engine == "scummvm") {
     // SIL (FTL) draws with OpenGL though its program also names Direct3D 11; under DXVK it

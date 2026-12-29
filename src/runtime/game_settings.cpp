@@ -3555,7 +3555,8 @@ std::string WhyStartsTheGameOnly(const std::string& program, const GameProbe& pr
   // program there (ENSLAVED, #934; Takedown: Red Sabre, #598).
   for (const char* word : {"unreallightmass", "swarmagent", "shadercompileworker"})
     if (name.find(word) != std::string::npos) return "build-tool";
-  if (probe.dotnet && !probe.imports_graphics) return probe.engine != "xna" ? "dotnet-launcher" : "";
+  if (probe.dotnet && !probe.imports_graphics)
+    return probe.engine != "xna" || probe.xna_from_folder ? "dotnet-launcher" : "";
   if (!probe.apis.empty() || !probe.engine.empty()) return "";
   // A web page in front of the game, which it starts as a child process (Fahrenheit Remastered's Aspyr launcher).
   if (probe.web_view) return "web-view";
@@ -4203,13 +4204,14 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
   // game (Fahrenheit Remastered's Aspyr launcher, #1197), so it's read once for the game's own program to start
   // first. Ren'Py's games had no engine either (DefaultsRevision 2: Roadwarden, #960): one takes Ren'Py's defaults, and
   // MonoGame's DesktopGL build its own (DefaultsRevision 3: Stardew Valley, #1224), and ScummVM its own (DefaultsRevision
-  // 4: Myst: Masterpiece Edition, #440). Any other keeps what it was set up with and takes the
-  // revision.
+  // 4: Myst: Masterpiece Edition, #440), and a .NET program beside FNA.dll XNA's (DefaultsRevision 5: Amorous, #1564).
+  // Any other keeps what it was set up with and takes the revision.
   std::optional<GameProbe> probed;
   if (!current && engine == "unknown") {
     probed = ProbeGame(install_root, *on_disk);
     if (recipe->defaults_revision < 1 && StartGameProgramFirst(install_root, *on_disk, *probed, kit, recipe)) return true;
-    if (probed->engine != "renpy" && probed->engine != "monogame" && probed->engine != "scummvm") {
+    if (probed->engine != "renpy" && probed->engine != "monogame" && probed->engine != "scummvm" &&
+        probed->engine != "xna") {
       recipe->defaults_revision = DefaultsRevision(recipe->detected);
       current = moved = true;
     }
@@ -4300,7 +4302,7 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
     }
     // Unreal's detection narrowed (DefaultsRevision 1): a program taken for Unreal's only for an "engine" folder beside
     // it (Cyberpunk 2077, #1163) takes the defaults its own files give, without -dx11. A game with no engine gets here
-    // only as Ren'Py, MonoGame or ScummVM, which takes its defaults.
+    // only as Ren'Py, MonoGame, ScummVM or XNA, which takes its defaults.
     if (engine != "unreal" && engine != "unreal5" && engine != "unknown") return moved;
   }
   *recipe = std::move(refreshed);

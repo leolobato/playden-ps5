@@ -32,6 +32,11 @@ struct GameProbe {
   // program (C++/CLI: Unreal 3's ENSLAVED.exe) is .NET and imports Direct3D itself; a .NET launcher imports only
   // mscoree.dll.
   bool imports_graphics = false;
+  // An "xna" game that is MonoGame's WindowsDX build: it names XNA's parts, but draws with Direct3D 11 through SharpDX.
+  bool monogame_directx = false;
+  // "xna" only because FNA.dll sits beside the program, which names nothing of XNA itself: it may be the game or a .NET
+  // launcher in front of it.
+  bool xna_from_folder = false;
   bool steam_stub = false;  // SteamStub DRM: the entry point is in a ".bind" section
   bool steam_stub_supported = false;  // ...in a variant Playden unpacks (runtime/steam_stub.h)
   std::string steam_stub_detail;      // for logs: the variant, or why it is not unpacked

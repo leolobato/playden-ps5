@@ -1416,6 +1416,16 @@ int main(int argc, char** argv) {
     CHECK(profile.text.find("\ndll_overrides = d3d11=d;d3d9=n\n") != std::string::npos);
     CHECK(settings.dll_overrides == "d3d9=n" && settings.values.at("dll_overrides").value == "d3d9=n");
     CHECK(BuildCommunityRecipe(xna, settings, playden::GameRef::Steam(220), "XNA").recipe.dll_overrides == "d3d9=n");
+    // MonoGame's WindowsDX build, detected as XNA on DXVK, keeps its Direct3D 11 (Star Singularity, #1521).
+    auto directx = xna;
+    directx.detected = "xna,d3d11 graphics=dxvk";
+    directx.graphics = "dxvk";
+    directx.id = "steam-808800-auto";
+    directx.dll_overrides.clear();
+    CHECK(BuildEffectiveSettings(directx, nullptr, {}, zink, &settings, &error));
+    CHECK(RenderProsperoProfile(directx, settings, target, &profile, &reason));
+    CHECK(profile.text.find("d3d11=d") == std::string::npos);
+    CHECK(profile.text.find(std::string("\ndll_overrides = ") + kDxvkOverrides + "\n") != std::string::npos);
     // Detected as plain "xna" too (a community recipe), and the player's added overrides follow it.
     xna.detected = "xna";
     CHECK(BuildEffectiveSettings(xna, nullptr, {{"library_overrides", "xinput1_3=n"}}, zink, &settings, &error));

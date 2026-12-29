@@ -972,12 +972,83 @@ int main() {
     CHECK(defaults.graphics == "dxvk" && defaults.summary == "unknown graphics=dxvk");
     // Without SDL2.dll it is no DesktopGL build either.
     fs::remove(root / "SharpDX.Direct3D11.dll");
+    // SharpDX for the controller alone draws nothing.
+    Touch(root / "SharpDX.dll");
+    Touch(root / "SharpDX.XInput.dll");
+    CHECK(ProbeGame(root.string(), "Stardew Valley.exe").engine == "monogame");
     fs::remove(root / "SDL2.dll");
     CHECK(ProbeGame(root.string(), "Stardew Valley.exe").engine.empty());
     // A .NET Framework program that names XNA's parts stays XNA's, beside the same DesktopGL files: it is the game.
     Touch(root / "SDL2.dll");
     WritePe(root / "Game.exe", {false, {"mscoree.dll"}, true, false, "Microsoft.Xna.Framework GraphicsDeviceManager"});
     CHECK(ProbeGame(root.string(), "Game.exe").engine == "xna");
+  }
+  {  // MonoGame DesktopGL with SDL2.dll in the folder of the process's architecture (Quaver, #1607).
+    const auto root = fresh();
+    WritePe(root / "Quaver.exe", {true, {"KERNEL32.dll"}});
+    Touch(root / "Quaver.dll");
+    Touch(root / "MonoGame.Framework.dll");
+    CHECK(ProbeGame(root.string(), "Quaver.exe").engine.empty());
+    fs::create_directories(root / "x64");
+    Touch(root / "x64/soft_oal.dll");
+    CHECK(ProbeGame(root.string(), "Quaver.exe").engine.empty());
+    Touch(root / "x64/SDL2.dll");
+    CHECK(DefaultsFor(ProbeGame(root.string(), "Quaver.exe")).summary == "monogame graphics=opengl");
+    // A native program beside it that imports Direct3D itself draws with that.
+    WritePe(root / "Editor.exe", {true, {"d3d11.dll", "KERNEL32.dll"}});
+    CHECK(DefaultsFor(ProbeGame(root.string(), "Editor.exe")).graphics == "dxvk");
+    // A 32-bit .NET program may run as 64-bit; a 32-bit native one can't load the 64-bit SDL2.dll, nor the reverse.
+    WritePe(root / "Any.exe", {false, {"mscoree.dll"}, true});
+    WritePe(root / "Quaver32.exe", {false, {"KERNEL32.dll"}});
+    CHECK(ProbeGame(root.string(), "Any.exe").engine == "monogame");
+    CHECK(ProbeGame(root.string(), "Quaver32.exe").engine.empty());
+    fs::rename(root / "x64", root / "x86");
+    CHECK(ProbeGame(root.string(), "Any.exe").engine == "monogame");
+    CHECK(ProbeGame(root.string(), "Quaver32.exe").engine == "monogame");
+    CHECK(ProbeGame(root.string(), "Quaver.exe").engine.empty());
+    // The same folder without MonoGame is some other SDL game's.
+    fs::remove(root / "MonoGame.Framework.dll");
+    CHECK(ProbeGame(root.string(), "Quaver.exe").engine.empty());
+  }
+  {  // MonoGame's WindowsDX build whose program names XNA's parts (Star Singularity, #1521): it draws with Direct3D 11
+    // only, so it gets DXVK, and it is still the game rather than a .NET launcher.
+    const auto root = fresh();
+    WritePe(root / "StarSingularity.exe",
+            {false, {"mscoree.dll"}, true, false, "Microsoft.Xna.Framework.Graphics GraphicsDeviceManager"});
+    Touch(root / "MonoGame.Framework.dll");
+    Touch(root / "SharpDX.dll");
+    Touch(root / "SharpDX.Direct3D11.dll");
+    Touch(root / "SharpDX.DXGI.dll");
+    Touch(root / "SharpDX.XAudio2.dll");
+    RuntimeAbilities mono;
+    mono.wine_mono = true;
+    const auto defaults = DefaultsFor(ProbeGame(root.string(), "StarSingularity.exe"), mono);
+    CHECK(defaults.graphics == "dxvk" && defaults.summary == "xna,d3d11 graphics=dxvk");
+    CHECK(DetectedLabel(defaults.summary) == "XNA \xC2\xB7 Direct3D 11");
+    // TowerFall is an XNA game that reads controllers through SharpDX, without MonoGame: OpenGL, as before (#1151).
+    const auto towerfall = fresh();
+    WritePe(towerfall / "TowerFall.exe", {false, {"mscoree.dll"}, true, false, "Microsoft.Xna.Framework.Game"});
+    Touch(towerfall / "SharpDX.dll");
+    Touch(towerfall / "SharpDX.DirectInput.dll");
+    CHECK(DefaultsFor(ProbeGame(towerfall.string(), "TowerFall.exe"), mono).summary == "xna graphics=opengl");
+  }
+  {  // FNA beside a .NET program that names nothing of XNA (Amorous, #1564: its game is in Amorous.Game.dll).
+    const auto root = fresh();
+    WritePe(root / "Amorous.Game.Windows.exe", {false, {"mscoree.dll"}, true});
+    Touch(root / "Amorous.Game.dll");
+    RuntimeAbilities mono;
+    mono.wine_mono = true;
+    CHECK(DefaultsFor(ProbeGame(root.string(), "Amorous.Game.Windows.exe"), mono).summary == "unknown graphics=dxvk");
+    Touch(root / "FNA.dll");
+    fs::create_directories(root / "x64");
+    Touch(root / "x64/SDL2.dll");
+    const auto defaults = DefaultsFor(ProbeGame(root.string(), "Amorous.Game.Windows.exe"), mono);
+    CHECK(defaults.graphics == "opengl" && defaults.summary == "xna graphics=opengl");
+    // A native program beside it is not .NET's, and one that imports a graphics library draws with that.
+    WritePe(root / "Native.exe", {false, {"KERNEL32.dll"}});
+    CHECK(ProbeGame(root.string(), "Native.exe").engine.empty());
+    WritePe(root / "Mixed.exe", {false, {"mscoree.dll", "d3d9.dll"}, true});
+    CHECK(DefaultsFor(ProbeGame(root.string(), "Mixed.exe"), mono).graphics == "dxvk");
   }
   {  // SIL (FTL): OpenGL, though the program also imports Direct3D 11; known by its settings names.
     const auto root = fresh();
@@ -1104,8 +1175,8 @@ int main() {
     plain.defaults.erase("cpu");
     plain.detected = "unknown graphics=auto";
     plain.launch_entries.front().executable = "Plain.exe";
-    // It takes "unknown"'s revision 4 once (no launcher in front of it, no Ren'Py, MonoGame or ScummVM), and nothing else.
-    CHECK(RefreshRecipeDefaults(root.string(), kit, &plain) && !plain.defaults.count("cpu") && plain.defaults_revision == 4);
+    // It takes "unknown"'s revision 5 once (no launcher in front of it, no Ren'Py, MonoGame, ScummVM or FNA), and nothing else.
+    CHECK(RefreshRecipeDefaults(root.string(), kit, &plain) && !plain.defaults.count("cpu") && plain.defaults_revision == 5);
     CHECK(!RefreshRecipeDefaults(root.string(), kit, &plain));
     auto x64 = plain;
     x64.launch_entries.front().executable = "falloutwHR.exe";
@@ -2206,7 +2277,7 @@ int main() {
       old.arguments.clear();
       old.detected = "xna graphics=opengl";
       old.defaults_revision = 0;
-      CHECK(DefaultsRevision("xna") == 2);
+      CHECK(DefaultsRevision("xna") == 3);
       CHECK(RefreshRecipeDefaults(bl2.string(), mono, &old));
       CHECK(old.id == recipe.id && old.launch_entries.size() == 2 &&
             old.launch_entries[0].executable == "Binaries/Win32/Borderlands2.exe" && old.launch_entries[0].id == "game" &&
@@ -2238,22 +2309,22 @@ int main() {
       chosen.defaults_revision = 0;
       CHECK(RefreshRecipeDefaults(bl2.string(), mono, &chosen));
       CHECK(chosen.launch_entries.size() == 1 && chosen.launch_entries[0].executable == "Binaries/Win32/Launcher.exe" &&
-            chosen.graphics == "opengl" && chosen.detected == "xna graphics=opengl" && chosen.defaults_revision == 2);
+            chosen.graphics == "opengl" && chosen.detected == "xna graphics=opengl" && chosen.defaults_revision == 3);
       CHECK(!RefreshRecipeDefaults(bl2.string(), mono, &chosen));
       // An XNA game set up before keeps its program and takes the new revision once.
       WritePe(bl2 / "Celeste.exe", {false, {"mscoree.dll"}, true, false, "Microsoft.Xna.Framework.Game"});
       CHECK(GenerateGameRecipe(504230, "Celeste", {{"", "", "Celeste.exe", "", ""}}, bl2.string(), &recipe, &reason, mono));
-      CHECK(recipe.defaults_revision == 2);
+      CHECK(recipe.defaults_revision == 3);
       auto celeste = recipe;
       celeste.defaults_revision = 0;
       CHECK(RefreshRecipeDefaults(bl2.string(), mono, &celeste));
       CHECK(celeste.launch_entries.size() == 1 && celeste.launch_entries[0].executable == "Celeste.exe" &&
-            celeste.graphics == "opengl" && celeste.defaults_revision == 2);
+            celeste.graphics == "opengl" && celeste.defaults_revision == 3);
       CHECK(!RefreshRecipeDefaults(bl2.string(), mono, &celeste));
       // One set up before its profile turned Wine's d3d11 off (revision 1) is published again once, as it was (#1140).
       celeste.defaults_revision = 1;
       CHECK(RefreshRecipeDefaults(bl2.string(), mono, &celeste));
-      CHECK(celeste.defaults_revision == 2 && celeste.graphics == "opengl" && celeste.arguments.empty() &&
+      CHECK(celeste.defaults_revision == 3 && celeste.graphics == "opengl" && celeste.arguments.empty() &&
             celeste.launch_entries.size() == 1 && celeste.launch_entries[0].executable == "Celeste.exe");
       CHECK(!RefreshRecipeDefaults(bl2.string(), mono, &celeste));
     }
@@ -2464,7 +2535,7 @@ int main() {
     // A copy set up before the web-view rule: Steam's launcher first, no engine, defaults revision 0. Its next Play
     // starts the game's own program and keeps Steam's after it; then it's left alone.
     const auto picked = recipe;
-    CHECK(DefaultsRevision("unknown graphics=auto") == 4);
+    CHECK(DefaultsRevision("unknown graphics=auto") == 5);
     CHECK(GenerateGameRecipe(312840, "Fahrenheit: Indigo Prophecy Remastered", {{"", "", "Fahrenheit.exe", "", ""}},
                              root.string(), &recipe, &reason, {}));
     auto old = recipe;
@@ -2485,7 +2556,7 @@ int main() {
     mine.detected = "unknown graphics=auto";
     mine.defaults_revision = 0;
     CHECK(RefreshRecipeDefaults(root.string(), {}, &mine));
-    CHECK(mine.launch_entries[0].executable == "Fahrenheit.exe" && mine.defaults_revision == 4 &&
+    CHECK(mine.launch_entries[0].executable == "Fahrenheit.exe" && mine.defaults_revision == 5 &&
           mine.detected == "unknown graphics=auto" && mine.graphics == picked.graphics);
     CHECK(!RefreshRecipeDefaults(root.string(), {}, &mine));
 
@@ -2513,12 +2584,12 @@ int main() {
     tool.arguments = "-old";
     CHECK(tool.detected.rfind("unknown", 0) == 0);
     CHECK(RefreshRecipeDefaults(widgets.string(), {}, &tool));
-    CHECK(tool.launch_entries[0].executable == "Tool.exe" && tool.arguments == "-old" && tool.defaults_revision == 4);
+    CHECK(tool.launch_entries[0].executable == "Tool.exe" && tool.arguments == "-old" && tool.defaults_revision == 5);
     CHECK(!RefreshRecipeDefaults(widgets.string(), {}, &tool));
-    // Set up at revision 1 to 3, it isn't read for a launcher again, and takes revision 4 the same way.
+    // Set up at revision 1 to 4, it isn't read for a launcher again, and takes revision 5 the same way.
     for (const int revision : {1, 2, 3}) {
       tool.defaults_revision = revision;
-      CHECK(RefreshRecipeDefaults(widgets.string(), {}, &tool) && tool.arguments == "-old" && tool.defaults_revision == 4);
+      CHECK(RefreshRecipeDefaults(widgets.string(), {}, &tool) && tool.arguments == "-old" && tool.defaults_revision == 5);
     }
   }
   {  // A Ren'Py game set up before Ren'Py was detected (Roadwarden, #960): no engine, DXVK. Its next Play takes OpenGL.
@@ -2531,7 +2602,7 @@ int main() {
     CHECK(GenerateGameRecipe(1155970, "Roadwarden", {{"", "", "Roadwarden.exe", "", ""}}, root.string(), &recipe,
                              &reason, {}));
     CHECK(recipe.graphics == "opengl" && recipe.detected == "renpy graphics=opengl" && recipe.defaults_revision == 0);
-    for (const int revision : {0, 1, 2, 3}) {
+    for (const int revision : {0, 1, 2, 3, 4}) {
       auto old = recipe;
       old.graphics = "dxvk";
       old.detected = "unknown graphics=dxvk";
@@ -2541,11 +2612,11 @@ int main() {
             old.launch_entries.size() == 1 && old.launch_entries[0].executable == "Roadwarden.exe");
       CHECK(!RefreshRecipeDefaults(root.string(), {}, &old));
     }
-    // Set up since revision 4 with no engine, it is left alone: the files said nothing then either.
+    // Set up since revision 5 with no engine, it is left alone: the files said nothing then either.
     auto current = recipe;
     current.graphics = "dxvk";
     current.detected = "unknown graphics=dxvk";
-    current.defaults_revision = 4;
+    current.defaults_revision = 5;
     CHECK(!RefreshRecipeDefaults(root.string(), {}, &current) && current.graphics == "dxvk");
   }
 
@@ -2578,7 +2649,7 @@ int main() {
   }
 
   {  // A ScummVM game set up before it was detected (Myst: Masterpiece Edition, #440): no engine, DXVK. Its next Play
-    // takes OpenGL, from any revision before 4.
+    // takes OpenGL, from any revision before 5.
     const auto root = fresh();
     WritePe(root / "scummvm.exe", {true, {"KERNEL32.dll", "SDL2.dll"}});
     GameRecipe recipe;
@@ -2590,7 +2661,7 @@ int main() {
                              root.string(), &recipe, &reason, {}));
     CHECK(recipe.graphics == "opengl" && recipe.detected == "scummvm graphics=opengl" && recipe.defaults_revision == 0 &&
           recipe.launch_entries.size() == 2);
-    for (const int revision : {0, 1, 2, 3}) {
+    for (const int revision : {0, 1, 2, 3, 4}) {
       auto old = recipe;
       old.graphics = "dxvk";
       old.detected = "unknown graphics=dxvk";
@@ -2615,7 +2686,7 @@ int main() {
                              &reason, {}));
     CHECK(recipe.graphics == "opengl" && recipe.detected == "monogame graphics=opengl" &&
           recipe.defaults_revision == 0);
-    for (const int revision : {0, 1, 2, 3}) {
+    for (const int revision : {0, 1, 2, 3, 4}) {
       auto old = recipe;
       old.graphics = "dxvk";
       old.detected = "unknown graphics=dxvk";
@@ -2625,6 +2696,67 @@ int main() {
             old.launch_entries.size() == 1 && old.launch_entries[0].executable == "Stardew Valley.exe");
       CHECK(!RefreshRecipeDefaults(root.string(), {}, &old));
     }
+  }
+
+  {  // .NET games set up with the wrong graphics take the right one at their next Play, once: Quaver (#1607) and Amorous
+    // (#1564), which had no engine and DXVK, and Star Singularity (#1521), taken for XNA and given OpenGL.
+    KitCapabilities mono;
+    mono.wine_mono = true;
+    struct Case {
+      const char* program;
+      PeSpec pe;
+      std::vector<const char*> files;
+      const char* before;
+      int revisions;
+      const char* graphics;
+      const char* detected;
+    };
+    const std::vector<Case> cases = {
+        {"Quaver.exe", {true, {"KERNEL32.dll"}}, {"MonoGame.Framework.dll", "x64/SDL2.dll"}, "unknown graphics=dxvk", 5,
+         "opengl", "monogame graphics=opengl"},
+        {"Amorous.Game.Windows.exe", {false, {"mscoree.dll"}, true}, {"FNA.dll", "x64/SDL2.dll"}, "unknown graphics=dxvk",
+         5, "opengl", "xna graphics=opengl"},
+        {"StarSingularity.exe", {false, {"mscoree.dll"}, true, false, "GraphicsDeviceManager"},
+         {"MonoGame.Framework.dll", "SharpDX.dll", "SharpDX.Direct3D11.dll"}, "xna graphics=opengl", 3, "dxvk",
+         "xna,d3d11 graphics=dxvk"}};
+    for (const auto& game : cases) {
+      const auto root = fresh();
+      WritePe(root / game.program, game.pe);
+      fs::create_directories(root / "x64");
+      for (const char* file : game.files) Touch(root / file);
+      GameRecipe recipe;
+      std::string reason;
+      CHECK(GenerateGameRecipe(980610, "Game", {{"", "", game.program, "", ""}}, root.string(), &recipe, &reason, mono));
+      CHECK(recipe.graphics == game.graphics && recipe.detected == game.detected);
+      for (int revision = 0; revision < game.revisions; ++revision) {
+        auto old = recipe;
+        old.graphics = recipe.graphics == "dxvk" ? "opengl" : "dxvk";
+        old.detected = game.before;
+        old.defaults_revision = revision;
+        CHECK(RefreshRecipeDefaults(root.string(), mono, &old));
+        CHECK(old.graphics == game.graphics && old.detected == game.detected &&
+              old.defaults_revision == DefaultsRevision(game.detected) && old.launch_entries.size() == 1 &&
+              old.launch_entries[0].executable == game.program && old.launch_entries[0].id == "launch-1");
+        CHECK(!RefreshRecipeDefaults(root.string(), mono, &old));
+      }
+    }
+    // A .NET launcher beside FNA.dll that names nothing of XNA is still a launcher: a game that draws starts instead.
+    const auto root = fresh();
+    WritePe(root / "Start.exe", {false, {"mscoree.dll"}, true});
+    WritePe(root / "Game.exe", {false, {"d3d9.dll", "KERNEL32.dll"}});
+    Touch(root / "FNA.dll");
+    GameRecipe recipe;
+    std::string reason;
+    CHECK(GenerateGameRecipe(980611, "Game", {{"", "", "Start.exe", "", ""}}, root.string(), &recipe, &reason, mono));
+    CHECK(recipe.launch_entries[0].executable == "Game.exe" && recipe.graphics == "dxvk");
+    // A MonoGame WindowsDX game that names XNA is the game, though a larger program that draws sits beside it.
+    const auto directx = fresh();
+    WritePe(directx / "Game.exe", {false, {"mscoree.dll"}, true, false, "GraphicsDeviceManager"});
+    WritePe(directx / "Editor.exe", {false, {"d3d9.dll", "KERNEL32.dll"}});
+    Touch(directx / "MonoGame.Framework.dll");
+    Touch(directx / "SharpDX.Direct3D11.dll");
+    CHECK(GenerateGameRecipe(980612, "Game", {{"", "", "Game.exe", "", ""}}, directx.string(), &recipe, &reason, mono));
+    CHECK(recipe.launch_entries[0].executable == "Game.exe" && recipe.launch_entries[0].id == "launch-1");
   }
 
   {  // A GoldSrc game generated now carries its controls; one set up before GoldSrc was detected (Counter-Strike, #739,
@@ -2650,10 +2782,10 @@ int main() {
           old.defaults.at("controller_layout") == GoldSrcControllerLayout() && old.graphics == "opengl" &&
           old.launch_entries.size() == 1 && old.launch_entries[0].arguments == recipe.launch_entries[0].arguments);
     CHECK(!RefreshRecipeDefaults(root.string(), {}, &old));
-    // From "unknown" (revision 4) it takes GoldSrc's revision.
+    // From "unknown" (revision 5) it takes GoldSrc's revision.
     auto unknown = old;
     unknown.detected = "unknown graphics=opengl";
-    unknown.defaults_revision = 4;
+    unknown.defaults_revision = 5;
     unknown.defaults.erase("controller");
     unknown.defaults.erase("controller_layout");
     CHECK(RefreshRecipeDefaults(root.string(), {}, &unknown));
