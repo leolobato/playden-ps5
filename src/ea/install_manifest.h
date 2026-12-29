@@ -113,13 +113,15 @@ struct TouchupRegistry {
 };
 TouchupRegistry TouchupRegistryFor(const InstallManifest& manifest, std::string_view locale,
                                    std::string_view windows_folder);
-// Whether the game learns its language from the registry Playden writes (TouchupRegistryFor has a key).
+// Whether the manifest itself names the registry key the game learns its language from (TouchupRegistryFor has a key).
+// False for a game whose key is only in Touchup.dat, though Playden writes that one too: a build is planned from its
+// manifest alone, so InstallSelection still takes the English files for it.
 bool TellsLocale(const InstallManifest& manifest);
 
 // The files an install in `locale` takes, as the EA app installs them: the locale's own and the common ones. A game
-// Playden can't tell its language (TellsLocale false) may start in English whatever was installed, and some keep their
-// English videos or voices only in the English locale's files (Dead Space 2): it takes the English version's files
-// too when `locale` isn't English (Dead Space 2 +0.8 GB in French).
+// whose manifest names no registry key (TellsLocale false) may start in English whatever was installed, and some keep
+// their English videos or voices only in the English locale's files (Dead Space 2): it takes the English version's
+// files too when `locale` isn't that version's (EnglishLocale; Dead Space 2 +0.8 GB in French).
 class InstallSelection {
  public:
   InstallSelection(const InstallManifest& manifest, std::string_view locale);
