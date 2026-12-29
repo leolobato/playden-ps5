@@ -539,6 +539,9 @@ class Render::Impl
         case Route::SaveDetails:
             draw_save_details(route_view, state);
             break;
+        case Route::Trophies:
+            draw_trophies(scene, route_view, state);
+            break;
         case Route::ManageGames:
             draw_manage_games(route_view, state);
             break;
@@ -3814,6 +3817,261 @@ class Render::Impl
         return std::string(text);
     }
 
+    static gfx::Color trophy_grade_color(char grade)
+    {
+        switch (grade)
+        {
+        case 'P': return gfx::Color::rgb(0xB8D8FF);
+        case 'G': return gfx::Color::rgb(0xF2C94C);
+        case 'S': return gfx::Color::rgb(0xCFD6E0);
+        default:  return gfx::Color::rgb(0xD68F5E);
+        }
+    }
+
+    static const char *trophy_grade_label(char grade)
+    {
+        switch (grade)
+        {
+        case 'P': return "PLATINUM";
+        case 'G': return "GOLD";
+        case 'S': return "SILVER";
+        default:  return "BRONZE";
+        }
+    }
+
+    void draw_trophies(ui::Canvas &canvas, const ViewData &view, const State &state)
+    {
+        const GameId id = state.navigation.trophies_id.valid()
+            ? state.navigation.trophies_id
+            : state.navigation.detail_id.value_or(state.navigation.selected_game_id);
+        const Game *game = game_by_id(state, id);
+
+        // Soft top banner with the game's hero or accent colour.
+        const gfx::Rect banner{0.0F, 0.0F, kWidth, 320.0F};
+        const bool live_art = !state.simulation_mode && live_artwork_ && LiveStoreArt(state, id);
+        std::uint32_t hero_w = 0, hero_h = 0;
+        const std::uint32_t hero_tex = live_art
+            ? store_texture(id, game != nullptr ? HeroUrl(*game) : HeroUrl(id), &hero_w, &hero_h) : 0;
+        if (hero_tex != 0 && hero_w > 0 && hero_h > 0)
+        {
+            scene_.push_clip(banner);
+            scene_.push_opacity(0.35F);
+            scene_.image(hero_tex, HeroPicture(banner, hero_w, hero_h, 0.45F), gfx::kFullUv, kText);
+            scene_.pop_opacity();
+            scene_.pop_clip();
+            scene_.gradient_rect(banner, 0.0F, kBackground.with_alpha(0.35F), kBackground);
+        }
+        else
+        {
+            scene_.gradient_rect(banner, 0.0F, id_color(id), kBackground);
+        }
+
+        // Back button over the header.
+        ui::draw_button(scene_, fonts_, ui::GlyphStyle::mono(kText, kBackground), ui::Button::circle, kSafeX, 74.0F, 36.0F);
+        ui::text(scene_, fonts_.semibold, "Back", kSafeX + 48.0F, 82.0F, 22.0F, kText);
+
+        // Cover art + title + summary bar.
+        save_art(state, id, {kSafeX, 134.0F, 108.0F, 162.0F});
+        const float header_x = kSafeX + 136.0F;
+        const float right_edge = 1824.0F;
+        const float header_w = right_edge - header_x;
+        dynamic_text(view.title, header_x, 192.0F, 52.0F, kText, header_w - 220.0F);
+
+        const auto trophies_it = state.trophies.find(id);
+        const std::vector<LiveTrophyEntry> *entries =
+            trophies_it == state.trophies.end() ? nullptr : &trophies_it->second;
+
+        std::size_t earned_total = 0, total_count = 0;
+        std::size_t earned_p = 0, total_p = 0;
+        std::size_t earned_g = 0, total_g = 0;
+        std::size_t earned_s = 0, total_s = 0;
+        std::size_t earned_b = 0, total_b = 0;
+        if (entries != nullptr)
+        {
+            total_count = entries->size();
+            for (const auto &e : *entries)
+            {
+                if (e.unlocked) ++earned_total;
+                if (e.grade == 'P') { ++total_p; if (e.unlocked) ++earned_p; }
+                else if (e.grade == 'G') { ++total_g; if (e.unlocked) ++earned_g; }
+                else if (e.grade == 'S') { ++total_s; if (e.unlocked) ++earned_s; }
+                else { ++total_b; if (e.unlocked) ++earned_b; }
+            }
+        }
+        const float frac = total_count == 0 ? 0.0F : static_cast<float>(earned_total) / static_cast<float>(total_count);
+
+        // Subtitle ("26 of 48 earned · 54%") at left, grade summary counters at right.
+        ui::text(scene_, fonts_.semibold, view.subtitle, header_x, 236.0F, 24.0F, kText.with_alpha(0.9F));
+        if (total_count > 0)
+        {
+            const struct { char grade; std::size_t earned; std::size_t total; } counts[] = {
+                {'B', earned_b, total_b},
+                {'S', earned_s, total_s},
+                {'G', earned_g, total_g},
+                {'P', earned_p, total_p},
+            };
+            float cx = right_edge;
+            for (const auto &c : counts)
+            {
+                if (c.total == 0) continue;
+                const std::string txt = std::to_string(c.earned) + "/" + std::to_string(c.total);
+                const float tw = fonts_.semibold.measure(txt, 21.0F);
+                ui::text(scene_, fonts_.semibold, txt, cx, 236.0F, 21.0F, kText, gfx::Align::right);
+                scene_.circle(cx - tw - 14.0F, 229.0F, 6.5F, trophy_grade_color(c.grade));
+                cx -= tw + 40.0F;
+            }
+        }
+
+        // Progress bar across the header width.
+        ui::ProgressBar bar;
+        bar.style.theme = theme_;
+        bar.style.height = 10.0F;
+        bar.style.placement = ui::LabelPlacement::none;
+        bar.style.status = (total_count > 0 && earned_total == total_count) ? ui::Status::success : ui::Status::accent;
+        bar.style.finish_flash = false;
+        bar.set_bounds({header_x, 264.0F, header_w, 10.0F});
+        bar.set_value(std::clamp(frac, 0.0F, 1.0F), true);
+        bar.draw(canvas);
+
+        // Empty state.
+        if (entries == nullptr || entries->empty())
+        {
+            ui::text(scene_, fonts_.regular, "No achievements available for this game.", kSafeX, 380.0F, 26.0F, kSecondary);
+            return;
+        }
+
+        // Scrollable list of trophies with viewport culling for badge textures.
+        const int focused_index = std::clamp(view.focused_row, 0, static_cast<int>(view.rows.size()) - 1);
+        constexpr float list_top = 324.0F;
+        constexpr float card_h = 94.0F;
+        constexpr float pitch = 104.0F;
+        constexpr float viewport = 6.0F * pitch;  // 624 px -> bottom 948 px, clear of footer
+        const float total_h = view.rows.empty() ? 0.0F : static_cast<float>(view.rows.size()) * pitch - (pitch - card_h);
+        const float scroll_offset = list_scroll(
+            "trophies",
+            static_cast<float>(focused_index) * pitch,
+            static_cast<float>(focused_index) * pitch + card_h,
+            viewport,
+            total_h,
+            state.reduced_motion);
+
+        scene_.push_clip({0.0F, list_top - 10.0F, kWidth, viewport + 20.0F});
+        for (std::size_t index = 0; index < view.rows.size(); ++index)
+        {
+            const float y = list_top + static_cast<float>(index) * pitch - scroll_offset;
+            if (y + card_h < list_top - 10.0F || y > list_top + viewport + 10.0F)
+                continue;
+
+            const ViewRow &row = view.rows[index];
+            const LiveTrophyEntry *entry = index < entries->size() ? &(*entries)[index] : nullptr;
+            const char grade = entry != nullptr ? entry->grade : 'B';
+            const bool unlocked = entry != nullptr ? entry->unlocked : row.selected;
+            const bool masked = entry != nullptr && entry->hidden && !entry->unlocked &&
+                                !state.navigation.trophies_reveal_all &&
+                                !state.navigation.trophies_revealed.contains(entry->id);
+            const gfx::Color grade_color = trophy_grade_color(grade);
+            const bool focused = static_cast<int>(index) == focused_index && route_focus_;
+            if (focused)
+                stats_.focused_control_key = row.key;
+            const float amount = control_focus("trophy-" + row.key, focused);
+
+            const gfx::Rect box{kSafeX, y, right_edge - kSafeX, card_h};
+            focus_glow(scene_, box, amount);
+            scene_.rounded_rect(box, 10.0F, kPanel);
+            scene_.rounded_rect(box, 10.0F, kText.with_alpha(unlocked ? 0.07F : 0.025F));
+            if (unlocked)
+            {
+                scene_.rounded_rect({box.x + 2.0F, box.y + 12.0F, 5.0F, box.h - 24.0F}, 2.5F, grade_color);
+            }
+
+            // Left: real Steam badge (masked for hidden locked trophies to prevent spoilers).
+            const gfx::Rect badge_box{box.x + 18.0F, box.y + 13.0F, 68.0F, 68.0F};
+            scene_.rounded_rect(badge_box, 8.0F, kBackground.with_alpha(0.65F));
+            std::uint32_t badge_tex = 0;
+            if (!masked && !state.simulation_mode && live_artwork_ && entry != nullptr && !entry->icon_url.empty())
+            {
+                badge_tex = store_texture(id, entry->icon_url);
+            }
+            if (badge_tex != 0)
+            {
+                if (!unlocked) scene_.push_opacity(0.40F);
+                scene_.image(badge_tex, badge_box.inset(2.0F), gfx::kFullUv, kText);
+                if (!unlocked) scene_.pop_opacity();
+            }
+            else if (masked)
+            {
+                scene_.circle(badge_box.cx(), badge_box.cy(), 22.0F, kText.with_alpha(0.08F));
+                ui::text(scene_, fonts_.display, "?", badge_box.cx(), badge_box.cy() + 10.0F, 28.0F,
+                         kSecondary, gfx::Align::center);
+            }
+            else
+            {
+                // Clean metallic grade emblem while badge loads or for Platinum.
+                const float r = 22.0F;
+                scene_.circle(badge_box.cx(), badge_box.cy(), r, grade_color.with_alpha(unlocked ? 0.25F : 0.10F));
+                if (grade == 'P')
+                    scene_.star(badge_box.cx(), badge_box.cy(), 13.0F, grade_color.with_alpha(unlocked ? 1.0F : 0.45F));
+                else
+                {
+                    const char letter[2] = {grade, '\0'};
+                    ui::text(scene_, fonts_.display, letter, badge_box.cx(), badge_box.cy() + 9.0F, 24.0F,
+                             grade_color.with_alpha(unlocked ? 1.0F : 0.45F), gfx::Align::center);
+                }
+            }
+            scene_.bordered_rect(badge_box, 8.0F, kBackground.with_alpha(0.0F), 1.5F,
+                                 grade_color.with_alpha(unlocked ? 0.55F : 0.16F));
+
+            // Middle: localized trophy title & description.
+            const float text_x = box.x + 104.0F;
+            const float right_col_w = 270.0F;
+            const float text_w = box.w - 104.0F - right_col_w - 24.0F;
+            const ui::FontRef &title_face = font_for(row.title, fonts_.display);
+            ui::text(scene_, title_face, fit(title_face, row.title, 26.0F, text_w), text_x, box.y + 40.0F, 26.0F,
+                     unlocked ? kText : kText.with_alpha(0.72F));
+            if (!row.subtitle.empty())
+            {
+                const ui::FontRef &desc_face = font_for(row.subtitle, fonts_.regular);
+                ui::text(scene_, desc_face, fit(desc_face, row.subtitle, 19.0F, text_w), text_x, box.y + 72.0F, 19.0F,
+                         unlocked ? kSecondary : kMuted);
+            }
+
+            // Right column: grade pill + unlock status on top, global rarity % underneath.
+            const float rx = box.x + box.w - 22.0F;
+            const std::string status_txt = unlocked ? "Earned" : "Locked";
+            const float status_w = fonts_.semibold.measure(status_txt, 18.0F);
+            ui::text(scene_, fonts_.semibold, status_txt, rx, box.y + 37.0F, 18.0F,
+                     unlocked ? kGreen : kMuted, gfx::Align::right);
+
+            const char *grade_txt = trophy_grade_label(grade);
+            const float pill_text_w = fonts_.semibold.measure(grade_txt, 13.0F);
+            const float pill_w = pill_text_w + 26.0F;
+            const gfx::Rect pill{rx - status_w - 14.0F - pill_w, box.y + 18.0F, pill_w, 24.0F};
+            scene_.rounded_rect(pill, 4.0F, grade_color.with_alpha(unlocked ? 0.18F : 0.08F));
+            scene_.circle(pill.x + 9.0F, pill.cy(), 3.5F, grade_color.with_alpha(unlocked ? 1.0F : 0.45F));
+            ui::text(scene_, fonts_.semibold, grade_txt, pill.x + 17.0F, pill.cy() + 5.0F, 13.0F,
+                     grade_color.with_alpha(unlocked ? 1.0F : 0.55F));
+
+            if (entry != nullptr && entry->global_percent >= 0.0)
+            {
+                char rarity_buf[48]{};
+                const char *tier = entry->global_percent < 5.0 ? "Ultra Rare"
+                                 : entry->global_percent < 15.0 ? "Very Rare"
+                                 : entry->global_percent < 35.0 ? "Rare" : "Common";
+                std::snprintf(rarity_buf, sizeof(rarity_buf), "%s \xC2\xB7 %.1f%%", tier, entry->global_percent);
+                ui::text(scene_, fonts_.regular, rarity_buf, rx, box.y + 71.0F, 18.0F,
+                         unlocked ? kSecondary : kMuted, gfx::Align::right);
+            }
+            else if (grade == 'P')
+            {
+                ui::text(scene_, fonts_.regular, "100% completion", rx, box.y + 71.0F, 18.0F,
+                         unlocked ? grade_color : kMuted, gfx::Align::right);
+            }
+
+            focus_ring(scene_, box, amount);
+        }
+        scene_.pop_clip();
+    }
+
     void draw_details(ui::Canvas &, const ViewData &view, const State &state)
     {
         const GameId id = state.navigation.detail_id.value_or(state.navigation.selected_game_id);
@@ -4465,7 +4723,8 @@ class Render::Impl
         if (view.surface != "home" && view.surface != "library" && view.surface != "downloads" &&
             view.surface != "settings" && view.surface != "details" && view.surface != "qr" &&
             view.surface != "publisher-qr" && view.surface != "startup" && view.surface != "session" && view.surface != "saves" &&
-            view.surface != "save-details" && view.surface != "manage-games" && view.surface != "friends")
+            view.surface != "save-details" && view.surface != "manage-games" && view.surface != "friends" &&
+            view.surface != "trophies")
             draw_sheet_overlay(view);
 
         // Live notifications wait behind dialogs (they also stop counting down there).

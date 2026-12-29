@@ -5,6 +5,7 @@
 #include "platform/ps5/native_coordinator.h"
 #include "platform/ps5/title_registry.h"
 #include "platform/ps5/title_runtime.h"
+#include "runtime/achievement_schema.h"
 #include "runtime/game_install.h"
 #include "runtime/game_settings.h"
 #include "runtime/install_service.h"
@@ -632,6 +633,12 @@ struct RuntimeSnapshot {
   std::vector<runtime::GameRecipe> generated_recipes;
   // Program choices per runtime number, from ScanPrograms and from preparation.
   std::map<std::uint32_t, RuntimeGameSetup> game_setups;
+  // Steam achievement lists loaded on demand for the in-app Trophies view (by Steam app ID).
+  // `trophies_serial` increments after every completed load (including failures recorded in
+  // `trophies_failed`) so the UI can distinguish a transient failure from a game with 0 trophies.
+  std::map<std::uint32_t, std::vector<runtime::SteamTrophyEntry>> trophies;
+  std::set<std::uint32_t> trophies_failed;
+  std::uint64_t trophies_serial = 0;
   // Removal: the game whose PS5 title is being removed now, the latest refusal or
   // failure per runtime number, and how many removal requests the worker has finished.
   std::optional<std::uint32_t> removing_app;
@@ -898,6 +905,8 @@ class RuntimeHost {
   void SetGoneInstalls(std::set<std::string> install_ids);
   // Queues a scan of a game folder for the Program picker (RuntimeSnapshot::game_setups).
   void ScanPrograms(std::uint32_t runtime_number, std::string install_path);
+  // Loads Steam achievement metadata and unlocks for a Steam game on demand (RuntimeSnapshot::trophies).
+  void RequestGameTrophies(std::uint32_t app_id);
   // Measures each game's Windows user folders (where saves of games without Steam Cloud live).
   void MeasureSaves();
   // Reads when each installed game's title last ran a game from its session records: a game started from its Home
@@ -1600,6 +1609,7 @@ class RuntimeHost {
   std::map<std::uint32_t, std::int64_t> kept_delete_expected_;  // the kept_at each request was made for
   std::optional<bool> playden_removal_request_;  // keep_saves; guarded by mutex_
   std::vector<std::pair<std::uint32_t, std::string>> scan_requests_;
+  std::vector<std::uint32_t> trophy_load_requests_;
   std::vector<std::pair<std::uint32_t, RuntimeMaintenance>> maintenance_requests_;
   std::vector<std::uint32_t> home_handoff_requests_;
   std::uint64_t home_handoffs_requested_ = 0;

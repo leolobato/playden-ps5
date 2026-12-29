@@ -159,6 +159,24 @@ bool CanonicalKey(const ArtworkKey& key) {
                            ToKey(key.game_id) + "/";
   for (const char* name : {"library_600x900.jpg", "library_hero.jpg", "logo.png"})
     if (key.source == base + name) return true;
+  // Steam achievement badge icons for this game's app ID.
+  const std::string badge_base = "https://shared.fastly.steamstatic.com/community_assets/images/apps/" +
+                                 ToKey(key.game_id) + "/";
+  if (key.source.rfind(badge_base, 0) == 0) {
+    const std::string_view file(key.source.data() + badge_base.size(), key.source.size() - badge_base.size());
+    if (!file.empty() && file.size() <= 160 && file != "." && file != ".." &&
+        file.find("..") == std::string_view::npos) {
+      bool safe = true;
+      for (const char ch : file) {
+        const auto u = static_cast<unsigned char>(ch);
+        if (u <= 0x20u || ch == '/' || ch == '\\' || ch == '?' || ch == '#' || ch == '%') {
+          safe = false;
+          break;
+        }
+      }
+      if (safe) return true;
+    }
+  }
   return false;
 }
 
@@ -194,6 +212,11 @@ std::string CacheFileName(const ArtworkKey& key) {
   if (key.source.find("library_600x900.jpg") != std::string::npos) return id + "_600x900.jpg";
   if (key.source.find("library_hero.jpg") != std::string::npos) return id + "_hero.jpg";
   if (key.source.find("logo.png") != std::string::npos) return id + "_logo.png";
+  if (key.source.find("/community_assets/images/apps/") != std::string::npos) {
+    const auto digest = runtime::HashArtifactBytes(key.source);
+    if (!digest || digest->size() < 32) return {};
+    return "steam_badge_" + id + "_" + digest->substr(0, 32) + ".img";
+  }
   return {};
 }
 

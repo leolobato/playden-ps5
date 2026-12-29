@@ -38,7 +38,7 @@ namespace playden::homebrew {
 
 using GameId = playden::GameId;
 
-enum class Route { Startup, SignIn, Home, Library, Downloads, Settings, Details, Session, Saves, SaveDetails, ManageGames, Friends, PublisherSignIn };
+enum class Route { Startup, SignIn, Home, Library, Downloads, Settings, Details, Session, Saves, SaveDetails, ManageGames, Friends, PublisherSignIn, Trophies };
 // The tab bar's routes, left to right: Home, Library, Queue, Saves, then Friends with online-steam
 // (runtime::OnlineSteamEnabled), then Settings.
 std::vector<Route> TabRoutes();
@@ -697,6 +697,20 @@ struct Friend {
     bool operator==(const Friend&) const = default;
 };
 enum class SavesJobKind { None, QuickCheck, SyncAll };
+struct LiveTrophyEntry {
+    int id = 0;                // 0 = Platinum, 1..N = Steam achievements
+    char grade = 'B';          // 'P', 'G', 'S', 'B'
+    bool hidden = false;
+    bool unlocked = false;
+    std::int64_t unlock_time = 0;
+    double global_percent = -1.0;  // 0..100 Steam global rarity, <0 if unknown/platinum
+    std::string api_name;
+    std::string name;
+    std::string detail;
+    std::string icon_url;
+    bool operator==(const LiveTrophyEntry&) const = default;
+};
+
 struct LiveSavesJob {
     SavesJobKind kind = SavesJobKind::None;
     std::size_t done = 0, total = 0;
@@ -1119,6 +1133,9 @@ struct Navigation {
     // Friends tab (online-steam): the section its rail shows (0 Online, 1 In my games, 2 All).
     int friends_filter = 0;
     GameId save_id;
+    GameId trophies_id;
+    bool trophies_reveal_all = false;
+    std::set<int> trophies_revealed;
     ManageTab manage_tab = ManageTab::Uninstall;  // Manage installed games: the open tab
 };
 
@@ -1204,6 +1221,7 @@ struct State {
     std::string default_volume_id;  // live: where new installs go
     std::map<GameId, LiveCloudGame> cloud;  // live: Steam Cloud save state by game
     std::map<GameId, LiveRuntimeGame> runtime_games;  // live: per-game runtime state
+    std::map<GameId, std::vector<LiveTrophyEntry>> trophies;  // Steam trophy lists by game
     PreparationQueue preparation_queue;                 // live: games being prepared, waiting and done
     std::vector<EndedUninstall> ended_uninstalls;       // live: this session's, newest first; one stop per game
     // Queue: the section the player expanded ("downloads", "preparation"), "none" once they closed it;
@@ -1574,6 +1592,9 @@ public:
     // closes), and games whose title activity the sheet needs to know.
     [[nodiscard]] std::vector<std::pair<GameId, MaintenanceKind>> TakeMaintenanceRequests();
     [[nodiscard]] std::vector<GameId> TakeActivityRequests();
+    void UpdateGameTrophies(std::map<GameId, std::vector<LiveTrophyEntry>> trophies,
+                            std::set<GameId> failed = {});
+    [[nodiscard]] std::vector<GameId> TakeTrophyRequests();
     void NotifyUninstallStopped(GameId id, const std::string& reason);
     // A move or an update the install service refused when it was asked (InstallRequestKind::Move, ::Update).
     void NotifyMoveRefused(GameId id, const std::string& reason);
@@ -2380,6 +2401,10 @@ private:
     int leftover_delete_ticks_ = 0;
     std::vector<std::pair<GameId, MaintenanceKind>> pending_maintenance_requests_;
     std::vector<GameId> pending_activity_requests_;
+    std::vector<GameId> pending_trophy_requests_;
+    std::set<GameId> trophy_loaded_;
+    std::set<GameId> trophy_in_flight_;
+    GameId trophy_visit_game_;
     // Games whose Game actions asked the console whether they run, for Move to…; cleared by the game's next runtime update.
     std::set<GameId> move_activity_asked_;
     std::vector<PublisherRequest> pending_publisher_requests_;

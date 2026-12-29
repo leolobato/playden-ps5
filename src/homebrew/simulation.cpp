@@ -235,6 +235,7 @@ std::string route_name(Route route) {
     case Route::SaveDetails: return "save-details";
     case Route::ManageGames: return "manage-games";
     case Route::Friends: return "friends";
+    case Route::Trophies: return "trophies";
     }
     return "home";
 }
@@ -3200,6 +3201,28 @@ std::vector<GameId> Simulation::TakeActivityRequests() {
     return requests;
 }
 
+void Simulation::UpdateGameTrophies(std::map<GameId, std::vector<LiveTrophyEntry>> trophies,
+                                     std::set<GameId> failed) {
+    for (const auto& [id, _] : trophies) {
+        trophy_in_flight_.erase(id);
+        if (!failed.contains(id)) trophy_loaded_.insert(id);
+    }
+    for (const auto& id : failed) {
+        trophy_in_flight_.erase(id);
+        trophy_loaded_.erase(id);
+    }
+    if (state_.trophies != trophies) {
+        state_.trophies = std::move(trophies);
+        rebuild_view();
+    }
+}
+
+std::vector<GameId> Simulation::TakeTrophyRequests() {
+    auto requests = std::move(pending_trophy_requests_);
+    pending_trophy_requests_.clear();
+    return requests;
+}
+
 void Simulation::start_setup_program() {
     const auto id = state_.navigation.selected_game_id;
     std::string refusal;
@@ -4069,6 +4092,13 @@ void Simulation::UpdateRuntime(RuntimeState runtime, const std::vector<LiveRunti
             const auto record = state_.game_settings.find(id);
             if (game.prepared && record != state_.game_settings.end() && record->second.revision > game.settings_revision)
                 pending_maintenance_requests_.push_back({id, MaintenanceKind::ApplySettings});
+        }
+        // Refresh a Steam game's trophy list after a play session ends so new unlocks show up.
+        if (id.store == Store::kSteam &&
+            ((before->second.play_status == "Playing" && game.play_status != "Playing") ||
+             (before->second.activity == TitleActivity::Running && game.activity == TitleActivity::Stopped))) {
+            trophy_loaded_.erase(id);
+            if (trophy_visit_game_ == id) trophy_visit_game_ = {};
         }
     }
     state_.runtime_games = std::move(next);
@@ -4971,7 +5001,8 @@ void Simulation::UpdateAccount(AccountUpdate update) {
         // With another store to play, a Steam restore's answer or a canceled sign-in leaves the player where they are;
         // signing out of Steam, or a game's page whose game may have gone, still returns to Home.
         const auto route = state_.navigation.route;
-        const bool game_page = route == Route::Details || route == Route::Session || route == Route::SaveDetails;
+        const bool game_page = route == Route::Details || route == Route::Session || route == Route::SaveDetails ||
+                               route == Route::Trophies;
         if (!beyond_steam() || route == Route::Startup || route == Route::SignIn || game_page ||
             steam_before == AuthState::SigningOut)
             leave_steam_sign_in();
@@ -8722,7 +8753,10 @@ void Simulation::rebuild_view() {
     if (state_.navigation.route != Route::Downloads && !queue_details) queue_shown_ = false;
     if (state_.navigation.route != Route::Downloads && !queue_details) queue_return_focus_.clear();
     view_.surface = route_name(state_.navigation.route);
-    if (state_.navigation.route != Route::Details) import_page_asked_ = {};
+    if (state_.navigation.route != Route::Details) {
+        import_page_asked_ = {};
+        trophy_visit_game_ = {};
+    }
     view_.show_simulation_label = state_.simulation_mode;
     if (state_.editor.active) view_.surface = "keyboard";
     else if (!state_.navigation.modals.empty()) view_.surface = state_.navigation.modals.back().id;
@@ -11605,6 +11639,23 @@ void Simulation::rebuild_view() {
                 view_.rows.insert(play + 1, std::move(invite));
             }
         }
+        if (game && game->id.store == Store::kSteam) {
+            const auto found_trophies = state_.trophies.find(game->id);
+            if (found_trophies != state_.trophies.end() && !found_trophies->second.empty()) {
+                std::size_t earned = 0;
+                for (const auto& t : found_trophies->second)
+                    if (t.unlocked) ++earned;
+                auto& trophies_btn = row("details-trophies", RowKind::Action, "Trophies", "open-trophies");
+                trophies_btn.value = std::to_string(earned) + "/" + std::to_string(found_trophies->second.size());
+                trophies_btn.game_id = game->id;
+            }
+            if (live() && !trophy_loaded_.contains(game->id) && !trophy_in_flight_.contains(game->id) &&
+                trophy_visit_game_ != game->id) {
+                trophy_visit_game_ = game->id;
+                trophy_in_flight_.insert(game->id);
+                pending_trophy_requests_.push_back(game->id);
+            }
+        }
         row("details-favorite", RowKind::Toggle, "Favorite", "favorite").selected = game && state_.library.favorites.contains(game->id);
         if (!live()) row("details-simulate-launch", RowKind::Action, "Simulate launch", "launch");
         row("details-more", RowKind::Action, "More", "context");
@@ -11862,6 +11913,71 @@ void Simulation::rebuild_view() {
         }
         if (view_.rows.empty()) row("saves-nothing", RowKind::Status, "Nothing to do", "").enabled = false;
         view_.legends = {"Cross Select", "Circle Back"};
+    } else if (state_.navigation.route == Route::Trophies) {
+        const auto id = state_.navigation.trophies_id.valid() ? state_.navigation.trophies_id
+                                                              : state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+        const auto* game = find_game(state_, id);
+        view_.title = game ? game->title : UnnamedGameTitle(id);
+        const auto found = state_.trophies.find(id);
+        bool any_hidden_locked = false;
+        if (found == state_.trophies.end() || found->second.empty()) {
+            view_.subtitle = "No trophies available";
+            row("trophies-empty", RowKind::Status, "No achievements found for this game", "").enabled = false;
+            view_.legends = {"Circle Back"};
+        } else {
+            const auto& list = found->second;
+            std::size_t earned = 0;
+            for (const auto& t : list)
+                if (t.unlocked) ++earned;
+            const int pct = static_cast<int>((earned * 100u) / list.size());
+            view_.subtitle = std::to_string(earned) + " of " + std::to_string(list.size()) + " earned \xC2\xB7 " +
+                             std::to_string(pct) + "%";
+            for (const auto& t : list) {
+                const bool is_hidden_locked = t.hidden && !t.unlocked;
+                if (is_hidden_locked) any_hidden_locked = true;
+                const bool revealed = !is_hidden_locked || state_.navigation.trophies_reveal_all ||
+                                      state_.navigation.trophies_revealed.contains(t.id);
+                const bool masked = is_hidden_locked && !revealed;
+                auto& item = row("trophy-" + std::to_string(t.id), RowKind::Status,
+                                 masked ? "Hidden trophy" : t.name,
+                                 is_hidden_locked ? "trophy-toggle-reveal" : "");
+                item.subtitle = masked ? "Press Cross to reveal"
+                                       : (t.detail == t.name ? std::string{} : t.detail);
+                item.selected = t.unlocked;
+                item.game_id = id;
+                if (t.grade == 'P') { item.badge = "Platinum"; item.tone = "platinum"; }
+                else if (t.grade == 'G') { item.badge = "Gold"; item.tone = "gold"; }
+                else if (t.grade == 'S') { item.badge = "Silver"; item.tone = "silver"; }
+                else { item.badge = "Bronze"; item.tone = "bronze"; }
+                if (t.global_percent >= 0.0) {
+                    char pct_buf[24]{};
+                    std::snprintf(pct_buf, sizeof(pct_buf), "%.1f%%", t.global_percent);
+                    item.value = pct_buf;
+                }
+            }
+            // Determine focused trophy to show accurate Reveal/Hide legend.
+            std::size_t focused_idx = 0;
+            if (!state_.navigation.focus_key.empty()) {
+                for (std::size_t i = 0; i < view_.rows.size(); ++i) {
+                    if (view_.rows[i].key == state_.navigation.focus_key) { focused_idx = i; break; }
+                }
+            } else if (state_.navigation.selected_index >= 0 &&
+                       static_cast<std::size_t>(state_.navigation.selected_index) < view_.rows.size()) {
+                focused_idx = static_cast<std::size_t>(state_.navigation.selected_index);
+            }
+            view_.legends.clear();
+            if (focused_idx < list.size() && list[focused_idx].hidden && !list[focused_idx].unlocked) {
+                const bool revealed = state_.navigation.trophies_reveal_all ||
+                                      state_.navigation.trophies_revealed.contains(list[focused_idx].id);
+                view_.legends.push_back(revealed ? "Cross Hide" : "Cross Reveal");
+            }
+            if (any_hidden_locked) {
+                view_.legends.push_back(state_.navigation.trophies_reveal_all ? "Square Hide spoilers"
+                                                                              : "Square Show all hidden");
+            }
+            view_.legends.push_back("L1/R1 Page");
+            view_.legends.push_back("Circle Back");
+        }
     } else if (state_.navigation.route == Route::ManageGames) {
         build_manage_games_view();
     } else if (state_.navigation.route == Route::Settings) {
@@ -13135,6 +13251,9 @@ void Simulation::cancel() {
     } else if (state_.navigation.route == Route::SaveDetails) {
         state_.navigation.route = Route::Saves;
         state_.navigation.focus_key = "save-" + ToKey(state_.navigation.save_id);
+    } else if (state_.navigation.route == Route::Trophies) {
+        state_.navigation.route = Route::Details;
+        state_.navigation.focus_key = "details-trophies";
     } else if (state_.navigation.route == Route::Details || state_.navigation.route == Route::Session) {
         state_.navigation.route = state_.navigation.route == Route::Session ? Route::Details : state_.navigation.detail_origin;
         state_.navigation.focus_key = state_.navigation.route == Route::Details ? "details-play" : game_key(state_.navigation.selected_game_id);
@@ -14317,6 +14436,34 @@ void Simulation::activate() {
         state_.navigation.route = Route::SaveDetails;
         state_.navigation.selected_index = 0;
         state_.navigation.focus_key.clear();
+    } else if (action_name == "open-trophies") {
+        const auto id = selected.game_id.valid() ? selected.game_id
+                                                 : state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+        state_.navigation.trophies_id = id;
+        state_.navigation.trophies_reveal_all = false;
+        state_.navigation.trophies_revealed.clear();
+        state_.navigation.route = Route::Trophies;
+        state_.navigation.selected_index = 0;
+        state_.navigation.focus_key.clear();
+    } else if (action_name == "trophy-toggle-reveal" && selected.key.rfind("trophy-", 0) == 0) {
+        const int tid = std::atoi(selected.key.c_str() + std::strlen("trophy-"));
+        if (state_.navigation.trophies_reveal_all) {
+            state_.navigation.trophies_reveal_all = false;
+            state_.navigation.trophies_revealed.clear();
+            const auto id = state_.navigation.trophies_id.valid()
+                ? state_.navigation.trophies_id
+                : state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+            if (const auto found = state_.trophies.find(id); found != state_.trophies.end()) {
+                for (const auto& t : found->second) {
+                    if (t.hidden && !t.unlocked && t.id != tid)
+                        state_.navigation.trophies_revealed.insert(t.id);
+                }
+            }
+        } else if (state_.navigation.trophies_revealed.contains(tid)) {
+            state_.navigation.trophies_revealed.erase(tid);
+        } else {
+            state_.navigation.trophies_revealed.insert(tid);
+        }
     } else if (action_name == "save-open") {
         state_.navigation.save_id = selected.game_id;
         state_.navigation.route = Route::SaveDetails;
@@ -16686,6 +16833,9 @@ bool Simulation::action(const std::string& logical_action, bool repeat) {
               IsLayoutModal(state_.navigation.modals.back().id) ||
               !state_.navigation.modals.back().setting_id.empty()))
         move(0, logical_action == "l1" ? -5 : 5);  // L1/R1 jump five rows, as on macOS
+    else if ((logical_action == "l1" || logical_action == "r1") && !state_.editor.active &&
+             state_.navigation.modals.empty() && state_.navigation.route == Route::Trophies)
+        move(0, logical_action == "l1" ? -6 : 6);
     else if (logical_action == "l1" || logical_action == "r1") {
         // Manage installed games: L1/R1 switch its tabs (not with a dialog open); elsewhere the main tabs.
         if (state_.navigation.route != Route::ManageGames) change_route(logical_action == "l1" ? -1 : 1);
@@ -16823,6 +16973,18 @@ bool Simulation::action(const std::string& logical_action, bool repeat) {
             if (found != view_.rows.end()) open_friend_game(found->game_id);
         } else if (state_.navigation.modals.empty() && state_.navigation.route == Route::ManageGames) {
             manage_select_all();
+        } else if (state_.navigation.modals.empty() && state_.navigation.route == Route::Trophies) {
+            const auto id = state_.navigation.trophies_id.valid()
+                ? state_.navigation.trophies_id
+                : state_.navigation.detail_id.value_or(state_.navigation.selected_game_id);
+            if (const auto found = state_.trophies.find(id); found != state_.trophies.end()) {
+                const bool has_hidden = std::any_of(found->second.begin(), found->second.end(),
+                                                    [](const LiveTrophyEntry& t) { return t.hidden && !t.unlocked; });
+                if (has_hidden) {
+                    state_.navigation.trophies_reveal_all = !state_.navigation.trophies_reveal_all;
+                    state_.navigation.trophies_revealed.clear();
+                }
+            }
         }
     } else if (logical_action.rfind("inject:", 0) == 0) {
         auto injected = logical_action.substr(7);

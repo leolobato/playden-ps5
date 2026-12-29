@@ -1074,6 +1074,19 @@ void RuntimeHost::ScanPrograms(std::uint32_t app_id, std::string install_path) {
   wake_.notify_all();
 }
 
+void RuntimeHost::RequestGameTrophies(std::uint32_t app_id) {
+  if (app_id == 0) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return;
+    if (std::find(trophy_load_requests_.begin(), trophy_load_requests_.end(), app_id) ==
+        trophy_load_requests_.end()) {
+      trophy_load_requests_.push_back(app_id);
+    }
+  }
+  wake_.notify_all();
+}
+
 void RuntimeHost::MeasureSaves() {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -10728,6 +10741,7 @@ bool RuntimeHost::RunServices() {
     std::optional<bool> remove_playden;  // keep_saves
     std::vector<std::pair<std::uint32_t, RuntimeMaintenance>> maintenance;
     std::vector<std::pair<std::uint32_t, std::string>> scans;
+    std::vector<std::uint32_t> trophy_loads;
     bool poll = false;
     bool cleanup = false;
     bool measure = false;
@@ -10755,6 +10769,7 @@ bool RuntimeHost::RunServices() {
         return stopping_ || (!prepare_requests_.empty() && !snapshot_.handoff_ready && !PreparesHeldLocked()) ||
                !play_requests_.empty() ||
                cleanup_requested_ || measure_requested_ || (share_runtime_requested_ && !snapshot_.handoff_ready) || play_scan_requested_ || !activity_requests_.empty() ||
+               (!trophy_load_requests_.empty() && !snapshot_.handoff_ready) ||
                title_names_changed_ || store_publishers_changed_ || store_drm_changed_ ||
                gone_installs_changed_ ||
                installs_recheck_requested_ ||
@@ -10818,6 +10833,7 @@ bool RuntimeHost::RunServices() {
         playden_removal_request_.reset();
       }
       scans.swap(scan_requests_);
+      if (!snapshot_.handoff_ready) trophy_loads.swap(trophy_load_requests_);
       // Maintenance changes the bottle and install record, like removal.
       if (!snapshot_.handoff_ready) maintenance.swap(maintenance_requests_);
       // A Home handoff writes into the bottle, like maintenance.
@@ -10947,6 +10963,7 @@ bool RuntimeHost::RunServices() {
       // UID (and its launch check expires): long work goes back to the queue, so the batch ends now.
       std::lock_guard<std::mutex> lock(mutex_);
       if (snapshot_.handoff_ready) {
+        trophy_load_requests_.insert(trophy_load_requests_.begin(), trophy_loads.begin(), trophy_loads.end());
         remove_requests_.insert(remove_requests_.begin(), removals.begin(), removals.end());
         kept_delete_requests_.insert(kept_delete_requests_.begin(), kept_deletes.begin(), kept_deletes.end());
         maintenance_requests_.insert(maintenance_requests_.begin(), maintenance.begin(), maintenance.end());
@@ -10954,12 +10971,80 @@ bool RuntimeHost::RunServices() {
         relocation_requests_.insert(relocation_requests_.begin(), relocations.begin(), relocations.end());
         if (share_runtime) share_runtime_requested_ = true;
         share_runtime = false;
+        trophy_loads.clear();
         removals.clear();
         kept_deletes.clear();
         maintenance.clear();
         home_handoffs.clear();
         relocations.clear();
       }
+    }
+    for (const auto app : trophy_loads) {
+      std::uint64_t active_steam_id = 0;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) break;
+        active_steam_id = steam_id_;
+      }
+      std::filesystem::path prefix;
+      std::string language = "english";
+      if (composition) {
+        for (const auto& rec : composition->repository.Snapshot()) {
+          if (rec.runtime_number == app && rec.install_id.rfind("steam-", 0) == 0) {
+            prefix = HostPath(rec.data_root) / "library" / "prefixes" / "game";
+            if (!rec.install_path.empty()) {
+              if (const auto installed = installs::ReadInstallRecord(
+                      (HostPath(rec.install_path) / installs::kInstallRecordName).string());
+                  installed && !installed->language.empty()) {
+                language = installed->language;
+              }
+            }
+            break;
+          }
+        }
+      }
+      bool fetched_online = false;
+      std::vector<rt::SteamTrophyEntry> list;
+      if (config_.fetch_text) {
+        std::string ferr;
+        const auto url = rt::AchievementSchemaUrl(app, language);
+        if (const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &ferr)) {
+          if (const auto parsed = rt::ParseAchievementSchemaJson(app, *body)) {
+            fetched_online = true;
+            if (!parsed->empty()) {
+              if (!prefix.empty()) (void)rt::WriteAchievementMeta(prefix, *parsed);
+              std::map<std::string, std::int64_t> unlocks;
+              if (active_steam_id != 0) {
+                std::string perr;
+                const std::string prof_url = "https://steamcommunity.com/profiles/" + std::to_string(active_steam_id) +
+                                             "/stats/appid/" + std::to_string(app) + "/achievements";
+                if (const auto html = config_.fetch_text(prof_url, 2u * 1024u * 1024u, cancel_downloads_, &perr)) {
+                  unlocks = rt::ParseSteamCommunityUnlocksHtml(*html);
+                }
+              }
+              if (!prefix.empty()) {
+                for (const auto& [api, ts] : rt::ReadOfflineGbeUnlocks(prefix, app)) {
+                  if (ts > 0 && unlocks.find(api) == unlocks.end()) unlocks[api] = ts;
+                }
+              }
+              list = rt::BuildSteamTrophySet(*parsed, unlocks);
+            }
+          }
+        }
+      }
+      if (!fetched_online && !prefix.empty()) {
+        list = rt::LoadCachedTrophiesForPrefix(prefix, app);
+      }
+      const bool ok = fetched_online || !list.empty();
+      Publish([app, ok, result = std::move(list)](RuntimeSnapshot& s) mutable {
+        if (ok) {
+          s.trophies[app] = std::move(result);
+          s.trophies_failed.erase(app);
+        } else {
+          s.trophies_failed.insert(app);
+        }
+        ++s.trophies_serial;
+      });
     }
     for (const auto& request : removals) {
       const auto app = request.app;

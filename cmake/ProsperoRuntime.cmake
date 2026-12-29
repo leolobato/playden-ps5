@@ -163,11 +163,12 @@ target_link_libraries(playden_runtime_artifact_hash PRIVATE playden_curl_8_22 pl
 add_library(playden_runtime_steamworks STATIC "${CMAKE_SOURCE_DIR}/src/runtime/steamworks.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/dotnet_heap.cpp" "${CMAKE_SOURCE_DIR}/src/runtime/steam_stub.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/online_session.cpp" "${CMAKE_SOURCE_DIR}/src/runtime/steam_library.cpp"
-    "${CMAKE_SOURCE_DIR}/src/runtime/workshop_mods.cpp")
+    "${CMAKE_SOURCE_DIR}/src/runtime/workshop_mods.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/achievement_schema.cpp")
 target_compile_features(playden_runtime_steamworks PUBLIC cxx_std_17)
 target_include_directories(playden_runtime_steamworks PUBLIC "${CMAKE_SOURCE_DIR}/src")
 target_link_libraries(playden_runtime_steamworks PUBLIC playden_runtime_artifact_hash playden_steam_content_language
-    playden_managed_directory)
+    playden_managed_directory playden_steam_protocol)
 target_link_libraries(playden_runtime_steamworks PRIVATE playden_curl_8_22)
 add_library(playden_runtime_kit_admission STATIC
     "${CMAKE_SOURCE_DIR}/src/runtime/kit_admission.cpp")
