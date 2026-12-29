@@ -500,7 +500,7 @@ static void SetEnvironment(void) {
   SetEnvironmentVariableW(L"STEAM_ENABLE_SHADER_CACHE_MANAGEMENT", L"0");
 }
 
-/* The client's private interfaces, called by position (pointer-sized slots), as in build 1788652215 and 1792618285, with the
+/* The client's private interfaces, called by position (pointer-sized slots), as in build 1797911173, with the
  * arguments that build's IClientUser proxies serialize: SetLoginToken(token, account name),
  * SetAccountNameForCachedCredentialLogin(account name, bool), BIsSubscribedApp(app id) -> bool. A missing argument is
  * whatever its register holds. */
@@ -530,8 +530,8 @@ enum {
   kUserSetLoginToken = 0x1c0 / 8,
   kUserIsSubscribedApp = 0x5b0 / 8, /* 0x5a8 up to build 1792618285; build 1797911173 has one more function before it */
   kFriendsSetPersonaState = 0x28 / 8,
-  /* IClientFriends::NotifyLobbyJoinRequested(app ID, lobby, friend) -> bool, the same position in builds 1788652215
-   * and 1792618285. By its name and arguments, what Steam's own interface calls when the player accepts an invite or
+  /* IClientFriends::NotifyLobbyJoinRequested(app ID, lobby, friend) -> bool, the same position in builds 1788652215,
+   * 1792618285 and 1797911173. By its name and arguments, what Steam's own interface calls when the player accepts an invite or
    * picks Join, so the running game gets GameLobbyJoinRequested_t; not yet seen doing that. */
   kFriendsNotifyLobbyJoinRequested = 0x610 / 8,
 };

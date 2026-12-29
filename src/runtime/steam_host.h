@@ -9,11 +9,11 @@ namespace playden::runtime {
 
 // Valve's client: Playden installs the current build of Valve's client manifest steam_client_win64 and says which
 // version it is (runtime.log, the host's log, the client folder's marker, test reports of Online games). The host calls
-// the client by position, as in builds 1788652215 and 1792618285: a build that moved a call shows up as a failed
+// the client by position, as in build 1797911173: a build that moved a call shows up as a failed
 // sign-in (the game starts without Steam) or a crash of the host.
 // Playden's steam.exe and steam-ceg.exe (tools/steam-host/build.sh prints both).
-inline constexpr const char* kSteamHostSha256 = "ef5d4af776bcab040eab9c3c322a0d3b74f7da83707dae2b502ec3a37dedab02";
-inline constexpr const char* kSteamCegHostSha256 = "fc4b859ea328116e92e3ba6c95672e4090440cd2e2c1987ff48f9214c11fe5e7";
+inline constexpr const char* kSteamHostSha256 = "3f29323c39e0afc11ee6d323c7ca98d91e6116a46d8a62434e709c16b711c356";
+inline constexpr const char* kSteamCegHostSha256 = "38067f38653473650687ac656a9688a1448b5d0a900d6bfd824450489c78817b";
 
 // Where the client's files and the host live on the console's internal storage, one copy for every game, and the same
 // folder as a game's Wine sees it (drive Z: is the console's root).

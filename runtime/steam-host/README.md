@@ -13,12 +13,12 @@ Network adapters = Off). See `docs/online-play.md`.
 Playden installs Valve's current client (manifest `steam_client_win64`; its version is in runtime.log, the host's log, the
 client folder's marker and test reports of Online games) and records the SHA-256 of its `steamclient64.dll` in its own
 private state. The host uses the DLL only when it has that hash, which the session file carries: the client folder is
-open to everyone. The host calls the client's interfaces by position, as in builds 1788652215 and 1792618285; a build
+open to everyone. The host calls the client's interfaces by position, as in build 1797911173; a build
 that moved a call shows up as a failed sign-in or a crash of the host. Playden downloads Valve's files from Valve, checks
 the package against the manifest's SHA-256, leaves out Valve's crash reporter (`crashhandler*.dll`,
 `steamerrorreporter*.exe`) and never ships any of them.
 
 | File | SHA-256 |
 | --- | --- |
-| `steam.exe` | `e244fa672f752c03e5e85ff9b90f0df468b2b478d6195db71ec632b5033ca7a9` |
-| `steam-ceg.exe` | `a26eee037ac7b3dfed11fe752011bd1a964ab67f4674253b3a82e2e9a151740f` |
+| `steam.exe` | `3f29323c39e0afc11ee6d323c7ca98d91e6116a46d8a62434e709c16b711c356` |
+| `steam-ceg.exe` | `38067f38653473650687ac656a9688a1448b5d0a900d6bfd824450489c78817b` |
