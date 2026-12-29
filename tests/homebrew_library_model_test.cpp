@@ -6363,6 +6363,59 @@ void live_browse_focus_survives_background_updates() {
           "the approved sign-in closes the code keyboard on its way Home");
 }
 
+void live_details_trophies_route() {
+    using namespace playden::homebrew;
+    auto model = make_live();
+    model.UpdateAccount({AuthState::SignedIn, "123", "Synthetic", {}, {}, true});
+    check(model.UpdateLibrary({{game(SteamId(524220), "NieR:Automata")}, false, {}, false, false, {}}),
+          "trophies: library loaded");
+    check(model.action("details:524220"), "trophies: details open");
+    const auto asked = model.TakeTrophyRequests();
+    check(asked.size() == 1 && asked[0] == SteamId(524220), "trophies: requests trophies once on details open");
+    check(!find_row(model, "details-trophies"), "trophies: button hidden before list arrives");
+
+    std::vector<LiveTrophyEntry> list;
+    list.push_back({0, 'P', false, false, 0, -1.0, "__PLATINUM__", "All Achievements", "Unlock every achievement.", ""});
+    list.push_back({1, 'G', false, true, 1798500000, 4.2, "ACH_1", "Rare Boss", "Defeat the secret boss.",
+                    "https://shared.fastly.steamstatic.com/community_assets/images/apps/524220/a.jpg"});
+    list.push_back({2, 'B', true, false, 0, 50.0, "ACH_2", "Secret", "",
+                    "https://shared.fastly.steamstatic.com/community_assets/images/apps/524220/b.jpg"});
+    model.UpdateGameTrophies({{SteamId(524220), list}});
+
+    const auto* btn = find_row(model, "details-trophies");
+    check(btn && btn->title == "Trophies" && btn->value == "1/3", "trophies: button shows earned/total");
+    activate(model, "details-trophies");
+    check(model.state().navigation.route == Route::Trophies, "trophies: route opened");
+    const auto* row1 = find_row(model, "trophy-1");
+    const auto* row2 = find_row(model, "trophy-2");
+    check(row1 && row1->badge == "Gold" && row1->value == "4.2%" && row1->selected, "trophies: unlocked row has grade and rarity");
+    check(row2 && row2->title == "Hidden trophy" && row2->subtitle == "Press Cross to reveal" && !row2->selected,
+          "trophies: hidden locked trophy is masked by default");
+
+    model.action("r1");
+    check(model.state().navigation.route == Route::Trophies && model.view().focused_row == 2,
+          "trophies: R1 pages down within the list");
+    // Cross reveals the focused hidden trophy; Cross again hides it back.
+    model.action("cross");
+    check(find_row(model, "trophy-2")->title == "Secret", "trophies: Cross reveals focused hidden trophy");
+    model.action("cross");
+    check(find_row(model, "trophy-2")->title == "Hidden trophy", "trophies: Cross hides focused hidden trophy again");
+    // Square toggles revealing all hidden trophies.
+    model.action("square");
+    check(model.state().navigation.trophies_reveal_all && find_row(model, "trophy-2")->title == "Secret",
+          "trophies: Square reveals all hidden trophies");
+    model.action("square");
+    check(!model.state().navigation.trophies_reveal_all && find_row(model, "trophy-2")->title == "Hidden trophy",
+          "trophies: Square hides all hidden trophies again");
+
+    model.action("l1");
+    check(model.state().navigation.route == Route::Trophies && model.view().focused_row == 0,
+          "trophies: L1 pages back up");
+    model.action("circle");
+    check(model.state().navigation.route == Route::Details && model.state().navigation.focus_key == "details-trophies",
+          "trophies: Circle returns to the Trophies button on Details");
+}
+
 int main() {
     live_play_history();
     live_home_lands_on_last_played();
@@ -6449,6 +6502,7 @@ int main() {
     live_setup_from_an_earlier_kit_offers_recreate();
     live_queue_lists_uninstalls();
     live_details_prepare_next();
+    live_details_trophies_route();
     std::cout << "homebrew_library_model_test passed\n";
     return 0;
 }

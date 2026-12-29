@@ -140,6 +140,17 @@ void TestTsvAndTrackerDb() {
   sqlite3_finalize(st);
   sqlite3_close(db);
 
+  // Also test offline cached reconstruction via LoadCachedTrophiesForPrefix.
+  assert(WriteAchievementMeta(dir, schema));
+  const auto cached = LoadCachedTrophiesForPrefix(dir, 774361);
+  assert(cached.size() == 3);
+  assert(cached[0].grade == 'P' && cached[0].unlocked);
+  assert(cached[1].api_name == "ACH_ONE" && cached[1].unlocked);
+  assert(cached[1].name == "First Step" && cached[1].detail == "Begin");
+  assert(cached[2].api_name == "ACH_TWO" && cached[2].unlocked);
+  assert(trophies[1].global_percent > 79.9 && trophies[1].global_percent < 80.1);
+  assert(trophies[2].global_percent > 4.9 && trophies[2].global_percent < 5.1);
+
   std::error_code ec;
   std::filesystem::remove_all(dir, ec);
 }

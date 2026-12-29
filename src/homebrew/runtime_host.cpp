@@ -1852,7 +1852,7 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
   }
   // Automatically keep every installed Steam game's native PS5 Trophy list
   // (/user/trophy2 + TRPTITLE.DAT + trophy_tracker.db + trophy-sync.tsv) in sync.
-  if (config_.fetch_text) {
+  {
     std::uint64_t active_steam_id = 0;
     {
       std::lock_guard<std::mutex> lock(mutex_);
@@ -1866,12 +1866,23 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
       if (record.state != rt::PreparationState::kReady || record.runtime_number == 0) continue;
       if (record.install_id.rfind("steam-", 0) != 0) continue;
       const auto prefix = HostPath(record.data_root) / "library" / "prefixes" / "game";
-      std::string fetch_error;
-      const auto url = rt::AchievementSchemaUrl(record.runtime_number, "brazilian");
-      const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &fetch_error);
-      if (!body) continue;
-      const auto parsed = rt::ParseAchievementSchemaJson(record.runtime_number, *body);
-      if (!parsed || parsed->empty()) continue;
+      std::optional<std::vector<rt::AchievementSchemaEntry>> parsed;
+      if (config_.fetch_text) {
+        std::string fetch_error;
+        const auto url = rt::AchievementSchemaUrl(record.runtime_number, "brazilian");
+        if (const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &fetch_error)) {
+          parsed = rt::ParseAchievementSchemaJson(record.runtime_number, *body);
+        }
+      }
+      if (!parsed || parsed->empty()) {
+        auto cached = rt::LoadCachedTrophiesForPrefix(prefix, record.runtime_number);
+        if (!cached.empty()) {
+          Publish([app = record.runtime_number, list = std::move(cached)](RuntimeSnapshot& s) mutable {
+            s.trophies[app] = std::move(list);
+          });
+        }
+        continue;
+      }
       if (!rt::AchievementMetaExists(prefix)) (void)rt::WriteAchievementMeta(prefix, *parsed);
       rt::Ps5TrophySyncRequest req;
       req.app_id = record.runtime_number;
@@ -1897,7 +1908,7 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
         req.title_icon_png_path = "/data/homebrew/" + record.title_id + "/sce_sys/icon0.png";
       }
       req.schema = *parsed;
-      if (active_steam_id != 0) {
+      if (active_steam_id != 0 && config_.fetch_text) {
         std::string prof_err;
         const std::string prof_url = "https://steamcommunity.com/profiles/" + std::to_string(active_steam_id) +
                                      "/stats/appid/" + std::to_string(record.runtime_number) + "/achievements";
@@ -1906,6 +1917,7 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
         }
       }
       req.fetch_bytes = [&](const std::string& badge_url) -> std::optional<std::vector<std::uint8_t>> {
+        if (!config_.fetch_text) return std::nullopt;
         std::string berr;
         const auto raw_str = config_.fetch_text(badge_url, 2u * 1024u * 1024u, cancel_downloads_, &berr);
         if (!raw_str || raw_str->empty()) return std::nullopt;
@@ -1918,6 +1930,11 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
       };
       req.now_unix_seconds = config_.unix_time();
       const auto sync_res = rt::SyncSteamGameToPs5(req);
+      if (!sync_res.trophies.empty()) {
+        Publish([app = record.runtime_number, list = sync_res.trophies](RuntimeSnapshot& s) mutable {
+          s.trophies[app] = std::move(list);
+        });
+      }
       Log("trophy2 auto-sync app=" + std::to_string(record.runtime_number) +
           " npwr=" + sync_res.npwr_id + " console=" + std::to_string(sync_res.console_synced ? 1 : 0) +
           " detail=" + sync_res.detail);
@@ -2231,6 +2248,11 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
           };
           sync_req.now_unix_seconds = config_.unix_time();
           const auto sync_res = rt::SyncSteamGameToPs5(sync_req);
+          if (!sync_res.trophies.empty()) {
+            Publish([app = record.runtime_number, list = sync_res.trophies](RuntimeSnapshot& s) mutable {
+              s.trophies[app] = std::move(list);
+            });
+          }
           Log("steamworks app=" + std::to_string(record.runtime_number) +
               " trophy2 sync npwr=" + sync_res.npwr_id +
               " tsv=" + std::to_string(sync_res.tsv_written ? 1 : 0) +
@@ -10517,6 +10539,17 @@ void RuntimeHost::ScanPlayHistory() {
   wake_.notify_all();
 }
 
+void RuntimeHost::RequestGameTrophies(std::uint32_t app_id) {
+  if (app_id == 0) return;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (stopping_) return;
+    if (std::find(trophy_requests_.begin(), trophy_requests_.end(), app_id) == trophy_requests_.end())
+      trophy_requests_.push_back(app_id);
+  }
+  wake_.notify_all();
+}
+
 bool RuntimeHost::RunServices() {
   const auto hold = [this] { return config_.hold_effective_uid ? config_.hold_effective_uid() : nullptr; };
   // Read before the hold (see the batch preload below): with no stored Steam session, kept handoffs go at startup.
@@ -10881,6 +10914,7 @@ bool RuntimeHost::RunServices() {
     bool cleanup = false;
     bool measure = false;
     bool play_scan = false;
+    std::vector<std::uint32_t> trophy_loads;
     std::vector<std::uint32_t> checks;
     std::vector<std::unique_ptr<PublisherRequest>> publisher_requests;
     bool names_changed = false;
@@ -10903,7 +10937,7 @@ bool RuntimeHost::RunServices() {
       const auto ready = [this] {
         return stopping_ || (!prepare_requests_.empty() && !snapshot_.handoff_ready && !PreparesHeldLocked()) ||
                !play_requests_.empty() ||
-               cleanup_requested_ || measure_requested_ || (share_runtime_requested_ && !snapshot_.handoff_ready) || play_scan_requested_ || !activity_requests_.empty() ||
+               cleanup_requested_ || measure_requested_ || (share_runtime_requested_ && !snapshot_.handoff_ready) || play_scan_requested_ || !trophy_requests_.empty() || !activity_requests_.empty() ||
                title_names_changed_ || store_publishers_changed_ || store_drm_changed_ ||
                gone_installs_changed_ ||
                installs_recheck_requested_ ||
@@ -10983,6 +11017,7 @@ bool RuntimeHost::RunServices() {
       measure = measure_requested_;
       measure_requested_ = false;
       play_scan = std::exchange(play_scan_requested_, false);
+      trophy_loads.swap(trophy_requests_);
       checks.swap(activity_requests_);
       names_changed = title_names_changed_ || installs_recheck_requested_;
       title_names_changed_ = false;
@@ -11048,6 +11083,53 @@ bool RuntimeHost::RunServices() {
         auto& setup = s.game_setups[app];
         setup.programs = std::move(programs);
         setup.scanned = true;
+      });
+    }
+    for (const auto app : trophy_loads) {
+      std::uint64_t active_steam_id = 0;
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_) break;
+        active_steam_id = steam_id_;
+      }
+      std::filesystem::path prefix;
+      if (composition) {
+        for (const auto& rec : composition->repository.Snapshot()) {
+          if (rec.runtime_number == app && rec.install_id.rfind("steam-", 0) == 0) {
+            prefix = HostPath(rec.data_root) / "library" / "prefixes" / "game";
+            break;
+          }
+        }
+      }
+      std::vector<rt::Ps5TrophyEntry> list;
+      if (config_.fetch_text) {
+        std::string ferr;
+        const auto url = rt::AchievementSchemaUrl(app, "brazilian");
+        if (const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &ferr)) {
+          if (const auto parsed = rt::ParseAchievementSchemaJson(app, *body); parsed && !parsed->empty()) {
+            std::map<std::string, std::int64_t> unlocks;
+            if (active_steam_id != 0) {
+              std::string perr;
+              const std::string prof_url = "https://steamcommunity.com/profiles/" + std::to_string(active_steam_id) +
+                                           "/stats/appid/" + std::to_string(app) + "/achievements";
+              if (const auto html = config_.fetch_text(prof_url, 2u * 1024u * 1024u, cancel_downloads_, &perr)) {
+                unlocks = rt::ParseSteamCommunityUnlocksHtml(*html);
+              }
+            }
+            if (!prefix.empty()) {
+              for (const auto& [api, ts] : rt::ReadOfflineGbeUnlocks(prefix, app)) {
+                if (ts > 0 && unlocks.find(api) == unlocks.end()) unlocks[api] = ts;
+              }
+            }
+            list = rt::BuildPs5TrophySet(*parsed, unlocks);
+          }
+        }
+      }
+      if (list.empty() && !prefix.empty()) {
+        list = rt::LoadCachedTrophiesForPrefix(prefix, app);
+      }
+      Publish([app, result = std::move(list)](RuntimeSnapshot& s) mutable {
+        s.trophies[app] = std::move(result);
       });
     }
     for (const auto app : checks) {

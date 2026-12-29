@@ -524,6 +524,29 @@ void EaOriginalCoverIsCroppedToPortrait() {
   assert(cdn.urls.size() == 2);
 }
 
+void SteamAchievementBadgesAreCachedAndValidated() {
+  CacheFolder folder;
+  FakeCdn cdn;
+  cdn.answer = [](const std::string&) { return Status(200, SmallPng()); };
+  HttpArtworkBackend backend(cdn.perform(), folder.art.string());
+  std::atomic<bool> cancel{false};
+  const std::string valid =
+      "https://shared.fastly.steamstatic.com/community_assets/images/apps/524220/deadbeef.jpg";
+  const auto first = backend.Load({1, SteamId(524220), valid}, cancel);
+  assert(first && first->width == 2 && first->height == 1);
+  assert(cdn.urls.size() == 1);
+  // Second load hits disk cache without another CDN request.
+  const auto second = backend.Load({1, SteamId(524220), valid}, cancel);
+  assert(second && second->width == 2 && second->height == 1);
+  assert(cdn.urls.size() == 1);
+  // Mismatched app ID or traversal filename is rejected without touching transport.
+  assert(!backend.Load({1, SteamId(42), valid}, cancel));
+  assert(!backend.Load({1, SteamId(524220),
+                        "https://shared.fastly.steamstatic.com/community_assets/images/apps/524220/../evil.jpg"},
+                       cancel));
+  assert(cdn.urls.size() == 1);
+}
+
 int main(int argc, char** argv) {
   if (argc == 3 && std::string(argv[1]) == "--live-smoke") {
     HttpArtworkBackend backend(argv[2]);
@@ -554,4 +577,5 @@ int main(int argc, char** argv) {
   BadDownloadKeepsTheCachedCover();
   ExpiredCacheIsReplacedByANewCover();
   EaOriginalCoverIsCroppedToPortrait();
+  SteamAchievementBadgesAreCachedAndValidated();
 }

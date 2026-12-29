@@ -14,6 +14,7 @@
 #include "runtime/leftover_titles.h"
 #include "runtime/online_session.h"
 #include "runtime/package_installer.h"
+#include "runtime/ps5_trophy_sync.h"
 #include "runtime/publisher_account.h"
 #include "steam/secret.h"
 #include "runtime/publisher_manifest.h"
@@ -652,6 +653,8 @@ struct RuntimeSnapshot {
   std::vector<std::string> queued_leftover_deletes;
   std::optional<std::string> deleting_leftover_title;
   std::string deleting_leftover_step;
+  // Synced or fetched Steam trophy lists per Steam App ID, for the in-app Trophies view.
+  std::map<std::uint32_t, std::vector<runtime::Ps5TrophyEntry>> trophies;
   std::map<std::string, std::string> leftover_delete_failures;
   std::uint64_t leftover_deletes_handled = 0;
   // Maintenance per runtime number, and how many requests the worker has finished.
@@ -903,6 +906,8 @@ class RuntimeHost {
   // Reads when each installed game's title last ran a game from its session records: a game started from its Home
   // tile while Playden was closed or in the background shows as played (RuntimeSnapshot::play_history).
   void ScanPlayHistory();
+  // Queues an on-demand fetch of a Steam game's trophy list (RuntimeSnapshot::trophies) for the UI.
+  void RequestGameTrophies(std::uint32_t app_id);
   // A kit was put in place while Playden runs (the first-run kit download): the worker stops its
   // services and starts them again to admit it, publishing kStarting in between, once no launch is
   // being handed off or followed. Queued requests wait for it.
@@ -1634,6 +1639,7 @@ class RuntimeHost {
   bool runtime_sweep_due_ = false;
   bool measure_requested_ = false;
   bool play_scan_requested_ = false;  // guarded by mutex_
+  std::vector<std::uint32_t> trophy_requests_;  // guarded by mutex_
   // Worker thread only: the play history as loaded and since changed, and whether it may be saved (it loaded).
   PlayHistory play_history_;
   bool play_history_saveable_ = false;

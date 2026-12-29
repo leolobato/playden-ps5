@@ -563,6 +563,7 @@ std::vector<Ps5TrophyEntry> BuildPs5TrophySet(
     e.detail = s.description.empty() ? e.name : s.description;
     e.hidden = s.hidden;
     e.icon_url = s.icon_url;
+    e.global_percent = s.global_percent;
     if (s.global_percent < 8.0) {
       e.grade = 'G';
     } else if (s.global_percent < 22.0) {
@@ -1292,6 +1293,7 @@ Ps5TrophySyncResult SyncSteamGameToPs5(const Ps5TrophySyncRequest& request) {
   }
 
   const auto trophies = BuildPs5TrophySet(request.schema, merged_unlocks);
+  res.trophies = trophies;
   if (!request.prefix.empty()) {
     res.tsv_written = WriteTrophySyncTsv(request.prefix, res.npwr_id, res.user_uid, trophies);
   }
@@ -1392,6 +1394,118 @@ Ps5TrophySyncResult SyncSteamGameToPs5(const Ps5TrophySyncRequest& request) {
   res.console_synced = ucp_ok && dat_ok;
   res.detail = res.console_synced ? "synced" : "ftp upload failed";
   return res;
+}
+
+std::vector<Ps5TrophyEntry> LoadCachedTrophiesForPrefix(const std::filesystem::path& prefix,
+                                                        std::uint32_t app_id) {
+  std::vector<Ps5TrophyEntry> out;
+  if (prefix.empty() || app_id == 0) return out;
+  const auto playden_dir = prefix / "drive_c" / "playden";
+  struct MetaRow {
+    std::string title;
+    std::string detail;
+    std::string icon_url;
+  };
+  std::map<std::string, MetaRow> meta_by_api;
+  if (const auto meta_raw = ReadLocalFile(playden_dir / kAchievementMetaFile)) {
+    std::string_view sv(reinterpret_cast<const char*>(meta_raw->data()), meta_raw->size());
+    std::size_t pos = 0;
+    while (pos < sv.size()) {
+      std::size_t nl = sv.find('\n', pos);
+      if (nl == std::string_view::npos) nl = sv.size();
+      std::string_view line = sv.substr(pos, nl - pos);
+      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+      pos = nl < sv.size() ? nl + 1 : sv.size();
+      if (line.empty()) continue;
+      const std::size_t t1 = line.find('\t');
+      if (t1 == std::string_view::npos) continue;
+      const std::size_t t2 = line.find('\t', t1 + 1);
+      const std::size_t t3 = t2 == std::string_view::npos ? std::string_view::npos : line.find('\t', t2 + 1);
+      std::string api(line.substr(0, t1));
+      MetaRow row;
+      if (t2 == std::string_view::npos) {
+        row.title.assign(line.substr(t1 + 1));
+      } else {
+        row.title.assign(line.substr(t1 + 1, t2 - t1 - 1));
+        if (t3 == std::string_view::npos) {
+          row.detail.assign(line.substr(t2 + 1));
+        } else {
+          row.detail.assign(line.substr(t2 + 1, t3 - t2 - 1));
+          row.icon_url.assign(line.substr(t3 + 1));
+        }
+      }
+      meta_by_api[std::move(api)] = std::move(row);
+    }
+  }
+
+  const auto offline_unlocks = ReadOfflineGbeUnlocks(prefix, app_id);
+  if (const auto tsv_raw = ReadLocalFile(playden_dir / kTrophySyncTsvFile)) {
+    std::string_view sv(reinterpret_cast<const char*>(tsv_raw->data()), tsv_raw->size());
+    std::size_t pos = 0;
+    while (pos < sv.size()) {
+      std::size_t nl = sv.find('\n', pos);
+      if (nl == std::string_view::npos) nl = sv.size();
+      std::string_view line = sv.substr(pos, nl - pos);
+      if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+      pos = nl < sv.size() ? nl + 1 : sv.size();
+      if (line.empty() || line[0] == '#') continue;
+      // Format: <id>\t<api_name>\t<grade>\t<earned>\t<title>
+      const std::size_t t1 = line.find('\t');
+      if (t1 == std::string_view::npos) continue;
+      const std::size_t t2 = line.find('\t', t1 + 1);
+      if (t2 == std::string_view::npos) continue;
+      const std::size_t t3 = line.find('\t', t2 + 1);
+      if (t3 == std::string_view::npos) continue;
+      const std::size_t t4 = line.find('\t', t3 + 1);
+      if (t4 == std::string_view::npos) continue;
+      Ps5TrophyEntry e;
+      e.id = std::atoi(std::string(line.substr(0, t1)).c_str());
+      e.api_name.assign(line.substr(t1 + 1, t2 - t1 - 1));
+      const std::string_view g = line.substr(t2 + 1, t3 - t2 - 1);
+      e.grade = g.empty() ? 'B' : g[0];
+      e.unlocked = (line.substr(t3 + 1, t4 - t3 - 1) == "1");
+      e.name.assign(line.substr(t4 + 1));
+      if (const auto mit = meta_by_api.find(e.api_name); mit != meta_by_api.end()) {
+        if (!mit->second.title.empty()) e.name = mit->second.title;
+        e.detail = mit->second.detail;
+        e.icon_url = mit->second.icon_url;
+      } else if (e.id == 0) {
+        e.detail = "Unlock every achievement.";
+      }
+      if (!e.unlocked) {
+        if (const auto uit = offline_unlocks.find(e.api_name); uit != offline_unlocks.end() && uit->second > 0) {
+          e.unlocked = true;
+          e.unlock_time = uit->second;
+        }
+      }
+      out.push_back(std::move(e));
+    }
+    // Keep Platinum in sync if all non-platinum entries are unlocked.
+    if (out.size() > 1 && out[0].id == 0 && !out[0].unlocked) {
+      bool all = true;
+      for (std::size_t i = 1; i < out.size(); ++i) {
+        if (!out[i].unlocked) { all = false; break; }
+      }
+      if (all) out[0].unlocked = true;
+    }
+    return out;
+  }
+
+  // No trophy-sync.tsv yet, but achievements-meta.tsv exists.
+  if (!meta_by_api.empty()) {
+    std::vector<AchievementSchemaEntry> schema;
+    schema.reserve(meta_by_api.size());
+    for (const auto& [api, row] : meta_by_api) {
+      AchievementSchemaEntry s;
+      s.api_name = api;
+      s.display_name = row.title;
+      s.description = row.detail;
+      s.icon_url = row.icon_url;
+      schema.push_back(std::move(s));
+    }
+    out = BuildPs5TrophySet(schema, offline_unlocks);
+  }
+  return out;
 }
 
 }  // namespace playden::runtime

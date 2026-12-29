@@ -1395,6 +1395,10 @@ void Controller::TickRuntime() {
   }
   for (const auto& id : model_.TakeActivityRequests())
     WithApp(id, [this](std::uint32_t app) { runtime_->CheckActivity(app); });
+  for (const auto& id : model_.TakeTrophyRequests()) {
+    if (const auto app = id.steam_app(); app && *app != 0)
+      runtime_->RequestGameTrophies(*app);
+  }
   for (const auto id : model_.TakeProgramScanRequests())
     if (const auto root = game_roots_.find(id); root != game_roots_.end())
       WithApp(id, [this, path = root->second](std::uint32_t app) { runtime_->ScanPrograms(app, path); });
@@ -1465,6 +1469,30 @@ void Controller::TickRuntime() {
     const auto& current = *current_shared;
     if (current.revision != kept_revision_) {
       kept_revision_ = current.revision;
+      if (current.revision != trophies_revision_ && !current.trophies.empty()) {
+        trophies_revision_ = current.revision;
+        std::map<GameId, std::vector<LiveTrophyEntry>> projected;
+        for (const auto& [app, entries] : current.trophies) {
+          std::vector<LiveTrophyEntry> out;
+          out.reserve(entries.size());
+          for (const auto& e : entries) {
+            LiveTrophyEntry item;
+            item.id = e.id;
+            item.grade = e.grade;
+            item.hidden = e.hidden;
+            item.unlocked = e.unlocked;
+            item.unlock_time = e.unlock_time;
+            item.global_percent = e.global_percent;
+            item.api_name = e.api_name;
+            item.name = e.name;
+            item.detail = e.detail;
+            item.icon_url = e.icon_url;
+            out.push_back(std::move(item));
+          }
+          projected[GameId::Steam(app)] = std::move(out);
+        }
+        model_.UpdateGameTrophies(std::move(projected));
+      }
       std::vector<LiveKeptBottle> kept;
       for (const auto& bottle : current.kept_bottles) kept.push_back({bottle.game, bottle.name, bottle.kept_at, bottle.bytes});
       if (kept != kept_projected_) { kept_projected_ = kept; model_.UpdateKeptBottles(std::move(kept)); }

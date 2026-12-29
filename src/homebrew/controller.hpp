@@ -549,6 +549,7 @@ class Controller {
   // The uninstalls with their status, in order, as last projected.
   std::vector<std::pair<GameId, std::string>> uninstall_statuses_;
   std::uint64_t kept_revision_ = 0;
+  std::uint64_t trophies_revision_ = 0;
   std::vector<LiveKeptBottle> kept_projected_;
   std::vector<LiveLeftoverTitle> leftovers_projected_;
   // Games whose files are gone while their PS5 title stays (InstallService::Gone), and what that was checked against.

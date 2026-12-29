@@ -21,6 +21,7 @@ struct Ps5TrophyEntry {
   bool hidden = false;
   bool unlocked = false;
   std::int64_t unlock_time = 0;  // Unix seconds (0 if locked)
+  double global_percent = -1.0;  // 0..100 Steam global rarity, <0 if unknown/platinum
   std::string api_name;
   std::string name;
   std::string detail;
@@ -121,7 +122,13 @@ struct Ps5TrophySyncResult {
   std::string npwr_id;
   std::string user_uid;
   std::string detail;
+  std::vector<Ps5TrophyEntry> trophies;
 };
+
+// Offline fallback: reconstructs a game's trophy list from cached trophy-sync.tsv,
+// achievements-meta.tsv, and offline gbe_fork achievements.json in its prefix.
+std::vector<Ps5TrophyEntry> LoadCachedTrophiesForPrefix(const std::filesystem::path& prefix,
+                                                        std::uint32_t app_id);
 
 // Synchronizes a Steam game's trophy list to trophy-sync.tsv and (when the console's
 // local trophy2 store is reachable directly or via loopback FTP 127.0.0.1:2121) to
