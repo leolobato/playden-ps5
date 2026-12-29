@@ -5,7 +5,22 @@
 
 #include <cstdio>
 #include <cstdlib>
+#include <new>
 #include <string>
+
+// Catches a huge count or size in a damaged file that is allocated for unchecked: the answer is "no key" either way.
+// The test's own files take at most about 2 MiB.
+void* operator new(std::size_t size) {
+  constexpr std::size_t kMaxAllocation = 8 * 1024 * 1024;
+  if (size > kMaxAllocation) {
+    std::fprintf(stderr, "allocation of %zu bytes: a count or size was not checked\n", size);
+    std::abort();
+  }
+  if (void* address = std::malloc(size ? size : 1)) return address;
+  throw std::bad_alloc();
+}
+void operator delete(void* address) noexcept { std::free(address); }
+void operator delete(void* address, std::size_t) noexcept { std::free(address); }
 
 using namespace playden::ea;
 using namespace playden::ea::test;
@@ -127,6 +142,16 @@ void RefusesADamagedHeader() {
   const auto constant_count = code_count + 4 + 4 * chunk.code.size();
   CHECK(static_cast<unsigned char>(bad[constant_count]) == chunk.constants.size());
   bad[constant_count + 3] = 0x7f;
+  CHECK(TouchupDataKey(File(bad)).empty());
+  // A string larger than the file.
+  bad = Plain(chunk);
+  bad[at + 4] = 0x7f;
+  CHECK(TouchupDataKey(File(bad)).empty());
+  // The same past 32 bits, where the low half alone would fit.
+  bad = Plain(DeadSpace2(8));
+  const auto wide = bad.find(std::string("\x04\x07\x00\x00\x00\x00\x00\x00\x00STUDIO", 15));
+  CHECK(wide != std::string::npos);
+  bad[wide + 5] = 1;
   CHECK(TouchupDataKey(File(bad)).empty());
 }
 
