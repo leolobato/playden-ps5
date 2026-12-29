@@ -267,6 +267,21 @@ std::optional<std::vector<AchievementSchemaEntry>> ParseAchievementSchemaJson(st
                         if (!c.ParseString(&icon_name)) return std::nullopt;
                       } else if (akey == "hidden") {
                         if (!c.ParseBool(&entry.hidden)) return std::nullopt;
+                      } else if (akey == "player_percent_unlocked") {
+                        std::string pct_s;
+                        c.SkipWs();
+                        if (c.p < c.end && *c.p == '"') {
+                          if (!c.ParseString(&pct_s)) return std::nullopt;
+                        } else {
+                          const char* start = c.p;
+                          while (c.p < c.end && (*c.p == '.' || (*c.p >= '0' && *c.p <= '9'))) ++c.p;
+                          pct_s.assign(start, static_cast<std::size_t>(c.p - start));
+                        }
+                        if (!pct_s.empty()) {
+                          char* endptr = nullptr;
+                          const double v = std::strtod(pct_s.c_str(), &endptr);
+                          if (endptr && endptr != pct_s.c_str() && v >= 0.0 && v <= 100.0) entry.global_percent = v;
+                        }
                       } else {
                         if (!c.SkipValue(1)) return std::nullopt;
                       }

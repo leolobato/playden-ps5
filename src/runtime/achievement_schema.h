@@ -20,6 +20,7 @@ struct AchievementSchemaEntry {
   std::string description;
   std::string icon_url;
   bool hidden = false;
+  double global_percent = 50.0;
 };
 
 inline constexpr const char* kAchievementMetaFile = "achievements-meta.tsv";

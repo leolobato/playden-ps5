@@ -331,7 +331,7 @@ target_link_libraries(playden_homebrew_runtime_host PUBLIC playden_native_coordi
     playden_runtime_private_directories playden_runtime_launch_service playden_runtime_session_reconciler
     playden_storage playden_steam_cm_codec playden_runtime_steamworks playden_runtime_layout_migration playden_local_store
     playden_self_update playden_steam_core playden_gog playden_epic playden_ea playden_steam_cm playden_runtime_publisher playden_runtime_publisher_install playden_publisher_runtime
-    playden_web_logs)
+    playden_web_logs playden_homebrew_artwork)
 
 add_library(playden_homebrew_artwork STATIC
     "${CMAKE_SOURCE_DIR}/src/homebrew/artwork.cpp"
@@ -795,6 +795,19 @@ if(BUILD_TESTING)
     target_compile_features(runtime_achievement_schema_native_policy_test PRIVATE cxx_std_17)
     target_compile_definitions(runtime_achievement_schema_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1)
     add_test(NAME runtime_achievement_schema_native_policy COMMAND runtime_achievement_schema_native_policy_test)
+    add_executable(runtime_ps5_trophy_sync_test tests/runtime_ps5_trophy_sync_test.cpp)
+    target_link_libraries(runtime_ps5_trophy_sync_test PRIVATE playden_runtime_steamworks)
+    add_test(NAME runtime_ps5_trophy_sync COMMAND runtime_ps5_trophy_sync_test)
+    add_executable(runtime_ps5_trophy_sync_native_policy_test
+        tests/runtime_ps5_trophy_sync_test.cpp
+        "${CMAKE_SOURCE_DIR}/src/runtime/ps5_trophy_sync.cpp"
+        "${CMAKE_SOURCE_DIR}/src/runtime/achievement_schema.cpp"
+        "${CMAKE_SOURCE_DIR}/src/platform/managed_directory.cpp")
+    target_include_directories(runtime_ps5_trophy_sync_native_policy_test PRIVATE "${CMAKE_SOURCE_DIR}/src")
+    target_compile_features(runtime_ps5_trophy_sync_native_policy_test PRIVATE cxx_std_17)
+    target_compile_definitions(runtime_ps5_trophy_sync_native_policy_test PRIVATE PLAYDEN_PLATFORM_PS5=1)
+    target_link_libraries(runtime_ps5_trophy_sync_native_policy_test PRIVATE playden_sqlite_reader)
+    add_test(NAME runtime_ps5_trophy_sync_native_policy COMMAND runtime_ps5_trophy_sync_native_policy_test)
     add_executable(runtime_steam_library_test tests/runtime_steam_library_test.cpp)
     target_link_libraries(runtime_steam_library_test PRIVATE playden_runtime_steamworks)
     add_test(NAME runtime_steam_library COMMAND runtime_steam_library_test)

@@ -42,7 +42,10 @@
 #include "runtime/steam_input.h"
 #include "runtime/steam_stub.h"
 #include "runtime/steam_client_install.h"
+#include "homebrew/artwork_backend.hpp"
+#include "homebrew/title_icon.hpp"
 #include "runtime/achievement_schema.h"
+#include "runtime/ps5_trophy_sync.h"
 #include "runtime/steam_host.h"
 #include "runtime/steam_library.h"
 #include "runtime/steamworks.h"
@@ -1847,6 +1850,79 @@ void RuntimeHost::CatchUpSteamworks(Composition& c) {
       SettleBottle(c, *record, "steamworks");
     Log("steamworks catch-up app=" + app + " " + (refused.empty() ? std::string("applied") : "failed: " + refused));
   }
+  // Automatically keep every installed Steam game's native PS5 Trophy list
+  // (/user/trophy2 + TRPTITLE.DAT + trophy_tracker.db + trophy-sync.tsv) in sync.
+  if (config_.fetch_text) {
+    std::uint64_t active_steam_id = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      active_steam_id = steam_id_;
+    }
+    for (const auto& record : c.repository.Snapshot()) {
+      {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (stopping_ || kit_reload_requested_) break;
+      }
+      if (record.state != rt::PreparationState::kReady || record.runtime_number == 0) continue;
+      if (record.install_id.rfind("steam-", 0) != 0) continue;
+      const auto prefix = HostPath(record.data_root) / "library" / "prefixes" / "game";
+      std::string fetch_error;
+      const auto url = rt::AchievementSchemaUrl(record.runtime_number, "brazilian");
+      const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &fetch_error);
+      if (!body) continue;
+      const auto parsed = rt::ParseAchievementSchemaJson(record.runtime_number, *body);
+      if (!parsed || parsed->empty()) continue;
+      if (!rt::AchievementMetaExists(prefix)) (void)rt::WriteAchievementMeta(prefix, *parsed);
+      rt::Ps5TrophySyncRequest req;
+      req.app_id = record.runtime_number;
+      req.title_id = record.title_id;
+      {
+        std::string gname;
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          if (const auto it = title_names_.find(record.runtime_number); it != title_names_.end()) gname = it->second;
+        }
+        if (gname.empty()) {
+          if (const auto inst = InstalledTitleName(record)) gname = *inst;
+        }
+        constexpr std::string_view kSteamSuffix = " (Steam)";
+        if (gname.size() > kSteamSuffix.size() &&
+            gname.compare(gname.size() - kSteamSuffix.size(), kSteamSuffix.size(), kSteamSuffix) == 0) {
+          gname.resize(gname.size() - kSteamSuffix.size());
+        }
+        req.game_name = gname.empty() ? ("Steam " + std::to_string(record.runtime_number)) : std::move(gname);
+      }
+      req.prefix = prefix;
+      if (!record.title_id.empty()) {
+        req.title_icon_png_path = "/data/homebrew/" + record.title_id + "/sce_sys/icon0.png";
+      }
+      req.schema = *parsed;
+      if (active_steam_id != 0) {
+        std::string prof_err;
+        const std::string prof_url = "https://steamcommunity.com/profiles/" + std::to_string(active_steam_id) +
+                                     "/stats/appid/" + std::to_string(record.runtime_number) + "/achievements";
+        if (const auto html = config_.fetch_text(prof_url, 2u * 1024u * 1024u, cancel_downloads_, &prof_err)) {
+          req.unlocked_unix_by_api = rt::ParseSteamCommunityUnlocksHtml(*html);
+        }
+      }
+      req.fetch_bytes = [&](const std::string& badge_url) -> std::optional<std::vector<std::uint8_t>> {
+        std::string berr;
+        const auto raw_str = config_.fetch_text(badge_url, 2u * 1024u * 1024u, cancel_downloads_, &berr);
+        if (!raw_str || raw_str->empty()) return std::nullopt;
+        std::vector<std::uint8_t> encoded(raw_str->begin(), raw_str->end());
+        const auto decoded = DecodeArtwork(encoded);
+        if (!decoded) return std::nullopt;
+        const auto png_str = MakeTitleIcon(*decoded);
+        if (!png_str || png_str->empty()) return std::nullopt;
+        return std::vector<std::uint8_t>(png_str->begin(), png_str->end());
+      };
+      req.now_unix_seconds = config_.unix_time();
+      const auto sync_res = rt::SyncSteamGameToPs5(req);
+      Log("trophy2 auto-sync app=" + std::to_string(record.runtime_number) +
+          " npwr=" + sync_res.npwr_id + " console=" + std::to_string(sync_res.console_synced ? 1 : 0) +
+          " detail=" + sync_res.detail);
+    }
+  }
 }
 
 // How long a failed ask for a game's Steam Input configuration waits before Play asks again.
@@ -2091,31 +2167,84 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
           !rt::WriteSteamAppIdBeside(root.string(), result.found, start_folders(), steam_app.app_id))
         Log("steamworks app=" + std::to_string(record.runtime_number) + " steam_appid.txt could not be written");
     }
-    if (result.ok && !other_store && steam_app.app_id != 0 && config_.fetch_text && redist_work_.downloads &&
-        !rt::AchievementMetaExists(files.prefix)) {
-      std::string fetch_error;
-      const auto url = rt::AchievementSchemaUrl(steam_app.app_id, identity.language);
-      const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &fetch_error);
-      if (body) {
-        const auto parsed = rt::ParseAchievementSchemaJson(steam_app.app_id, *body);
-        if (parsed && rt::WriteAchievementMeta(files.prefix, *parsed)) {
-          Log("steamworks app=" + std::to_string(record.runtime_number) +
-              " achievements schema cached=" + std::to_string(parsed->size()));
-        } else {
-          Log("steamworks app=" + std::to_string(record.runtime_number) +
-              " achievements schema parse/write failed");
-        }
-      } else if (!fetch_error.empty()) {
-        Log("steamworks app=" + std::to_string(record.runtime_number) +
-            " achievements schema not fetched: " + fetch_error);
-      }
-    }
   } else {
     result = rt::RestoreSteamworks(root.string(), rt::RetiredSteamApiSha256(), *files.steam_api_copies, imported);
     // A game from another store has no Steam app of its own to name.
     if (steam_host && result.ok && !other_store &&
         !rt::WriteSteamAppIdBeside(root.string(), result.found, start_folders(), steam_app.app_id))
       Log("steamworks app=" + std::to_string(record.runtime_number) + " steam_appid.txt could not be written");
+  }
+  // Cache localized achievement metadata and sync the game to the PS5 native
+  // Trophy list (/user/trophy2 + trophy-sync.tsv) in both Online and Offline modes.
+  if (result.ok && !other_store && steam_app.app_id != 0 && config_.fetch_text && redist_work_.downloads) {
+    std::uint64_t active_steam_id = 0;
+    std::string gname;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      active_steam_id = steam_id_;
+      if (const auto it = title_names_.find(record.runtime_number); it != title_names_.end()) gname = it->second;
+    }
+    if (gname.empty()) {
+      if (const auto inst = InstalledTitleName(record)) gname = *inst;
+    }
+    constexpr std::string_view kSteamSuffix = " (Steam)";
+    if (gname.size() > kSteamSuffix.size() &&
+        gname.compare(gname.size() - kSteamSuffix.size(), kSteamSuffix.size(), kSteamSuffix) == 0) {
+      gname.resize(gname.size() - kSteamSuffix.size());
+    }
+    std::string fetch_error;
+    const auto url = rt::AchievementSchemaUrl(steam_app.app_id, "brazilian");
+    const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &fetch_error);
+    if (body) {
+      const auto parsed = rt::ParseAchievementSchemaJson(steam_app.app_id, *body);
+      if (parsed && (!rt::AchievementMetaExists(files.prefix) ? rt::WriteAchievementMeta(files.prefix, *parsed) : true)) {
+        Log("steamworks app=" + std::to_string(record.runtime_number) +
+            " achievements schema cached=" + std::to_string(parsed->size()));
+        if (!parsed->empty()) {
+          rt::Ps5TrophySyncRequest sync_req;
+          sync_req.app_id = steam_app.app_id;
+          sync_req.title_id = record.title_id;
+          sync_req.game_name = gname.empty() ? ("Steam " + std::to_string(steam_app.app_id)) : gname;
+          sync_req.prefix = files.prefix;
+          if (!record.title_id.empty()) {
+            sync_req.title_icon_png_path = "/data/homebrew/" + record.title_id + "/sce_sys/icon0.png";
+          }
+          sync_req.schema = *parsed;
+          if (active_steam_id != 0) {
+            std::string prof_err;
+            const std::string prof_url = "https://steamcommunity.com/profiles/" + std::to_string(active_steam_id) +
+                                         "/stats/appid/" + std::to_string(steam_app.app_id) + "/achievements";
+            if (const auto html = config_.fetch_text(prof_url, 2u * 1024u * 1024u, cancel_downloads_, &prof_err)) {
+              sync_req.unlocked_unix_by_api = rt::ParseSteamCommunityUnlocksHtml(*html);
+            }
+          }
+          sync_req.fetch_bytes = [&](const std::string& badge_url) -> std::optional<std::vector<std::uint8_t>> {
+            std::string berr;
+            const auto raw_str = config_.fetch_text(badge_url, 2u * 1024u * 1024u, cancel_downloads_, &berr);
+            if (!raw_str || raw_str->empty()) return std::nullopt;
+            std::vector<std::uint8_t> encoded(raw_str->begin(), raw_str->end());
+            const auto decoded = DecodeArtwork(encoded);
+            if (!decoded) return std::nullopt;
+            const auto png_str = MakeTitleIcon(*decoded);
+            if (!png_str || png_str->empty()) return std::nullopt;
+            return std::vector<std::uint8_t>(png_str->begin(), png_str->end());
+          };
+          sync_req.now_unix_seconds = config_.unix_time();
+          const auto sync_res = rt::SyncSteamGameToPs5(sync_req);
+          Log("steamworks app=" + std::to_string(record.runtime_number) +
+              " trophy2 sync npwr=" + sync_res.npwr_id +
+              " tsv=" + std::to_string(sync_res.tsv_written ? 1 : 0) +
+              " console=" + std::to_string(sync_res.console_synced ? 1 : 0) +
+              " detail=" + sync_res.detail);
+        }
+      } else {
+        Log("steamworks app=" + std::to_string(record.runtime_number) +
+            " achievements schema parse/write failed");
+      }
+    } else if (!fetch_error.empty()) {
+      Log("steamworks app=" + std::to_string(record.runtime_number) +
+          " achievements schema not fetched: " + fetch_error);
+    }
   }
   // Valve's library finds the client through the registry values a running Steam writes. In this mode they name the
   // client in the bottle; in any other they go, or Valve's library would still load it (the Steam host writes its own
