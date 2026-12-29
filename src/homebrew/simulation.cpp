@@ -350,8 +350,8 @@ const Installation* find_installation(const State& state, GameId id) {
 bool is_installed(const State& state, GameId id) {
     const auto found = std::find_if(state.installations.begin(), state.installations.end(),
                                     [id](const Installation& installation) { return installation.game_id == id; });
-    // The same rule the tiles use (view.cpp): on a console a record is enough, because the size is
-    // measured after it loads, and asking before that measurement hid a game's rows on first open.
+    // The same rule the tiles use (view.cpp): a live installation is installed even when its size isn't known (its
+    // install record names none, or its drive is absent and the registry has none). The fixture's 0 bytes: not installed.
     return found != state.installations.end() && (found->installed_bytes > 0 || !state.simulation_mode);
 }
 

@@ -4386,6 +4386,53 @@ void live_manage_uninstall_finishes_unfinished_removals(const std::filesystem::p
     }
 }
 
+// An installation whose size isn't known (its install record names none, or its drive is absent and the registry has
+// none) is installed all the same, as its tile and page show it: Game actions has an installed game's rows and offers Uninstall.
+void live_unknown_size_is_installed(const std::filesystem::path& base) {
+    const auto offers = [](const Simulation& model, const std::string& key) {
+        const auto& modals = model.state().navigation.modals;
+        return !modals.empty() && modals.back().id == "context" &&
+               std::find(modals.back().action_keys.begin(), modals.back().action_keys.end(), key) != modals.back().action_keys.end();
+    };
+    const auto uninstall_enabled = [](const Simulation& model) {
+        const auto& rows = model.view().rows;
+        const auto found = std::find_if(rows.begin(), rows.end(), [](const auto& row) { return row.key == "uninstall"; });
+        return found != rows.end() && found->enabled;
+    };
+    auto model = make_live(base);
+    model.UpdateAccount({AuthState::SignedIn, "76561198000000002", "Owner", {}, {}, false});
+    check(model.UpdateLibrary({{{SteamId(20), "Stray", "", "", ""}}, false, {}, false, true, 1}), "unknown size: library delivered");
+    check(model.action("details:20"), "unknown size: the game's page opens");
+    activate(model, "details-more");
+    check(!offers(model, "share-feedback") && !offers(model, "manage-saves") && !uninstall_enabled(model),
+          "unknown size: a game without an installation has none of an installed game's rows");
+    model.action("circle");
+
+    // Before the runtime says anything about its title, as right after Playden starts; on a connected drive and an absent one.
+    for (const bool available : {false, true}) {
+        model.UpdateInstalls({}, {{SteamId(20), 0, available ? "internal" : "usb0", available}});
+        activate(model, "details-more");
+        for (const char* key : {"game-settings", "game-maintenance", "manage-saves", "share-feedback"})
+            check(offers(model, key), "unknown size: Game actions has the installed game's rows before its title is known");
+        check(uninstall_enabled(model), "unknown size: Uninstall is offered before the title is known");
+        model.action("circle");
+    }
+
+    playden::homebrew::LiveRuntimeGame stray;
+    stray.game_id = SteamId(20);
+    stray.prepared = stray.ready = stray.has_title = true;
+    model.UpdateRuntime(playden::homebrew::RuntimeState::Ready, {stray});
+    activate(model, "details-more");
+    check(offers(model, "manage-saves") && offers(model, "share-feedback"), "unknown size: a ready game keeps the rows");
+    check(uninstall_enabled(model), "unknown size: a ready game can be uninstalled");
+    activate(model, "uninstall");
+    activate(model, "confirm-destructive");
+    const auto requests = model.TakeInstallRequests();
+    check(requests.size() == 1 && requests[0].kind == playden::homebrew::InstallRequestKind::Uninstall &&
+              requests[0].game_id == SteamId(20),
+          "unknown size: Uninstall asks for the game's uninstall");
+}
+
 // Settings › Games: Manage installed games counts the saved check's updates and opens on Uninstall;
 // Game updates says how the check stands and opens on Updates. Both read the saved result without asking Steam.
 // The Runtimes tab: what is due, what it skips and why, and a batch that goes one game at a time and stops before
@@ -5552,6 +5599,7 @@ int main() {
     live_update_check_stores(base / "update-check-stores");
     live_manage_games_tabs(base / "manage-games");
     live_manage_uninstall_finishes_unfinished_removals(base / "manage-unfinished");
+    live_unknown_size_is_installed(base / "unknown-size");
     live_manage_update_selected(base / "update-selected");
     live_manage_runtimes(base / "manage-runtimes");
     live_share_runtime_files(base / "share-runtime-files");
