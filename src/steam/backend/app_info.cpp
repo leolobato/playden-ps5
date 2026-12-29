@@ -987,6 +987,22 @@ bool EligibleLaunches(const AppInfo& app, const std::set<std::uint32_t>& owned_a
   };
   if (std::any_of(eligible.begin(), eligible.end(), [&](const AppLaunch& launch) { return !server(launch); }))
     eligible.erase(std::remove_if(eligible.begin(), eligible.end(), server), eligible.end());
+  // A VR option starts a game the console can't show (Operation Wolf Returns lists OperationWolfXR.exe first, #1497): it
+  // is left out while a flat one remains. A flat one that needs a DLC only takes the place of VR ones that need one too
+  // (Serious Sam Fusion). Steam's type is all that tells them apart: flat options name VR in their arguments (-novr).
+  const auto vr = [](const AppLaunch& launch) {
+    const auto type = LowerString(launch.type);
+    return type == "vr" || type == "othervr" || type == "openvroverlay" || type == "osvr" || type == "openxr";
+  };
+  const auto flat = [&](const AppLaunch& launch) { return !vr(launch); };
+  const bool any_flat = std::any_of(eligible.begin(), eligible.end(), flat);
+  const bool own_flat = std::any_of(eligible.begin(), eligible.end(),
+                                    [&](const AppLaunch& launch) { return flat(launch) && own(launch); });
+  eligible.erase(std::remove_if(eligible.begin(), eligible.end(),
+                                [&](const AppLaunch& launch) {
+                                  return vr(launch) && (own_flat || (any_flat && !own(launch)));
+                                }),
+                 eligible.end());
   std::set<std::string> ids;
   for (const AppLaunch& launch : eligible) ids.insert(launch.id);
   if (eligible.empty() || ids.size() != eligible.size()) {

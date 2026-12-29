@@ -931,6 +931,79 @@ void TestEligibleLaunches() {
   CHECK((LaunchIds(launches) == Strings{"3"}) && !any_branch);
 }
 
+// Steam's VR launch options (types vr, othervr and openxr) are left out while a flat one is listed (#1497), never when
+// they're all there is. The lists are Steam's own, without the entries for other systems.
+void TestVrLaunches() {
+  struct Case {
+    const char* name;
+    const char* launch;
+    std::set<std::uint32_t> owned;
+    Strings ids;
+    const char* first;
+  };
+  const Case cases[] = {
+      {"Operation Wolf Returns: First Mission",
+       R"("0" { "executable" "OperationWolfXR.exe" "type" "openxr" "description" "Operation Wolf Returns: First Mission VR" }
+          "1" { "executable" "OperationWolf.exe" "type" "option2" "description" "Operation Wolf Returns: First Mission" })",
+       {}, {"1"}, "OperationWolf.exe"},
+      {"VRChat",
+       R"("0" { "executable" "launch.exe" "type" "vr" "config" { "oslist" "windows" } }
+          "1" { "executable" "launch.exe" "arguments" "--no-vr" "type" "option1" "description" "in Desktop (Non-VR) Mode" })",
+       {}, {"1"}, "launch.exe"},
+      {"Rez Infinite",
+       R"("0" { "executable" "Rez-infinite.exe" "arguments" "vr=0" "type" "default" }
+          "1" { "executable" "Rez-infinite.exe" "arguments" "vr=1" "type" "vr" }
+          "2" { "executable" "Rez-infinite.exe" "arguments" "vr=2" "type" "othervr" })",
+       {}, {"0"}, "Rez-infinite.exe"},
+      {"Steam's type in another case",
+       R"("0" { "executable" "GameXR.exe" "type" "OpenXR" } "1" { "executable" "Game.exe" })", {}, {"1"}, "Game.exe"},
+      {"an OSVR option",
+       R"("0" { "executable" "GameOSVR.exe" "type" "osvr" } "1" { "executable" "Game.exe" })", {}, {"1"}, "Game.exe"},
+      {"a SteamVR overlay",
+       R"("0" { "executable" "Overlay.exe" "type" "openvroverlay" } "1" { "executable" "Game.exe" })", {}, {"1"}, "Game.exe"},
+      {"SUPERHOT VR, a VR-only game", R"("8" { "executable" "SUPERHOT_VR.exe" "type" "openxr" })", {}, {"8"}, "SUPERHOT_VR.exe"},
+      {"a VR-only game with a dedicated server",
+       R"("0" { "executable" "GameVR.exe" "type" "vr" } "1" { "executable" "DedicatedServer.exe" })", {}, {"0"}, "GameVR.exe"},
+      // Every option of Serious Sam Fusion needs a DLC, the flat game's or the VR game's.
+      {"Serious Sam Fusion with both DLC",
+       R"("1" { "executable" "Bin/x64/Sam2017.exe" "type" "default" "config" { "ownsdlc" "612560" } }
+          "7" { "executable" "Bin/x64/Sam2017_VR.exe" "type" "vr" "config" { "ownsdlc" "588580" } })",
+       {612560, 588580}, {"1"}, "Bin/x64/Sam2017.exe"},
+      {"Serious Sam Fusion with the VR DLC only",
+       R"("1" { "executable" "Bin/x64/Sam2017.exe" "type" "default" "config" { "ownsdlc" "612560" } }
+          "7" { "executable" "Bin/x64/Sam2017_VR.exe" "type" "vr" "config" { "ownsdlc" "588580" } })",
+       {588580}, {"7"}, "Bin/x64/Sam2017_VR.exe"},
+      // What needs a DLC never takes the place of the game's own option.
+      {"a VR game with a flat DLC program",
+       R"("0" { "executable" "GameVR.exe" "type" "vr" } "1" { "executable" "Extra.exe" "config" { "ownsdlc" "999" } })",
+       {999}, {"0", "1"}, "GameVR.exe"},
+      {"a VR game with a VR DLC and a flat DLC",
+       R"("0" { "executable" "GameVR.exe" "type" "vr" }
+          "1" { "executable" "ExtraVR.exe" "type" "vr" "config" { "ownsdlc" "998" } }
+          "2" { "executable" "Extra.exe" "config" { "ownsdlc" "999" } })",
+       {998, 999}, {"0", "2"}, "GameVR.exe"},
+      // The flat option of another branch isn't one for this branch.
+      {"a flat option for another branch",
+       R"("0" { "executable" "GameXR.exe" "type" "openxr" } "1" { "executable" "Game.exe" "config" { "betakey" "debug" } })",
+       {}, {"0"}, "GameXR.exe"},
+      // Options that all name another branch are candidates too, and the same rule holds for them.
+      {"options for another branch only",
+       R"("0" { "executable" "GameXR.exe" "type" "openxr" "config" { "betakey" "debug" } }
+          "1" { "executable" "Game.exe" "config" { "betakey" "debug" } })",
+       {}, {"1"}, "Game.exe"},
+  };
+  for (const auto& test : cases) {
+    const auto app = ParseAppInfo(kApp, "\"appinfo\" { \"appid\" \"" + std::to_string(kApp) +
+                                            "\" \"config\" { \"launch\" { " + test.launch + " } } }");
+    std::vector<AppLaunch> launches;
+    std::string reason;
+    const bool eligible = app && EligibleLaunches(*app, test.owned, "public", &launches, &reason);
+    if (!eligible || LaunchIds(launches) != test.ids || launches[0].executable != test.first)
+      std::fprintf(stderr, "%s: %s\n", test.name, launches.empty() ? reason.c_str() : launches[0].executable.c_str());
+    CHECK(eligible && LaunchIds(launches) == test.ids && launches[0].executable == test.first);
+  }
+}
+
 // Versions: each branch installs its own manifests, with no fallback to the public ones.
 void TestVersions() {
   const AppInfo app = Fixture(7000, "versions-7000.vdf");
@@ -1405,6 +1478,7 @@ int main(int argc, char** argv) {
   TestDlcAppDepots();
   TestSelectionNeedsTheGamesContent();
   TestEligibleLaunches();
+  TestVrLaunches();
   TestVersions();
   TestDlcChoice();
   TestWindowsArguments();

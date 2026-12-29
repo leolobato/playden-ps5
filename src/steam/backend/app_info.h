@@ -286,7 +286,8 @@ bool IsDedicatedServerProgram(std::string_view executable);
 
 // Windows launch entries usable on `branch` (empty: public), default type first, then by id. When no
 // entry is for that branch, every branch's entries; `any_branch` then says so. A dedicated server is
-// left out while another entry remains.
+// left out while another entry remains, and so is a VR entry while a flat one does (a flat
+// one that needs a DLC counts only against VR entries that need one too).
 bool EligibleLaunches(const AppInfo& app, const std::set<std::uint32_t>& owned_apps, std::string_view branch,
                       std::vector<AppLaunch>* launches, std::string* reason, bool* any_branch = nullptr);
 
