@@ -383,6 +383,9 @@ struct LiveRuntimeGame {
     // Its setup stopped before Ready and left a PS5 title or bottle made with an earlier kit: Try again
     // can't finish it, Recreate bottle does (RuntimeInstallView::setup_other_kit).
     bool setup_other_kit = false;
+    // Its PS5 title was deleted outside Playden (RuntimeInstallView::title_missing): Recreate bottle makes it again.
+    bool title_missing = false;
+    bool needs_recreate() const { return setup_other_kit || title_missing; }
     // A move stopped part way: "Needs repair", but only Play finishes it.
     bool moving = false;
     // Has a prepared title (Ready, perhaps with an update or repair to make): its Game

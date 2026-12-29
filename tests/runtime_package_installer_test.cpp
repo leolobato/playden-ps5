@@ -1290,6 +1290,14 @@ void RenamedKitRefreshesItsTitles() {
     const auto refreshed = installer.RefreshTitle(record);
     if (!renamed) {
       CHECK(refreshed.state == PackageActionState::kFailed && refreshed.code == "refresh-ownership");
+      // The log names the check that failed; a title folder deleted outside Playden is one of them (#1584).
+      const auto logged = [&](const std::string& check) {
+        return std::count(fixture.logs.begin(), fixture.logs.end(),
+                          "title refresh refused install=" + record.install_id + " check=" + check) == 1;
+      };
+      CHECK(logged("title-marker-identity") && !logged("title-folder"));
+      std::filesystem::remove_all(fixture.host_data / "homebrew/FAKE78001");
+      CHECK(installer.RefreshTitle(record).code == "refresh-ownership" && logged("title-folder"));
       continue;
     }
     if (refreshed.state != PackageActionState::kComplete) std::fprintf(stderr, "refresh: %s %s\n", refreshed.code.c_str(), refreshed.message.c_str());

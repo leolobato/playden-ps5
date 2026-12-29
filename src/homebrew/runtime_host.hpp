@@ -372,6 +372,9 @@ struct RuntimeInstallView {
   // another kit: Try again can't finish over it, and Prepare refuses. Recreate bottle (remove, then prepare)
   // does, keeping saves and settings.
   bool setup_other_kit = false;
+  // A Ready game whose PS5 title folder is gone (deleted outside Playden, #1584): there is nothing left to update
+  // or repair, and Prepare refuses. Recreate bottle makes the title again, keeping saves and settings.
+  bool title_missing = false;
   // Publication admission result for Ready titles ("ok" or the refusal); a
   // refusal means the next start would be refused, and Prepare repairs it.
   std::string admission = "ok";
@@ -1363,6 +1366,8 @@ class RuntimeHost {
   enum class RetiredSource { kGone, kPresent, kUnknown };
   RetiredSource CheckRetiredSource(const std::string& title_id, const std::string& operation_id, bool delete_retired);
   int LstatTitleSource(const std::filesystem::path& source, struct stat* info) const;
+  // Whether a Ready game's title folder is positively gone; one that can't be read doesn't count.
+  bool TitleFolderMissing(const runtime::RuntimeInstall& record) const;
   // Marks a bottle as kept saves (<install id>.kept), as Uninstall without "delete saves" does.
   std::optional<RemovalFailure> KeepBottle(const std::filesystem::path& bottle, const std::string& install_id,
                                            const GameId& game, std::uint32_t runtime_number, const std::string& name,

@@ -4937,6 +4937,34 @@ void live_setup_from_an_earlier_kit_offers_recreate() {
           "Update runtime points to Recreate bottle");
     const auto* recreate = find_row(model, "maintenance-recreate");
     check(recreate && recreate->enabled, "Recreate bottle is there to use");
+
+    // A set-up game whose PS5 title was deleted (#1584) gets the same way out, in its own words.
+    const std::string gone = "Its PS5 title was deleted · Recreate the bottle to make it again (saves are kept)";
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    broke = {}; broke.game_id = SteamId(35); broke.status = "Needs repair"; broke.has_title = broke.prepared = true;
+    broke.can_prepare = broke.title_missing = true; broke.detail = gone; broke.activity = TitleActivity::Stopped;
+    model.UpdateRuntime(RuntimeState::Ready, {spire, broke});
+    check(model.action("details:35"), "details open");
+    play = find_row(model, "details-play");
+    check(play && play->enabled && play->title == "Recreate bottle…" && play->action == "prep-recreate-35",
+          "the game page offers Recreate bottle instead of Play");
+    check(find_row(model, "details-hint") &&
+              find_row(model, "details-hint")->title ==
+                  "The game's PS5 title was deleted. Recreate bottle makes it again; saves and settings are kept.",
+          "the hint says the title was deleted");
+    activate(model, "details-more");
+    activate(model, "game-maintenance");
+    model.TakeActivityRequests();
+    model.UpdateRuntime(RuntimeState::Ready, {spire, broke});
+    const auto* repair = find_row(model, "maintenance-repair");
+    check(repair && !repair->enabled && repair->subtitle == "The game's PS5 title was deleted. Use Recreate bottle to make it again.",
+          "Repair has no title to repair");
+    check(find_row(model, "maintenance-recreate") && find_row(model, "maintenance-recreate")->enabled, "Recreate bottle can run");
+    while (!model.state().navigation.modals.empty()) model.action("circle");
+    activate(model, "details-play");
+    activate(model, "confirm-destructive");
+    check(model.TakeMaintenanceRequests() == Requests{{SteamId(35), MaintenanceKind::RecreateBottle}},
+          "confirmed, the title is made again");
 }
 
 // The game page of a waiting game names the game right ahead of it and offers Prepare next.

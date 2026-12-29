@@ -2686,12 +2686,24 @@ PackageActionResult FilesystemPackageInstaller::RefreshTitle(const RuntimeInstal
     return marker->substr(start, marker->find('\n', start) - start);
   };
   const auto title_digest = old_digest(title_marker);
-  if (!IsDirectoryNoSymlink(paths->title) || !BottleTreeAdmitted(*paths, paths->bottle) ||
-      !title_marker || !bottle_marker || !IsHexDigest(title_digest) || old_digest(bottle_marker) != title_digest ||
-      !WithFilesDigest(new_title, title_digest) || !WithFilesDigest(new_bottle, title_digest) ||
-      RespinIdentity(new_title, kit_.kit_id) != RespinIdentity(*title_marker, kit_.kit_id) ||
-      RespinIdentity(new_bottle, kit_.kit_id) != RespinIdentity(*bottle_marker, kit_.kit_id))
+  // One refusal for the player; the log names the check (#1584).
+  const char* refused = !IsDirectoryNoSymlink(paths->title)              ? "title-folder"
+                        : !BottleTreeAdmitted(*paths, paths->bottle)     ? "bottle-folders"
+                        : !title_marker                                  ? "title-marker"
+                        : !bottle_marker                                 ? "bottle-marker"
+                        : !IsHexDigest(title_digest)                     ? "title-marker-digest"
+                        : old_digest(bottle_marker) != title_digest      ? "marker-digests-differ"
+                        : !WithFilesDigest(new_title, title_digest) || !WithFilesDigest(new_bottle, title_digest)
+                            ? "kit-marker"
+                        : RespinIdentity(new_title, kit_.kit_id) != RespinIdentity(*title_marker, kit_.kit_id)
+                            ? "title-marker-identity"
+                        : RespinIdentity(new_bottle, kit_.kit_id) != RespinIdentity(*bottle_marker, kit_.kit_id)
+                            ? "bottle-marker-identity"
+                            : nullptr;
+  if (refused) {
+    if (operations_.log) operations_.log("title refresh refused install=" + record.install_id + " check=" + refused);
     return Failed("refresh-ownership", "installed title and bottle are not this install's from a compatible kit");
+  }
   // The player's art in the title is kept first: the files below then leave it as it is.
   if (const auto adopted = AdoptCustomTitleArt(record); adopted.state != PackageActionState::kComplete) return adopted;
   // Update keeps the title's layout (#1001): a title that shares the runtime gets this kit's shared folder and names

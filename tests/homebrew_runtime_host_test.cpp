@@ -1524,6 +1524,106 @@ void SetupFromAnEarlierKitAsksForRecreate() {
   host.Shutdown();
 }
 
+// A Ready game whose PS5 title was deleted outside Playden (#1584). Update and Repair both read the title's folder, so
+// they failed the same way on every try, under any kit. The snapshot says the title is gone, Prepare and maintenance
+// refuse with the way out and change nothing, and Recreate bottle (remove, then prepare) makes it again with the saves.
+void DeletedTitleAsksForRecreate() {
+  Fixture fixture;
+  auto config = fixture.Config();
+  config.host_namespace_prefix = fixture.root;
+  config.package_paths.console_data_root = "/data";
+  config.package_paths.host_data_root = fixture.root / "data";
+  config.package_operations.hash_file = HashArtifactFile;
+  config.package_operations.hash_bytes = HashArtifactBytes;
+  config.package_operations.free_space_unverifiable = true;
+  config.package_operations.validate_bottle = [](const fs::path& bottle) {
+    return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+  };
+  unsigned uuids = 0;
+  config.uuid = [&uuids]() -> std::optional<std::string> {
+    ++uuids; return std::string("00000000-0000-4000-8000-0000000000") + (uuids < 10 ? "0" : "") + std::to_string(uuids);
+  };
+  config.unix_time = [] { return std::int64_t{1760000000}; };
+  config.removal_confirm_polls = 3;
+  config.removal_poll_interval = std::chrono::milliseconds(1);
+  unsigned unregistered = 0;
+  config.unregister_title = [&unregistered](const std::string&, const std::string&) {
+    ++unregistered;
+    return TitleRemoverResult{true, 0, "answered"};
+  };
+  Write(fixture.root / "data/homebrew/FAKE77031/games/220/hl2.exe", "existing-game", 0644);
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(kKitPublicationOpenModes);
+  std::sort(kit.capabilities.begin(), kit.capabilities.end());
+  auto saved = std::make_shared<std::atomic<std::uint64_t>>(0);
+  config.settings_record = [saved](const playden::GameId&) -> std::optional<GameSettingsRecord> {
+    GameSettingsRecord record;
+    record.revision = *saved;
+    return record;
+  };
+  config.admit_kit = [kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+  const auto prepare = [](RuntimeHost& host) {
+    const auto before = host.Snapshot().prepares_handled;
+    host.Prepare(Hl2());
+    return WaitFor(host, [before](const RuntimeSnapshot& s) { return !s.preparing_app && s.prepares_handled > before; }, 60);
+  };
+  std::optional<RuntimeHost> first(std::in_place, config);
+  RuntimeHost& host = *first;
+  CHECK(host.Start());
+  WaitFor(host, Started);
+  const auto ready = prepare(host);
+  CHECK(ready.installs.size() == 1 && ready.installs[0].state == PreparationState::kReady && !ready.installs[0].title_missing);
+  const auto title = fixture.root / "data/homebrew" / ready.installs[0].title_id;
+  const auto save = fixture.root / "data/playden/games/steam-220/library/prefixes/game/drive_c/users/steamuser/save.dat";
+  Write(save, "player-save", 0600);
+  const auto bottle_open = [&fixture] {
+    struct stat info{};
+    return lstat((fixture.root / "data/playden/games/steam-220").c_str(), &info) == 0 && (info.st_mode & 07777) == 0777;
+  };
+  CHECK(bottle_open());
+
+  // The folder goes and the console no longer lists the title. The kit stays the same.
+  fs::remove_all(title);
+  fixture.registered = false; fixture.submitted = false;
+  const auto records_before = Read(fixture.root / "data/runtime-state/installs.json");
+  const auto refused = prepare(host);
+  CHECK(refused.refusals.count(220) && refused.refusals.at(220).find("was deleted") != std::string::npos &&
+        refused.refusals.at(220).find("Recreate bottle") != std::string::npos);
+  CHECK(refused.installs.size() == 1 && refused.installs[0].title_missing);
+  for (const auto action : {RuntimeMaintenance::kRepair, RuntimeMaintenance::kApplySettings}) {
+    host.Maintain(220, action);
+    const auto kept = WaitFor(host, [action](const RuntimeSnapshot& s) {
+      const auto found = s.maintenance.find(220);
+      return found != s.maintenance.end() && found->second.action == action && !found->second.running;
+    }, 30);
+    CHECK(!kept.maintenance.at(220).ok && kept.maintenance.at(220).message.find("Recreate bottle") != std::string::npos);
+  }
+  // Nothing was journaled or put back, and the bottle is still open to FTP.
+  CHECK(Read(fixture.root / "data/runtime-state/installs.json") == records_before && !fs::exists(title) && bottle_open());
+  host.Shutdown();
+
+  // Settings saved since are published when Playden starts: not for this game, whose journal could never finish.
+  *saved = 1;
+  RuntimeHost again(config);
+  CHECK(again.Start());
+  const auto started = WaitFor(again, Started);
+  CHECK(started.installs.size() == 1 && started.installs[0].title_missing && !started.installs[0].recovery_pending);
+  CHECK(Read(fixture.root / "data/runtime-state/installs.json") == records_before && !fs::exists(title) && bottle_open());
+
+  // Recreate bottle: the normal removal has no title left to retire, then the game is prepared again.
+  fixture.registers = false;  // the console doesn't list the title, so nothing is unregistered
+  const auto removals = again.Snapshot().removals_handled;
+  again.Remove(220, false);
+  const auto removed = WaitFor(again, [removals](const RuntimeSnapshot& s) { return s.removals_handled > removals; }, 30);
+  CHECK(!removed.removal_failures.count(220) && removed.installs.empty() && unregistered == 0);
+  fixture.registers = true; fixture.submitted = false;
+  const auto done = prepare(again);
+  CHECK(!done.refusals.count(220) && done.installs.size() == 1 && done.installs[0].state == PreparationState::kReady);
+  CHECK(done.installs[0].title_current && !done.installs[0].title_missing);
+  CHECK(Read(save) == "player-save");
+  again.Shutdown();
+}
+
 // A game run that leaves the bottle registry wider than admission accepts
 // (Wine saving with umask 0) is reported at startup, and Prepare repairs it.
 void RepairsBottleRegistryModes() {
@@ -16171,6 +16271,7 @@ int main(int argc, char** argv) {
   RefreshesInstalledTitleToRespunKit();
   RetryAfterKitRespinBindsTheNewArtifacts();
   SetupFromAnEarlierKitAsksForRecreate();
+  DeletedTitleAsksForRecreate();
   RepairsBottleRegistryModes();
   PlaysReadyTitleThroughHandoff();
   HandoffTrustsARecentCheck();

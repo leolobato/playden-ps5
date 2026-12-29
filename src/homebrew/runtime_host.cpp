@@ -130,6 +130,7 @@ bool UnverifiableMovedPublication(const std::string& code, const std::string& me
 
 // A moved game whose publication can't be redone: Recreate bottle (confirmed) prepares it again.
 constexpr char kRecreateHint[] = " Use Maintenance > Recreate bottle on the game page to prepare it again.";
+constexpr char kTitleMissing[] = "The game's PS5 title was deleted.";
 
 // The game a request or record names: a default GameId stands for the Steam game its number is.
 GameId GameOf(const GameId& game, std::uint32_t runtime_number) {
@@ -4017,6 +4018,7 @@ void RuntimeHost::PublishInstalls(const Composition& composition, const std::str
     }
     if (const auto found = composition.admission.find(record.install_id); found != composition.admission.end())
       view.admission = found->second;
+    view.title_missing = TitleFolderMissing(record);
     view.files_changed = record.state == rt::PreparationState::kReady && FilesChanged(record);
     view.settings_revision = record.settings_revision;
     view.launch_entry_id = record.launch_entry_id;
@@ -4522,6 +4524,9 @@ std::string RuntimeHost::RepublishSettings(Composition& c, const rt::RuntimeInst
   if (code) code->clear();
   if (prepare_again) *prepare_again = false;
   if (upgrade_deferred) upgrade_deferred->clear();
+  // The publication is checked against the title's descriptor: with the title deleted (#1584) it would only leave a
+  // journal that can't finish. A game that moved goes on: its caller makes the title again when this fails.
+  if (record.moved_from.empty() && TitleFolderMissing(record)) return std::string(kTitleMissing) + kRecreateHint;
   // A recipe this kit cannot run is refused before the game's files or bottle change: a shipped
   // recipe's requirements, a community recipe's requirements and min_kit (for the title's runtime).
   if (c.kit) {
@@ -5360,6 +5365,9 @@ RuntimeRelocationResult RuntimeHost::RunRelocate(Composition& c, const RuntimeRe
 // or suspended (a chmod while it played) keeps its bottle as it is: a mode change reads as ESTALE there.
 void RuntimeHost::HealBottle(Composition& c, const std::string& data_root, const std::string& title_id,
                              const rt::RuntimeInstall* record) {
+  // With its title deleted nothing starts the bottle, and nothing says which modes it had: it stays as it is, so an
+  // open one can still be copied over FTP before Recreate bottle (#1584).
+  if (record && TitleFolderMissing(*record)) return;
   const auto bottle = HostPath(data_root);
   const bool open = record && c.installer->OpensBottle(*record);
   if (open ? !rt::BottleNeedsOpening(bottle) : !rt::BottleTooOpen(bottle)) return;
@@ -6783,6 +6791,14 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
     if (existing->state == rt::PreparationState::kReady) {
       if (c.coordinator->Activity(existing->title_id) != rt::NativeActivity::kStopped)
         return "Close the game before updating or repairing its PS5 title.";
+      // Its title folder was deleted outside Playden: the refresh and an interrupted settings update both read it, so
+      // they would fail on every try (#1584). It isn't made again here: that loses what the bottle holds beside the
+      // saves, which the player confirms with Recreate bottle.
+      if (TitleFolderMissing(*existing)) {
+        Log("prepare refused app=" + std::to_string(request.runtime_number) + ": title folder missing title=" + existing->title_id);
+        PublishInstalls(c);
+        return std::string(kTitleMissing) + kRecreateHint;
+      }
       // An interrupted settings update resumes its saved request; nothing is regenerated.
       if (existing->journal) {
         const auto resumed = DrivePublication(c, *existing);
@@ -7622,6 +7638,13 @@ std::string RuntimeHost::RunMaintenance(Composition& c, std::uint32_t app, Runti
   }
   // The game is stopped: a bottle opened over FTP gets its modes back before anything reads it (#568).
   HealBottle(c, record->data_root, record->title_id, &*record);
+  // Saves can still be backed up and shaders cleared; everything else reads or writes the title's folder.
+  if (action != RuntimeMaintenance::kBackupSaves && action != RuntimeMaintenance::kClearShaderCache &&
+      TitleFolderMissing(*record)) {
+    Log("maintenance refused app=" + std::to_string(app) + ": title folder missing title=" + record->title_id);
+    PublishInstalls(c, record->install_id);
+    return std::string(kTitleMissing) + kRecreateHint;
+  }
   switch (action) {
     case RuntimeMaintenance::kApplySettings: {
       bool published = false;
@@ -7886,6 +7909,13 @@ std::string RuntimeHost::DeleteRetiredTitle(const std::string& title_id, const s
 int RuntimeHost::LstatTitleSource(const std::filesystem::path& source, struct stat* info) const {
   errno = 0;
   return config_.lstat_title_source ? config_.lstat_title_source(source, info) : lstat(source.c_str(), info);
+}
+
+bool RuntimeHost::TitleFolderMissing(const rt::RuntimeInstall& record) const {
+  if (record.state != rt::PreparationState::kReady || record.title_id.empty()) return false;
+  struct stat info{};
+  if (LstatTitleSource(config_.homebrew_root / record.title_id, &info) == 0 || errno != ENOENT) return false;
+  return lstat(config_.homebrew_root.c_str(), &info) == 0 && S_ISDIR(info.st_mode);
 }
 
 RuntimeHost::RetiredSource RuntimeHost::CheckRetiredSource(const std::string& title_id, const std::string& operation_id,

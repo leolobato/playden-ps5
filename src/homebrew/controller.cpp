@@ -1995,6 +1995,9 @@ void Controller::TickRuntime() {
       game.detail = IsNumber(snapshot, snapshot.work_app, id) && !snapshot.work_step.empty()
           ? snapshot.work_step
           : PreparationProgressWords(record != nullptr, record ? record->step : std::string{});
+    } else if (record && record->state == runtime::PreparationState::kReady && record->title_missing) {
+      game.status = "Needs repair"; game.can_prepare = game.title_missing = usable;
+      game.detail = "Its PS5 title was deleted · Recreate the bottle to make it again (saves are kept)";
     } else if (record && record->state == runtime::PreparationState::kReady && !record->recovery_pending &&
                !record->title_current) {
       game.status = "Runtime kit update available"; game.can_prepare = usable;
