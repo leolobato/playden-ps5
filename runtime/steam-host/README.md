@@ -20,5 +20,5 @@ the package against the manifest's SHA-256, leaves out Valve's crash reporter (`
 
 | File | SHA-256 |
 | --- | --- |
-| `steam.exe` | `3f29323c39e0afc11ee6d323c7ca98d91e6116a46d8a62434e709c16b711c356` |
-| `steam-ceg.exe` | `38067f38653473650687ac656a9688a1448b5d0a900d6bfd824450489c78817b` |
+| `steam.exe` | `afb4d1079a4bae85f02e1891945b1e685f8dcfecf0e37a77b61c51252cd3a0cc` |
+| `steam-ceg.exe` | `245c72f9a9d3302d6a9188b5dd10e8aeba8178a7523cb49ddc62d4a2cb65238e` |

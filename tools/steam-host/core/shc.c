@@ -397,13 +397,31 @@ uint64_t ShcStatsReceivedUser(const void* data, size_t size) {
   return user;
 }
 
+uint64_t ShcFnv1a64(const char* text) {
+  uint64_t hash = 14695981039346656037ULL;
+  for (const char* s = text ? text : ""; *s; ++s) hash = (hash ^ (uint8_t)*s) * 1099511628211ULL;
+  return hash;
+}
+
 int ShcAchievementFirst(ShcAchievementsShown* shown, const char* name) {
-  uint64_t hash = 14695981039346656037ULL; /* FNV-1a 64 */
-  for (const char* s = name ? name : ""; *s; ++s) hash = (hash ^ (uint8_t)*s) * 1099511628211ULL;
+  const uint64_t hash = ShcFnv1a64(name);
   for (int i = 0; i < shown->count; ++i)
     if (shown->hashes[i] == hash) return 0;
   if (shown->count < SHC_ACHIEVEMENTS_TRACKED) shown->hashes[shown->count++] = hash;
   return 1;
+}
+
+static void TrimUtf8(char* out, size_t* n) {
+  size_t end = *n, start = end;
+  while (start > 0 && ((uint8_t)out[start - 1] & 0xc0) == 0x80) --start;
+  if (start > 0 && (uint8_t)out[start - 1] >= 0xc0) {
+    const uint8_t lead = (uint8_t)out[start - 1];
+    const size_t need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
+    if (end - (start - 1) < need) {
+      out[start - 1] = 0;
+      *n = start - 1;
+    }
+  }
 }
 
 void ShcAchievementText(const char* name, char* out, size_t cap) {
@@ -418,16 +436,140 @@ void ShcAchievementText(const char* name, char* out, size_t cap) {
   }
   Add(&text, "Achievement unlocked: ");
   Add(&text, name);
-  /* A cut name must not end inside a UTF-8 character: drop the lead byte and continuation bytes of an unfinished one. */
+  TrimUtf8(out, &text.n);
+}
+
+static void AddFieldLimited(Text* text, const char* value, size_t max_bytes) {
+  const size_t start = text->n;
+  for (const char* s = value ? value : ""; *s && text->n - start < max_bytes && text->n + 1 < text->cap; ++s) {
+    uint8_t c = (uint8_t)*s;
+    if (c < 0x20 || c == 0x7f || c == '\t') c = ' ';
+    text->out[text->n++] = (char)c;
+  }
+  text->out[text->n] = 0;
+  TrimUtf8(text->out, &text->n);
+}
+
+void ShcTrophyLine(int platinum, const char* title, const char* desc, const char* icon, char* out, size_t cap) {
+  Text text = {out, cap, 0};
+  int visible = 0;
+  if (!cap) return;
+  out[0] = 0;
+  for (const char* s = title ? title : ""; *s; ++s) visible |= (uint8_t)*s > ' ' && *s != 0x7f;
+  Add(&text, platinum ? "platinum" : "unlock");
+  if (text.n + 1 < text.cap) text.out[text.n++] = '\t';
+  text.out[text.n] = 0;
+  AddFieldLimited(&text, visible ? title : "Achievement unlocked", 240);
+  if (text.n + 1 < text.cap) text.out[text.n++] = '\t';
+  text.out[text.n] = 0;
+  AddFieldLimited(&text, desc ? desc : "", 384);
+  if (text.n + 1 < text.cap) text.out[text.n++] = '\t';
+  text.out[text.n] = 0;
+  AddFieldLimited(&text, icon ? icon : "", 256);
+}
+
+/* ---- Minimal freestanding RGBA -> PNG encoder (stored zlib deflate) ---------------------------- */
+
+static void PutBe32(uint8_t* p, uint32_t v) {
+  p[0] = (uint8_t)(v >> 24);
+  p[1] = (uint8_t)(v >> 16);
+  p[2] = (uint8_t)(v >> 8);
+  p[3] = (uint8_t)v;
+}
+
+static uint32_t Crc32Update(uint32_t crc, const uint8_t* data, size_t len) {
+  for (size_t i = 0; i < len; ++i) {
+    crc ^= data[i];
+    for (int b = 0; b < 8; ++b) crc = (crc >> 1) ^ (0xedb88320u & (uint32_t)-(int32_t)(crc & 1u));
+  }
+  return crc;
+}
+
+static size_t WriteChunk(uint8_t* out, size_t cap, size_t pos, const char type[4], const uint8_t* data, uint32_t len) {
+  if (pos + 12 + len > cap) return 0;
+  PutBe32(out + pos, len);
+  memcpy(out + pos + 4, type, 4);
+  if (len) memcpy(out + pos + 8, data, len);
   {
-    size_t end = text.n, start = end;
-    while (start > 0 && ((uint8_t)out[start - 1] & 0xc0) == 0x80) --start;
-    if (start > 0 && (uint8_t)out[start - 1] >= 0xc0) {
-      const uint8_t lead = (uint8_t)out[start - 1];
-      const size_t need = lead >= 0xf0 ? 4 : lead >= 0xe0 ? 3 : 2;
-      if (end - (start - 1) < need) out[start - 1] = 0;
+    uint32_t crc = 0xffffffffu;
+    crc = Crc32Update(crc, out + pos + 4, 4 + len);
+    PutBe32(out + pos + 8 + len, crc ^ 0xffffffffu);
+  }
+  return pos + 12 + len;
+}
+
+size_t ShcEncodePngRgba(uint32_t width, uint32_t height, const uint8_t* rgba, uint8_t* out, size_t cap) {
+  static const uint8_t kSig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+  uint8_t ihdr[13];
+  size_t row_bytes, raw_bytes, blocks, idat_len, total, pos;
+  uint32_t adler_a = 1, adler_b = 0;
+  size_t idat_start;
+  if (!rgba || !out || !width || !height || width > SHC_PNG_MAX_DIM || height > SHC_PNG_MAX_DIM) return 0;
+  row_bytes = 1u + (size_t)width * 4u;
+  raw_bytes = row_bytes * (size_t)height;
+  blocks = (raw_bytes + 65534u) / 65535u;
+  idat_len = 2u + blocks * 5u + raw_bytes + 4u;
+  total = 8u + (12u + 13u) + (12u + idat_len) + 12u;
+  if (cap < total) return 0;
+
+  memcpy(out, kSig, 8);
+  pos = 8;
+
+  PutBe32(ihdr, width);
+  PutBe32(ihdr + 4, height);
+  ihdr[8] = 8; /* bit depth */
+  ihdr[9] = 6; /* RGBA */
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  pos = WriteChunk(out, cap, pos, "IHDR", ihdr, 13);
+  if (!pos) return 0;
+
+  /* IDAT header */
+  idat_start = pos;
+  PutBe32(out + pos, (uint32_t)idat_len);
+  memcpy(out + pos + 4, "IDAT", 4);
+  pos += 8;
+  /* zlib header: CMF=0x78 (deflate, 32K window), FLG=0x01 (check bits, no dict) */
+  out[pos++] = 0x78;
+  out[pos++] = 0x01;
+
+  /* Emit raw scanlines split into stored deflate blocks of at most 65535 bytes. */
+  {
+    size_t remaining = raw_bytes;
+    size_t raw_off = 0;
+    while (remaining > 0) {
+      const uint16_t chunk = remaining > 65535u ? 65535u : (uint16_t)remaining;
+      const uint16_t nchunk = (uint16_t)~chunk;
+      const uint8_t bfinal = remaining <= 65535u ? 1u : 0u;
+      out[pos++] = bfinal; /* BTYPE=00 (stored) */
+      out[pos++] = (uint8_t)(chunk & 0xffu);
+      out[pos++] = (uint8_t)(chunk >> 8);
+      out[pos++] = (uint8_t)(nchunk & 0xffu);
+      out[pos++] = (uint8_t)(nchunk >> 8);
+      for (uint16_t i = 0; i < chunk; ++i) {
+        const size_t row = raw_off / row_bytes;
+        const size_t col = raw_off % row_bytes;
+        const uint8_t byte = col == 0 ? 0u : rgba[row * (size_t)width * 4u + (col - 1u)];
+        out[pos++] = byte;
+        adler_a = (adler_a + byte) % 65521u;
+        adler_b = (adler_b + adler_a) % 65521u;
+        ++raw_off;
+      }
+      remaining -= chunk;
     }
   }
+  PutBe32(out + pos, (adler_b << 16) | adler_a);
+  pos += 4;
+  {
+    uint32_t crc = 0xffffffffu;
+    crc = Crc32Update(crc, out + idat_start + 4, 4 + idat_len);
+    PutBe32(out + pos, crc ^ 0xffffffffu);
+    pos += 4;
+  }
+
+  pos = WriteChunk(out, cap, pos, "IEND", 0, 0);
+  return pos;
 }
 
 /* ---- SHA-256 (FIPS 180-4) ---------------------------------------------------------------------- */

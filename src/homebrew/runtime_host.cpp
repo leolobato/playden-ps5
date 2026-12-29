@@ -42,6 +42,7 @@
 #include "runtime/steam_input.h"
 #include "runtime/steam_stub.h"
 #include "runtime/steam_client_install.h"
+#include "runtime/achievement_schema.h"
 #include "runtime/steam_host.h"
 #include "runtime/steam_library.h"
 #include "runtime/steamworks.h"
@@ -2089,6 +2090,25 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
       if (result.ok && !other_store &&
           !rt::WriteSteamAppIdBeside(root.string(), result.found, start_folders(), steam_app.app_id))
         Log("steamworks app=" + std::to_string(record.runtime_number) + " steam_appid.txt could not be written");
+    }
+    if (result.ok && !other_store && steam_app.app_id != 0 && config_.fetch_text && redist_work_.downloads &&
+        !rt::AchievementMetaExists(files.prefix)) {
+      std::string fetch_error;
+      const auto url = rt::AchievementSchemaUrl(steam_app.app_id, identity.language);
+      const auto body = config_.fetch_text(url, 2u * 1024u * 1024u, cancel_downloads_, &fetch_error);
+      if (body) {
+        const auto parsed = rt::ParseAchievementSchemaJson(steam_app.app_id, *body);
+        if (parsed && rt::WriteAchievementMeta(files.prefix, *parsed)) {
+          Log("steamworks app=" + std::to_string(record.runtime_number) +
+              " achievements schema cached=" + std::to_string(parsed->size()));
+        } else {
+          Log("steamworks app=" + std::to_string(record.runtime_number) +
+              " achievements schema parse/write failed");
+        }
+      } else if (!fetch_error.empty()) {
+        Log("steamworks app=" + std::to_string(record.runtime_number) +
+            " achievements schema not fetched: " + fetch_error);
+      }
     }
   } else {
     result = rt::RestoreSteamworks(root.string(), rt::RetiredSteamApiSha256(), *files.steam_api_copies, imported);

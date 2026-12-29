@@ -414,6 +414,35 @@ void TestAchievements() {
   assert(std::string(out) == "Achievement unlocked: \xc3\xa9");
   ShcAchievementText("\xc3\xa9\xe6\x97\xa5", out, 28);
   assert(std::string(out) == "Achievement unlocked: \xc3\xa9\xe6\x97\xa5");
+
+  // Rich trophy lines for <ready>.trophy (unlock/platinum, title, description, icon).
+  char trophy[512];
+  ShcTrophyLine(0, "Wake\tUp\nCall", "Survive\tthe override", "C:\\playden\\trophy-icons\\a.png", trophy, sizeof trophy);
+  assert(std::string(trophy) == "unlock\tWake Up Call\tSurvive the override\tC:\\playden\\trophy-icons\\a.png");
+  ShcTrophyLine(1, nullptr, "", nullptr, trophy, sizeof trophy);
+  assert(std::string(trophy) == "platinum\tAchievement unlocked\t\t");
+
+  // Freestanding RGBA -> PNG encoder produces a valid PNG header, IHDR, IDAT, IEND.
+  const std::uint8_t pixels[2 * 2 * 4] = {
+      255, 0, 0, 255,   0, 255, 0, 255,
+      0, 0, 255, 255,   255, 255, 255, 128,
+  };
+  std::uint8_t png[256];
+  const std::size_t png_len = ShcEncodePngRgba(2, 2, pixels, png, sizeof png);
+  assert(png_len > 57 && png_len < sizeof png);
+  const std::uint8_t kPngSig[8] = {0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a};
+  assert(std::memcmp(png, kPngSig, 8) == 0);
+  assert(std::memcmp(png + 12, "IHDR", 4) == 0);
+  assert(std::memcmp(png + 37, "IDAT", 4) == 0);
+  assert(std::memcmp(png + png_len - 8, "IEND", 4) == 0);
+  assert(ShcEncodePngRgba(0, 2, pixels, png, sizeof png) == 0);
+  assert(ShcEncodePngRgba(2, 2, pixels, png, 16) == 0);
+  // Larger image spanning multiple 65535-byte stored deflate blocks (128x128 -> 65664 raw bytes).
+  auto big_rgba = std::make_unique<std::uint8_t[]>(128 * 128 * 4);
+  std::memset(big_rgba.get(), 0x7f, 128 * 128 * 4);
+  auto big_png = std::make_unique<std::uint8_t[]>(128 * 128 * 4 + 4096);
+  const std::size_t big_len = ShcEncodePngRgba(128, 128, big_rgba.get(), big_png.get(), 128 * 128 * 4 + 4096);
+  assert(big_len > 65664 && std::memcmp(big_png.get() + big_len - 8, "IEND", 4) == 0);
 }
 
 void TestStatsReceivedUser() {

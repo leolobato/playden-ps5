@@ -47,6 +47,7 @@ typedef uint16_t WCHAR;
 #define IMPORT __declspec(dllimport)
 
 IMPORT BOOL WINAPI CloseHandle(HANDLE);
+IMPORT BOOL WINAPI CreateDirectoryW(const WCHAR*, void*);
 IMPORT HANDLE WINAPI CreateFileW(const WCHAR*, DWORD, DWORD, void*, DWORD, DWORD, HANDLE);
 IMPORT BOOL WINAPI DeleteFileW(const WCHAR*);
 IMPORT void WINAPI ExitProcess(unsigned);
@@ -543,7 +544,10 @@ enum {
   kClientConnectToGlobalUser = 2,  /* ConnectToGlobalUser(pipe) -> user, 0 when refused */
   kClientReleaseUser = 4,          /* ReleaseUser(pipe, user) */
   kClientGetFriends = 8,           /* GetISteamFriends(user, pipe, version) */
+  kClientGetUtils = 9,             /* GetISteamUtils(pipe, version) */
   kClientGetMatchmaking = 10,      /* GetISteamMatchmaking(user, pipe, version) */
+  kUtilsGetImageSize = 5,          /* SteamUtils010: GetImageSize(handle, uint32* w, uint32* h) -> bool */
+  kUtilsGetImageRGBA = 6,          /* SteamUtils010: GetImageRGBA(handle, uint8* dst, int size) -> bool */
   kGetPersonaName = 0,             /* SteamFriends017: GetPersonaName() -> the account's own UTF-8 name */
   kGetFriendPersonaName = 7,       /* SteamFriends017: GetFriendPersonaName(CSteamID) -> UTF-8 name */
   kGetFriendGamePlayed = 8,        /* SteamFriends017: GetFriendGamePlayed(CSteamID, FriendGameInfo_t*) -> bool */
@@ -555,7 +559,11 @@ enum {
   /* STEAMUSERSTATS_INTERFACE_VERSION012, the last with RequestCurrentStats (MSVC puts the two GetStat and the two
    * SetStat overloads next to each other, so the positions after them are the header's). */
   kRequestCurrentStats = 0,             /* RequestCurrentStats() -> bool */
+  kGetAchievement = 6,                  /* GetAchievement(name, bool* achieved) -> bool */
+  kGetAchievementIcon = 11,             /* GetAchievementIcon(name) -> int image handle (0 if fetching) */
   kGetAchievementDisplayAttribute = 12, /* GetAchievementDisplayAttribute(name, "name"/"desc"/"hidden") -> UTF-8 */
+  kGetNumAchievements = 14,             /* GetNumAchievements() -> uint32 */
+  kGetAchievementName = 15,             /* GetAchievementName(index) -> const char* */
 };
 
 /* Callbacks the host looks at, from the SDK's headers (k_iSteamFriendsCallbacks 300, k_iSteamMatchmakingCallbacks 500). */
@@ -569,6 +577,7 @@ enum {
   kLobbyCreated = 513,           /* uint32 result (1: OK), uint64 lobby at 8 */
   kUserStatsReceived = 1101,     /* uint64 game ID, EResult at 8 (1: OK), CSteamID user (shc.h ShcStatsReceivedUser) */
   kUserAchievementStored = SHC_ACHIEVEMENT_STORED, /* 1103: an achievement saved on Steam, or its progress (shc.h) */
+  kUserAchievementIconFetched = 1109, /* achievement badge image downloaded by Valve's client */
 };
 
 static void* Slot(void* object, int slot) { return (*(void***)object)[slot]; }
@@ -581,6 +590,7 @@ static void* Slot(void* object, int slot) { return (*(void***)object)[slot]; }
 static void* g_user;
 static void* g_friends;        /* the client's own IClientFriends */
 static void* g_public_friends; /* ISteamFriends, SteamFriends017 */
+static void* g_public_utils;   /* ISteamUtils, SteamUtils010 (for achievement badge RGBA) */
 static void* g_matchmaking;    /* ISteamMatchmaking, SteamMatchMaking009 */
 static void* g_user_stats;     /* ISteamUserStats, STEAMUSERSTATS_INTERFACE_VERSION012 */
 static void* g_public_client;  /* ISteamClient, for the connection test before the game starts */
@@ -744,9 +754,11 @@ static void NoteCallback(int id) {
 /* The title makes the messages file when it shows them, and the answer file once it can ask the player (L3 + R3). A
  * title without them gets nothing, and Game invites falls back as its row says. */
 #define kTitleSay L"C:\\playden\\steam-host.ready.say"
+#define kTitleTrophy L"C:\\playden\\steam-host.ready.trophy"
 #define kTitleAsk L"C:\\playden\\steam-host.ready.ask"
 #define kTitleAskTemporary L"C:\\playden\\steam-host.ready.ask.tmp"
 #define kTitleAnswer L"C:\\playden\\steam-host.ready.answer"
+#define kTrophyIconsDir L"C:\\playden\\trophy-icons"
 
 static int TitleHas(const WCHAR* path) {
   HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0, OPEN_EXISTING, 0, 0);
@@ -762,6 +774,19 @@ static int Say(const char* text) {
   const DWORD n = (DWORD)Length(text);
   int ok;
   HANDLE file = CreateFileW(kTitleSay, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
+  if (file == INVALID_HANDLE) return 0;
+  ok = WriteFile(file, text, n, &written, 0) && written == n;
+  ok = ok && WriteFile(file, "\n", 1, &end, 0) && end == 1;
+  CloseHandle(file);
+  return ok;
+}
+
+/* A rich trophy record for <ready>.trophy (title shows it via PS5's official Trophies channel). */
+static int SayTrophy(const char* text) {
+  DWORD written = 0, end = 0;
+  const DWORD n = (DWORD)Length(text);
+  int ok;
+  HANDLE file = CreateFileW(kTitleTrophy, FILE_APPEND_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE, 0, OPEN_EXISTING, 0, 0);
   if (file == INVALID_HANDLE) return 0;
   ok = WriteFile(file, text, n, &written, 0) && written == n;
   ok = ok && WriteFile(file, "\n", 1, &end, 0) && end == 1;
@@ -991,15 +1016,79 @@ static void CheckAnswer(uint64_t now) {
 
 static ShcAchievementsShown g_achievements_shown;
 
-/* Unlocks wait here for the title: it shows at most 4 messages in any 10 s and drops the rest (prospero-win's
- * src/pw_helper_channel.h), and one StoreStats can save several achievements at once. One goes out every
- * kAchievementPaceMs, with its display name looked up then (Valve's client may get the game's stats after the unlock). */
-enum { kAchievementQueue = 16, kAchievementPaceMs = 3000, kAchievementTries = 3 };
+/* Unlocks wait here for the title: on a kit with <ready>.trophy they go as rich PS5 trophy toasts (with description
+ * and real Steam badge PNG, or game logo fallback); on older kits they fall back to <ready>.say paced every 3 s. */
+enum { kAchievementQueue = 16, kAchievementPaceMs = 3000, kAchievementIconWaitMs = 2000, kAchievementTries = 3 };
 static struct {
   char name[SHC_ACHIEVEMENT_NAME_MAX + 1];
+  uint64_t queued_at;
 } g_achievement_queue[kAchievementQueue];
 static int g_achievement_first, g_achievement_count, g_achievement_tries;
 static uint64_t g_achievement_due;
+
+/* Writes the achievement's real Steam badge as a PNG in C:\playden\trophy-icons\<hash>.png and puts its path in
+ * icon_out (empty on failure, so the title falls back to the game's icon0.png). */
+static void SaveAchievementBadge(const char* api_name, int handle, char* icon_out, size_t icon_cap) {
+  static uint8_t rgba[SHC_PNG_MAX_DIM * SHC_PNG_MAX_DIM * 4];
+  static uint8_t png[SHC_PNG_MAX_DIM * SHC_PNG_MAX_DIM * 4 + 4096];
+  static const char kHex[] = "0123456789abcdef";
+  uint32_t w = 0, h = 0;
+  size_t rgba_bytes, png_bytes;
+  uint64_t hash;
+  char path_a[96];
+  WCHAR path_w[96], tmp_w[104];
+  DWORD written = 0;
+  HANDLE file;
+  int ok;
+  if (!icon_out || !icon_cap) return;
+  icon_out[0] = 0;
+  if (handle <= 0 || !g_public_utils) return;
+  if (!(uint8_t)(uintptr_t)CALL3(g_public_utils, kUtilsGetImageSize, (uintptr_t)(intptr_t)handle, &w, &h)) return;
+  if (!w || !h || w > SHC_PNG_MAX_DIM || h > SHC_PNG_MAX_DIM) return;
+  rgba_bytes = (size_t)w * (size_t)h * 4u;
+  if (!(uint8_t)(uintptr_t)CALL3(g_public_utils, kUtilsGetImageRGBA, (uintptr_t)(intptr_t)handle, rgba, (uintptr_t)rgba_bytes))
+    return;
+  png_bytes = ShcEncodePngRgba(w, h, rgba, png, sizeof png);
+  if (!png_bytes) return;
+  CreateDirectoryW(kTrophyIconsDir, 0);
+  hash = ShcFnv1a64(api_name);
+  {
+    const char* prefix = "C:\\playden\\trophy-icons\\";
+    size_t n = Length(prefix);
+    memcpy(path_a, prefix, n);
+    for (int shift = 60; shift >= 0; shift -= 4) path_a[n++] = kHex[(hash >> shift) & 15u];
+    memcpy(path_a + n, ".png", 5);
+  }
+  Widen(path_w, sizeof path_w / sizeof path_w[0], path_a);
+  if (!Join(tmp_w, sizeof tmp_w / sizeof tmp_w[0], path_w, L".tmp")) return;
+  file = CreateFileW(tmp_w, GENERIC_WRITE, 0, 0, CREATE_ALWAYS, 0, 0);
+  if (file == INVALID_HANDLE) return;
+  ok = WriteFile(file, png, (DWORD)png_bytes, &written, 0) && written == (DWORD)png_bytes;
+  CloseHandle(file);
+  if (!ok || !MoveFileExW(tmp_w, path_w, MOVEFILE_REPLACE_EXISTING)) {
+    DeleteFileW(tmp_w);
+    return;
+  }
+  {
+    size_t len = Length(path_a);
+    if (len < icon_cap) memcpy(icon_out, path_a, len + 1);
+  }
+}
+
+/* 1 when every achievement in the game is now unlocked (plays PS5 platinum sound). */
+static int AllAchievementsUnlocked(void) {
+  uint32_t total;
+  if (!g_user_stats) return 0;
+  total = (uint32_t)(uintptr_t)CALL0(g_user_stats, kGetNumAchievements);
+  if (!total || total > 1024u) return 0;
+  for (uint32_t i = 0; i < total; ++i) {
+    const char* api = (const char*)CALL1(g_user_stats, kGetAchievementName, (uintptr_t)i);
+    uint8_t achieved = 0;
+    if (!api || !api[0]) return 0;
+    if (!(uint8_t)(uintptr_t)CALL2(g_user_stats, kGetAchievement, api, &achieved) || !achieved) return 0;
+  }
+  return 1;
+}
 
 static void LogAchievement(const char* what, const char* name, const char* how) {
   Line line = {{0}, 0};
@@ -1040,7 +1129,7 @@ static void AchievementStored(const CallbackMessage* message) {
     LogAchievement("progress", achievement.name, line.text);
     return;
   }
-  if (!TitleHas(kTitleSay)) {
+  if (!TitleHas(kTitleTrophy) && !TitleHas(kTitleSay)) {
     LogAchievement("unlocked", achievement.name, ", not shown: the title shows no messages");
     return;
   }
@@ -1052,8 +1141,13 @@ static void AchievementStored(const CallbackMessage* message) {
     LogAchievement("unlocked", achievement.name, ", shown or waiting already");
     return;
   }
-  memcpy(g_achievement_queue[(g_achievement_first + g_achievement_count) % kAchievementQueue].name, achievement.name,
-         sizeof achievement.name);
+  /* Kick off Valve's async badge fetch immediately so the icon is ready when the toast fires. */
+  if (g_user_stats) (void)CALL1(g_user_stats, kGetAchievementIcon, achievement.name);
+  {
+    const int slot = (g_achievement_first + g_achievement_count) % kAchievementQueue;
+    memcpy(g_achievement_queue[slot].name, achievement.name, sizeof achievement.name);
+    g_achievement_queue[slot].queued_at = GetTickCount64();
+  }
   ++g_achievement_count;
   LogValue("achievement: queued for the title, waiting=", (uint64_t)g_achievement_count);
   LogAchievement("unlocked", achievement.name, ", queued");
@@ -1062,24 +1156,50 @@ static void AchievementStored(const CallbackMessage* message) {
 /* The next waiting unlock, when its turn has come. A line the title's file didn't take is tried again at the next turn,
  * kAchievementTries times in all. */
 static void ShowAchievements(uint64_t now) {
-  char text[256];
+  char text[1024];
+  char icon_path[128];
   const char* name;
   const char* display = 0;
-  if (!g_achievement_count || now < g_achievement_due) return;
-  g_achievement_due = now + kAchievementPaceMs;
+  const char* desc = 0;
+  int rich, icon_handle = 0, sent = 0;
+  if (!g_achievement_count) return;
+  rich = TitleHas(kTitleTrophy);
   name = g_achievement_queue[g_achievement_first].name;
-  if (g_user_stats) display = (const char*)CALL2(g_user_stats, kGetAchievementDisplayAttribute, name, "name");
-  ShcAchievementText(display, text, sizeof text);
-  if (Say(text)) {
-    LogAchievement("shown", name, display && display[0] ? " with its display name" : " without a display name");
-  } else if (++g_achievement_tries < kAchievementTries) {
-    LogAchievement("not written to the title's messages", name, ", trying again");
-    return;
+  if (rich) {
+    /* Wait briefly for Valve's client to finish downloading the achievement badge before falling back to game logo. */
+    if (g_user_stats) icon_handle = (int)(intptr_t)CALL1(g_user_stats, kGetAchievementIcon, name);
+    if (icon_handle <= 0 && now - g_achievement_queue[g_achievement_first].queued_at < kAchievementIconWaitMs) return;
+    if (now < g_achievement_due) return;
+    g_achievement_due = now + 500u;
+    if (g_user_stats) {
+      display = (const char*)CALL2(g_user_stats, kGetAchievementDisplayAttribute, name, "name");
+      desc = (const char*)CALL2(g_user_stats, kGetAchievementDisplayAttribute, name, "desc");
+    }
+    icon_path[0] = 0;
+    if (icon_handle > 0) SaveAchievementBadge(name, icon_handle, icon_path, sizeof icon_path);
+    ShcTrophyLine(AllAchievementsUnlocked(), display, desc, icon_path, text, sizeof text);
+    sent = SayTrophy(text);
+    if (sent) {
+      LogAchievement("shown (trophy channel)", name,
+                     icon_path[0] ? " with badge PNG" : " (game logo fallback)");
+    }
   } else {
+    if (now < g_achievement_due) return;
+    g_achievement_due = now + kAchievementPaceMs;
+    if (g_user_stats) display = (const char*)CALL2(g_user_stats, kGetAchievementDisplayAttribute, name, "name");
+    ShcAchievementText(display, text, sizeof text);
+    sent = Say(text);
+    if (sent) LogAchievement("shown", name, display && display[0] ? " with its display name" : " without a display name");
+  }
+  if (!sent) {
+    if (++g_achievement_tries < kAchievementTries) {
+      LogAchievement("not written to the title's messages", name, ", trying again");
+      return;
+    }
     LogAchievement("not written to the title's messages", name, ", given up");
   }
   g_achievement_tries = 0;
-  memset(g_achievement_queue[g_achievement_first].name, 0, sizeof g_achievement_queue[0].name);
+  memset(&g_achievement_queue[g_achievement_first], 0, sizeof g_achievement_queue[0]);
   g_achievement_first = (g_achievement_first + 1) % kAchievementQueue;
   --g_achievement_count;
 }
@@ -1151,6 +1271,9 @@ static void HandleCallback(const CallbackMessage* message) {
     case kUserAchievementStored:
       AchievementStored(message);
       break;
+    case kUserAchievementIconFetched:
+      /* Picked up on the next ShowAchievements() poll when GetAchievementIcon returns > 0. */
+      break;
     default:
       break;
   }
@@ -1182,6 +1305,7 @@ static void OpenPublicInterfaces(CreateInterface create, void* engine, int user_
     return;
   }
   g_public_client = client;
+  g_public_utils = CALL2(client, kClientGetUtils, (intptr_t)g_pipe, "SteamUtils010");
   if (lobbies || g_session.notice)
     g_public_friends = CALL3(client, kClientGetFriends, (intptr_t)user_handle, (intptr_t)g_pipe, "SteamFriends017");
   if (lobbies)

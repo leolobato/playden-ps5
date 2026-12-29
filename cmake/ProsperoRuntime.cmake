@@ -161,6 +161,7 @@ target_link_libraries(playden_runtime_artifact_hash PRIVATE playden_curl_8_22 pl
 # gbe_fork Steamworks emulation in a game's folder (runtime/steamworks).
 # Also SteamStub unpacking of a game's program (runtime/steam_stub), with mbedtls through curl.
 add_library(playden_runtime_steamworks STATIC "${CMAKE_SOURCE_DIR}/src/runtime/steamworks.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/achievement_schema.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/dotnet_heap.cpp" "${CMAKE_SOURCE_DIR}/src/runtime/steam_stub.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/online_session.cpp" "${CMAKE_SOURCE_DIR}/src/runtime/steam_library.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/workshop_mods.cpp")

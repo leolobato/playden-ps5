@@ -1,6 +1,7 @@
 LIBRARY kernel32.dll
 EXPORTS
   CloseHandle
+  CreateDirectoryW
   CreateFileW
   DeleteFileW
   ExitProcess

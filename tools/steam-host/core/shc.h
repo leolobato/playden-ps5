@@ -12,8 +12,10 @@
 extern "C" {
 #endif
 
+#ifndef __cplusplus
 void* memcpy(void* dst, const void* src, size_t n);
 void* memset(void* dst, int value, size_t n);
+#endif
 
 /* Game invites (the session's invites=): what a friend's invite does while the game runs. Off when the line is missing
  * or names something else. */
@@ -204,6 +206,19 @@ int ShcAchievementFirst(ShcAchievementsShown* shown, const char* name);
 /* "Achievement unlocked: <name>" (the achievement's display name, UTF-8, control characters as spaces), or
  * "Achievement unlocked." without one, at most cap - 1 bytes, never ending inside a UTF-8 character. */
 void ShcAchievementText(const char* name, char* out, size_t cap);
+
+/* FNV-1a 64-bit hash (used for deduplication and deterministic badge PNG filenames). */
+uint64_t ShcFnv1a64(const char* text);
+
+/* Formats a rich trophy line for <ready>.trophy:
+ *   <unlock|platinum>\t<title>\t<desc>\t<icon>
+ * Tabs, newlines and control chars in fields become spaces; empty title falls back to "Achievement unlocked". */
+void ShcTrophyLine(int platinum, const char* title, const char* desc, const char* icon, char* out, size_t cap);
+
+/* Encodes raw 8-bit RGBA pixels (width * height * 4 bytes, 1..256 each) into a standard uncompressed PNG in `out`.
+ * Returns bytes written, or 0 on invalid dimensions / insufficient cap. */
+enum { SHC_PNG_MAX_DIM = 256 };
+size_t ShcEncodePngRgba(uint32_t width, uint32_t height, const uint8_t* rgba, uint8_t* out, size_t cap);
 
 typedef struct {
   uint32_t state[8];
