@@ -181,7 +181,7 @@
     }
   },
   "prospero_win": {
-    "revision": "8b7c80d4a6072f3b0467790fe68a15eab018e364",
+    "revision": "57b14ae6249b8f8b2c8dc72152d40d74c3cf2c62",
     "url": "https://github.com/leolobato/prospero-win.git",
     "default_source": "third_party/prospero-win",
     "published": false,
