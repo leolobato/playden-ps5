@@ -12,6 +12,7 @@
   "runtime": "wine-wow64",
   "prefix": "game",
   "graphics": "dxvk",
+  "dll_overrides": "d3d8,d3d9,d3d10core,d3d11,dxgi=n",
   "detected": "unity,d3d11,d3d12,d3d9,dxgi,opengl,vulkan,steam-stub graphics=dxvk",
   "defaults": {
     "steam_features": "online"

@@ -7874,16 +7874,16 @@ void ShippedRecipeEditReachesPreparedGame() {
   auto config = fixture.Config();
   const auto runtime = fixture.root / "runtime";
   Write(runtime / "presets.json", Read(fs::path(g_runtime_dir) / "presets.json"), 0644);
-  const auto recipe = [&](const std::string& arguments) {
+  const auto recipe = [&](const std::string& arguments, const std::string& dll_overrides) {
     Write(runtime / "recipes/steam-4320-refreshtest-v1.json", R"({
   "recipe_id": "steam-4320-refreshtest-v1", "recipe_version": 1, "app_id": 4320, "name": "Refresh Game",
   "launch_entries": [{"id": "game", "label": "Refresh Game", "executable": "Game.exe"}],
-  "arguments": ")" + arguments + R"(", "dll_overrides": "", "architecture": "pe32", "runtime": "wine-wow64",
+  "arguments": ")" + arguments + R"(", "dll_overrides": ")" + dll_overrides + R"(", "architecture": "pe32", "runtime": "wine-wow64",
   "prefix": "game", "graphics": "dxvk", "defaults": {}, "locked": []
 })", 0644);
     Write(runtime / "recipes/recipes.lst", "steam-4320-refreshtest-v1.json\n", 0644);
   };
-  recipe("-nosteam");
+  recipe("-nosteam", "");
   config.runtime_dir = runtime.string();
   config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
   config.host_namespace_prefix = fixture.root;
@@ -7931,10 +7931,11 @@ void ShippedRecipeEditReachesPreparedGame() {
     CHECK(!done.refusals.count(4320) && done.installs.size() == 1 && done.installs[0].settings_revision == 1);
     CHECK(Read(installs).find("\"recipe_id\":\"steam-4320-refreshtest-v1\"") != std::string::npos);
     CHECK(Read(profile).find("\narguments = -nosteam -mine\n") != std::string::npos);
+    CHECK(Read(profile).find("d3d11") == std::string::npos);
     host.Shutdown();
   }
-  // The update ships the recipe without the flag, under the same id and version.
-  recipe("");
+  // The update ships the recipe without the flag and with DXVK's libraries (#1586), under the same id and version.
+  recipe("", kDxvkOverrides);
   RuntimeHost host(config);
   CHECK(host.Start());
   CHECK(WaitFor(host, Started).kit_available);
@@ -7943,6 +7944,7 @@ void ShippedRecipeEditReachesPreparedGame() {
   if (played.play_refusals.count(4320)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4320).c_str());
   CHECK(played.handoff_ready);
   CHECK(Read(profile).find("\narguments = -mine\n") != std::string::npos);
+  CHECK(Read(profile).find(std::string("\ndll_overrides = ") + kDxvkOverrides) != std::string::npos);
   CHECK(host.Snapshot().installs[0].settings_revision == 1);
   host.Shutdown();
   // Unchanged now: Apply settings publishes nothing.

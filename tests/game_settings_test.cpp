@@ -3386,6 +3386,20 @@ int main(int argc, char** argv) {
     CHECK(dave.app_id == 1868140 && dave.launch_entries.size() == 1 && dave.launch_entries[0].executable == "DaveTheDiver.exe");
     CHECK(dave.keep_steam_stub && dave.steam_api_copies.empty() && dave.defaults.at("steam_features") == "online");
     CHECK(dave.locked.empty());  // the other modes stay a choice, though the game stops in them
+    // Unity draws with Direct3D 11, which must be DXVK's: Wine's own can't start here (#1586). With Direct3D 12 on
+    // vkd3d-proton, its dxgi next to Wine's d3d11 ended the game at once.
+    KitCapabilities dave_kit;
+    dave_kit.vkd3d_proton = true;
+    EffectiveSettings drawn;
+    SettingsError why;
+    CHECK(BuildEffectiveSettings(dave, nullptr, {}, dave_kit, &drawn, &why));
+    CHECK(drawn.graphics == "dxvk" && drawn.dll_overrides == kDxvkOverrides);
+    ProsperoProfile started;
+    CHECK(RenderProsperoProfile(dave, drawn, {"playden-steam-1868140", "/data/playden-games/1868140"}, &started, &reason));
+    CHECK(started.text.find(std::string("\ndll_overrides = ") + kDxvkOverrides) != std::string::npos);
+    CHECK(started.text.find("-force-d3d11") != std::string::npos && TitleTakes(started.text));
+    CHECK(BuildEffectiveSettings(dave, nullptr, {{"d3d12", "vkd3d-proton"}}, dave_kit, &drawn, &why));
+    CHECK(drawn.vkd3d_proton && drawn.dll_overrides == std::string(kDxvkOverrides) + ";" + kVkd3dProtonOverrides);
     GameRecipe again;
     CHECK(ParseGameRecipe(SerializeGameRecipe(dave), &again, &reason) && again.keep_steam_stub);
     const auto with_keep = [](const std::string& value, const std::string& id = "steam-1868140-test-v1") {
@@ -3703,6 +3717,17 @@ int main(int argc, char** argv) {
   std::vector<SettingsPreset> loaded_presets;
   std::vector<GameRecipe> loaded_recipes;
   CHECK(LoadSettingsData((source / "runtime").string(), &loaded_presets, &loaded_recipes, &reason));
+  // Playden adds DXVK's libraries only to the recipes it generates. A shipped one that says DXVK has to name them, or the
+  // game gets Wine's Direct3D (#1586). The two that name only d3d9 are Direct3D 9 games.
+  const std::set<std::uint32_t> direct3d9_only = {220, 292120};
+  for (const auto& recipe : loaded_recipes) {
+    if (recipe.graphics != "dxvk") continue;
+    const std::string list = ";" + recipe.dll_overrides + ";";
+    const auto entry = std::string(direct3d9_only.count(recipe.app_id) ? "d3d9=n" : kDxvkOverrides);
+    const bool named = list.find(";" + entry + ";") != std::string::npos;
+    if (!named) std::fprintf(stderr, "%s has graphics dxvk without %s\n", recipe.id.c_str(), entry.c_str());
+    CHECK(named);
+  }
   CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 17 && loaded_recipes.front().app_id == 220 &&
         loaded_recipes.back().id == "steam-362890-blackmesa-v1");
   CHECK(!LoadSettingsData((source / "missing").string(), &loaded_presets, &loaded_recipes, &reason));
