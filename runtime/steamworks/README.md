@@ -105,6 +105,26 @@ emulator, they answer interfaces up to `SteamClient023`.
 Playden checks both hashes (`kSteamClient32Sha256` and `kSteamClient64Sha256` in `src/runtime/steamworks.h`) before
 every use.
 
+## Keep the build archives
+
+The workflow keeps its artifacts for one day. Before committing new gbe_fork DLLs, download the run's four artifacts named
+above and store them in the release archive, outside the repository, in a folder named after the gbe_fork commit:
+
+```sh
+run=<run id>; dir=<release archive>/gbe_fork/<commit>; repo=repos/leolobato/gbe_fork/actions
+mkdir -p "$dir"
+gh api "$repo/runs/$run/artifacts?per_page=100" > "$dir/artifacts.json"
+jq -r '.artifacts[] | select(.name | test("-(api_regular|steamclient_experimental)-release-")) | "\(.id) \(.name) \(.digest)"' \
+  "$dir/artifacts.json" | while read -r id name digest; do
+  gh api "$repo/artifacts/$id/zip" > "$dir/$name.zip" < /dev/null
+  echo "${digest#sha256:}  $dir/$name.zip" | shasum -a 256 -c
+done
+```
+
+Keep the ZIPs as they are: GitHub's digests in `artifacts.json` cover the ZIPs, not the files inside. All four must say OK, and
+the DLLs inside must have the SHA-256 values in the tables here. Without that copy, nobody can check later that a shipped
+DLL is the one the run built (#1613). The artifacts of `d2f68d36` and earlier were not kept.
+
 ## steam.dll (Playden's own)
 
 `steam.dll` is not gbe_fork's: it is a minimal Steam2-era client library built from `tools/steam-legacy/steam.c` (no imports,
