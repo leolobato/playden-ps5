@@ -181,6 +181,11 @@ int main() {
     int rgb[3];
     DxtPixel(*dds, 100, 900, rgb);
     CHECK(Near(rgb, 255, 0, 0));
+    // Next to where the thirds meet: with the sides cut off, both would be green.
+    DxtPixel(*dds, 1200, 900, rgb);
+    CHECK(Near(rgb, 255, 0, 0));
+    DxtPixel(*dds, 2640, 900, rgb);
+    CHECK(Near(rgb, 0, 0, 255));
     DxtPixel(*dds, 1920, 900, rgb);
     CHECK(Near(rgb, 0, 255, 0));
     DxtPixel(*dds, 3739, 900, rgb);
