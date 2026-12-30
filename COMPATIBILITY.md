@@ -1,6 +1,6 @@
 # Compatibility
 
-Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-29.
+Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-30.
 
 > [!NOTE]
 > Games were checked on runtime kit **0.10**, the first stable kit, unless the Kit column names a newer one.
@@ -654,6 +654,7 @@ their reports.
 | [LEGO® Worlds](https://store.steampowered.com/app/332310) | ✅ Works | 0.35 | — | Default settings. (player reports, firmware 13.40) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22332310%22) |
 | [Lethal Company](https://store.steampowered.com/app/1966720) | ✅ Works | 0.36 | — | Default settings, DualSense, for LAN play. For online play, pick the community recipe "Online play" (Steam features = Online (experimental)). ([#141](https://github.com/leolobato/playden-ps5/issues/141), firmware 13.60; [recipes#158](https://github.com/leolobato/playden-ps5-recipes/pull/158), firmware 13.20) | [7](https://github.com/leolobato/playden-ps5/issues?q=%221966720%22) |
 | [Librarian: Tidy Up the Arcane Library!](https://store.steampowered.com/app/4197610) | ✅ Works | 0.28 | — | Default settings. (player reports, firmware 13.42) | [3](https://github.com/leolobato/playden-ps5/issues?q=%224197610%22) |
+| [Library of Ruina](https://store.steampowered.com/app/1256670) | ✅ Works | 0.31 | — | Requires a mouse, an emulated mouse via controller, or a controller-support mod to play. Steam Workshop mods work only when Steam features are set to Online. |
 | [Lies of P](https://store.steampowered.com/app/1627720) | ✅ Works | 0.31 | — | Default settings. (player reports, firmware 12.70) | [2](https://github.com/leolobato/playden-ps5/issues?q=%221627720%22) |
 | [Life is Strange™](https://store.steampowered.com/app/319630) | ✅ Works | 0.30 | — | Default settings. (player reports, firmware 12.20) | [2](https://github.com/leolobato/playden-ps5/issues?q=%22319630%22) |
 | [Liftoff](https://store.steampowered.com/app/410340) | ✅ Works | 0.35 | — | Default settings. (player reports, firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22410340%22) |
