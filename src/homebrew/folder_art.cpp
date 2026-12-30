@@ -271,6 +271,14 @@ FolderArt MakeFolderArt(const std::filesystem::path& game_folder) {
     if (!art.background_dds)
       art.problems.push_back(Problem(kFolderBackgroundName, FileRead::kOk, PlayerArtCheck::kUnreadable));
   }
+    const auto raw_file = [&](const char* name) -> std::optional<std::string> {
+      std::vector<std::uint8_t> bytes;
+      const auto read = ReadArtFile(game_folder, name, &bytes);
+      if (read != FileRead::kOk) return std::nullopt;
+      return std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+    };
+    art.snd0_at9 = raw_file(kFolderSoundName);
+
   return art;
 }
 

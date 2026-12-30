@@ -24,6 +24,7 @@ playden/import/
         ├── recipe.json      the game's settings (optional)
         ├── icon.png         its icon on PS5 Home, best 512x512 (optional)
         └── background.png   its background on PS5 Home, best 3840x2160 (optional)
+        └── snd0.at9         its music on PS5 Home, best 48 kHz, Stereo, ATRAC9, limit is 2MB (optional)
 ```
 
 Each file in `playden/` is optional. Playden reads only these three names. The folder and its files must be real
