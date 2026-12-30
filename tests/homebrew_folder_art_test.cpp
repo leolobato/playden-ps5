@@ -3,6 +3,7 @@
 // can't be used.
 #include "homebrew/folder_art.hpp"
 
+#include <array>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -192,6 +193,42 @@ int main() {
     DxtPixel(*MakeTitleBackground(Solid(1920, 1080, 200, 40, 90), BackgroundFit::kWhole), 3839, 2159, rgb);
     CHECK(Near(rgb, 200, 40, 90));
     CHECK(MakeTitleBackground(Solid(4000, 1, 9, 9, 9), BackgroundFit::kWhole));
+  }
+  // A shape near a wide picture's edge isn't shown a second time outside it. The picture fills rows 331 to 1570; the
+  // white bars lie 60 to 100 rows inside its top and bottom edge.
+  {
+    ArtworkImage hero = Solid(1920, 620, 0, 0, 0);
+    for (std::uint32_t y = 0; y < 620; ++y)
+      if ((y >= 30 && y < 50) || (y >= 570 && y < 590))
+        for (std::uint32_t x = 0; x < 1920; ++x)
+          for (int c = 0; c < 3; ++c) hero.rgba[(y * 1920 + x) * 4 + c] = 255;
+    const auto dds = MakeTitleBackground(hero, BackgroundFit::kWhole);
+    int rgb[3], bar[3], fill[3];
+    for (const auto& [inside, outside, far] : {std::array{411, 251, 200}, std::array{1490, 1650, 1700}}) {
+      DxtPixel(*dds, 1920, inside, bar);
+      DxtPixel(*dds, 1920, outside, rgb);
+      DxtPixel(*dds, 1920, far, fill);
+      CHECK(bar[1] > 150);
+      CHECK(std::abs(rgb[1] - fill[1]) < 16);
+    }
+    // Nor in the 24 rows above a picture close to 16:9.
+    ArtworkImage close = Solid(960, 523, 0, 0, 0);
+    for (std::size_t i = 960 * 2 * 4; i < 960 * 4 * 4; ++i) close.rgba[i] = 255;
+    const auto near_dds = MakeTitleBackground(close, BackgroundFit::kWhole);
+    DxtPixel(*near_dds, 1920, 12, rgb);
+    DxtPixel(*near_dds, 1920, 4, fill);
+    CHECK(std::abs(rgb[1] - fill[1]) < 16);
+  }
+  // Each edge turns into its own colours, inside the picture too.
+  {
+    ArtworkImage hero = Solid(1920, 620, 255, 0, 0);
+    for (std::size_t i = std::size_t{1920} * 310 * 4; i < hero.rgba.size(); i += 4) hero.rgba[i] = 0, hero.rgba[i + 2] = 255;
+    const auto dds = MakeTitleBackground(hero, BackgroundFit::kWhole);
+    int rgb[3];
+    DxtPixel(*dds, 1920, 340, rgb);
+    CHECK(Near(rgb, 255, 0, 0));
+    DxtPixel(*dds, 1920, 1562, rgb);
+    CHECK(rgb[2] > 200 && rgb[0] < 16 && rgb[1] < 16);
   }
   // Malformed pictures make no background.
   CHECK(!MakeTitleBackground(ArtworkImage{}));

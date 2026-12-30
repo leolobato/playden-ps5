@@ -118,9 +118,9 @@ double SmoothStep(double t) {
   return t * t * (3 - 2 * t);
 }
 
-// The rows of a background that shows the whole width of a wide picture. Its edges are mirrored into the space above
-// and below it, and turn within a few rows into a few soft columns of the edge's own colours, so no line shows where
-// the picture ends.
+// The rows of a background that shows the whole width of a wide picture. The space above and below it holds a few soft
+// columns of the edge's own colours. The picture turns into them from a little inside its edge, so no line shows where
+// it ends. The few rows of the turn that lie outside the picture mirror it, too soft by then to show a shape twice.
 class WholeWidthRows {
  public:
   explicit WholeWidthRows(const ArtworkImage& picture)
@@ -144,13 +144,17 @@ class WholeWidthRows {
     const int row = y - top_;
     const int outside = row < 0 ? -row : row >= rows_ ? row - rows_ + 1 : 0;
     const int mirrored = std::clamp(row < 0 ? -1 - row : row >= rows_ ? 2 * rows_ - 1 - row : row, 0, rows_ - 1);
-    const double soft = SmoothStep(outside / (rows_ * 0.12));
-    const double fade_from = rows_ * 0.88;
     // A picture close to 16:9 leaves little to fill, and is darkened as little.
     const double empty = std::min(1.0, (kTitleBackgroundHeight - rows_) / (kTitleBackgroundHeight * 0.25));
+    // Rows past the nearest edge, negative inside the picture. The blend shrinks with the space there is to
+    // fill: a picture close to 16:9 keeps its edge sharp.
+    const double past = outside > 0 ? outside : -1.0 - std::min(row, rows_ - 1 - row);
+    const double inside = rows_ * 0.08 * empty, beyond = std::max(4.0, rows_ * 0.03 * empty);
+    const double soft = SmoothStep((past + inside) / (inside + beyond));
+    const double fade_from = rows_ * 0.88;
     const double light = 1 - 0.6 * empty * SmoothStep((row - fade_from) / (kTitleBackgroundHeight - top_ - fade_from)) -
                          (row < 0 ? 0.25 * empty * SmoothStep(static_cast<double>(outside) / top_) : 0.0);
-    const auto* edge = row < 0 ? above_ : below_;
+    const auto* edge = row < rows_ / 2 ? above_ : below_;
     for (int x = 0; x < static_cast<int>(kTitleBackgroundWidth); ++x) {
       std::uint8_t sharp[3] = {0, 0, 0};
       if (soft < 1) Sample(picture_, x * step_, (x + 1) * step_, mirrored * step_, (mirrored + 1) * step_, sharp);
