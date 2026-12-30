@@ -8958,8 +8958,10 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
     std::string app;
     bool unlisted = false;
     auto title = rt::EAPublisherTitleFor(c.publishers.at(rt::Publisher::kEA).manifest, steam ? number : std::string(),
+    const auto game = GameOf(record);
                                          meta.content_ids, meta.title, rt::PublisherChoiceFromSetting(choice), arch,
-                                         activation, &app, &unlisted);
+                                         activation, &app, &unlisted,
+                                         game.store == Store::kEa ? game.value : std::string());
     const std::string why = "ea_app=" + choice + (activation ? " activation" : "");
     if (title) {
       auto served_folder = folder;

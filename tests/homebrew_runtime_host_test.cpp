@@ -12897,7 +12897,7 @@ void EaInstallWritesTouchupRegistry() {
   const auto pack = fixture.root / "ea-pack";
   Write(pack / "stage.json", R"({ "version": 1,
   "titles": { "1237970": { "arch": "x64", "args": "", "program": "Game.exe",
-                           "vars": { "content_ids": "1039093", "title": "Titanfall 2" } } },
+                           "vars": { "content_ids": "1002001,1039093", "title": "Titanfall 2" } } },
   "files": [ { "source": "wintrust.dll", "target": "wintrust.dll" } ],
   "ini": { "target": "pdea.ini", "lines": ["content_ids=${title.content_ids}", "locale=${locale}"] }
 })", 0644);
@@ -12915,7 +12915,7 @@ void EaInstallWritesTouchupRegistry() {
   fs::create_directories(root / "__installer");  // found without case
   Write(root / "__installer/InstallerData.xml", R"(<?xml version="1.0" encoding="utf-8"?>
 <DiPManifest version="4.0">
-  <contentIDs><contentID>1039093</contentID></contentIDs>
+  <contentIDs><contentID>1002001</contentID><contentID>1039093</contentID></contentIDs>
   <runtime><launcher><filePath>[HKEY_LOCAL_MACHINE\SOFTWARE\Synthetic\Game\Install Dir]Game.exe</filePath></launcher></runtime>
   <locales>en_US,fr_FR</locales>
 </DiPManifest>
@@ -12968,7 +12968,8 @@ void EaInstallWritesTouchupRegistry() {
   }
   CHECK(system.find("Other") == std::string::npos);
   CHECK(move.Logged("ea registry app=" + app + " values=2 locale=fr_FR"));
-  CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=fr_FR\r\n");
+  // The ID the player owns goes before the pack's first one.
+  CHECK(Read(root / "pdea.ini") == "content_ids=1039093,1002001\r\nlocale=fr_FR\r\n");
   CHECK(move.Logged("publisher stage app=" + app + " publisher=ea locale=fr_FR changed="));
 
   // The language changed to English: the next start says so.
@@ -12983,7 +12984,7 @@ void EaInstallWritesTouchupRegistry() {
   for (const auto* key : {"SOFTWARE\\\\Synthetic\\\\Game", "Software\\\\Wow6432Node\\\\Synthetic\\\\Game"})
     CHECK(holds(system, key, R"("Locale"="en_US")"));
   CHECK(system.find("fr_FR") == std::string::npos);
-  CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=en_US\r\n");
+  CHECK(Read(root / "pdea.ini") == "content_ids=1039093,1002001\r\nlocale=en_US\r\n");
 
   // A record without a language (or one that isn't a language code) leaves ${locale} empty: the pack keeps English.
   write_record("fr FR\"", "french");
@@ -12991,7 +12992,7 @@ void EaInstallWritesTouchupRegistry() {
   host.Maintain(number, RuntimeMaintenance::kApplySettings);
   const auto blank = WaitFor(host, [again](const RuntimeSnapshot& s) { return s.maintenance_handled > again; }, 60);
   CHECK(blank.maintenance.at(number).ok);
-  CHECK(Read(root / "pdea.ini") == "content_ids=1039093\r\nlocale=\r\n");
+  CHECK(Read(root / "pdea.ini") == "content_ids=1039093,1002001\r\nlocale=\r\n");
   host.Shutdown();
 }
 

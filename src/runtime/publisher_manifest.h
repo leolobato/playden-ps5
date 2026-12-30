@@ -288,11 +288,17 @@ std::optional<PublisherTitleSpec> PublisherTitleForContentIds(const PublisherSta
 // installerdata.xml (name: its title there), when the player turned it on (Game settings › EA app), or left it
 // automatic and the game checks its licence through EA's Activation DLL (activation); *unlisted is then set. Nothing
 // when the choice is off, or for an unlisted game with no content ID.
+//
+// The stand-in asks EA for the licence of the first content ID it is given when the game doesn't name one (Mass Effect 2
+// lists nine), and EA refuses an ID the player doesn't own. owned is an EA-store game's own value (GameId::value;
+// empty for a copy from elsewhere): the one of content_ids it stands for goes first in the title's vars.content_ids,
+// listed or not. An owned value that content_ids doesn't name changes nothing.
 std::optional<PublisherTitleSpec> EAPublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
                                                       const std::vector<std::string>& content_ids,
                                                       const std::string& name, PublisherChoice choice,
                                                       std::optional<StageArch> program_arch, bool activation,
-                                                      std::string* listed_as, bool* unlisted);
+                                                      std::string* listed_as, bool* unlisted,
+                                                      const std::string& owned = {});
 
 // Combined ';'-separated Wine DLL override list for title (pack entries matching title.arch, then title.dll_overrides).
 std::string PublisherDllOverridesFor(const PublisherStageManifest& manifest, const PublisherTitleSpec& title);

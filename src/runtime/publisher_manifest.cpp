@@ -1,5 +1,6 @@
 #include "runtime/publisher_manifest.h"
 
+#include "library/store.h"
 #include "steam/backend/json.h"
 
 #include <algorithm>
@@ -1079,22 +1080,33 @@ std::optional<PublisherTitleSpec> PublisherTitleFor(const PublisherStageManifest
   return title;
 }
 
+namespace {
+
+// The IDs of a comma-separated list, without the spaces around them.
+std::vector<std::string> SplitContentIds(const std::string& list) {
+  std::vector<std::string> ids;
+  std::size_t start = 0;
+  while (start <= list.size()) {
+    const auto end = std::min(list.find(',', start), list.size());
+    auto first = start, last = end;
+    while (first < last && list[first] == ' ') ++first;
+    while (last > first && list[last - 1] == ' ') --last;
+    if (last > first) ids.push_back(list.substr(first, last - first));
+    start = end + 1;
+  }
+  return ids;
+}
+
+}  // namespace
+
 std::optional<PublisherTitleSpec> PublisherTitleForContentIds(const PublisherStageManifest& manifest,
                                                               const std::vector<std::string>& content_ids,
                                                               std::string* app_id) {
   const auto names = [&](const std::string& list) {
-    std::size_t start = 0;
-    while (start <= list.size()) {
-      auto end = list.find(',', start);
-      if (end == std::string::npos) end = list.size();
-      auto first = start, last = end;
-      while (first < last && list[first] == ' ') ++first;
-      while (last > first && list[last - 1] == ' ') --last;
-      const auto id = list.substr(first, last - first);
-      if (!id.empty() && std::find(content_ids.begin(), content_ids.end(), id) != content_ids.end()) return true;
-      start = end + 1;
-    }
-    return false;
+    const auto ids = SplitContentIds(list);
+    return std::any_of(ids.begin(), ids.end(), [&](const std::string& id) {
+      return std::find(content_ids.begin(), content_ids.end(), id) != content_ids.end();
+    });
   };
   const std::pair<const std::string, PublisherTitleSpec>* found = nullptr;
   for (const auto& entry : manifest.titles) {
@@ -1122,29 +1134,55 @@ std::string TitleVarText(std::string text) {
   return text;
 }
 
+// ids as one title var, separated by commas: as many as fit, without those that can't be written there.
+std::string ContentIdsVar(const std::vector<std::string>& ids) {
+  std::string out;
+  for (const auto& id : ids) {
+    if (id.empty() || HasControl(id) || id.find(',') != std::string::npos) continue;
+    if (out.size() + (out.empty() ? 0 : 1) + id.size() > kMaxTitleVarBytes) break;
+    out += (out.empty() ? "" : ",") + id;
+  }
+  return out;
+}
+
 }  // namespace
 
 std::optional<PublisherTitleSpec> EAPublisherTitleFor(const PublisherStageManifest& manifest, const std::string& app_id,
                                                       const std::vector<std::string>& content_ids,
                                                       const std::string& name, PublisherChoice choice,
                                                       std::optional<StageArch> program_arch, bool activation,
-                                                      std::string* listed_as, bool* unlisted) {
+                                                      std::string* listed_as, bool* unlisted,
+                                                      const std::string& owned) {
   if (listed_as) listed_as->clear();
   if (unlisted) *unlisted = false;
   if (choice == PublisherChoice::kOff) return std::nullopt;
   if (!app_id.empty())
     if (const auto listed = manifest.titles.find(app_id); listed != manifest.titles.end()) return listed->second;
-  if (auto listed = PublisherTitleForContentIds(manifest, content_ids, listed_as)) return listed;
+  // The ID the player owns, as the game spells it.
+  const auto own = owned.empty() ? content_ids.end()
+                                 : std::find_if(content_ids.begin(), content_ids.end(), [&](const std::string& id) {
+                                     return EaValueFromContentId(id) == owned;
+                                   });
+  const auto own_first = [&](std::vector<std::string> ids) {
+    if (own != content_ids.end()) {
+      ids.erase(std::remove(ids.begin(), ids.end(), *own), ids.end());
+      ids.insert(ids.begin(), *own);
+    }
+    return ContentIdsVar(ids);
+  };
+  if (auto listed = PublisherTitleForContentIds(manifest, content_ids, listed_as)) {
+    // Found by its content_ids, so it has them.
+    if (own != content_ids.end()) {
+      auto& ids = listed->vars.at("content_ids");
+      ids = own_first(SplitContentIds(ids));
+    }
+    return listed;
+  }
   if (listed_as) listed_as->clear();
   const bool on = choice == PublisherChoice::kOn || (choice == PublisherChoice::kAuto && activation);
   if (!on || !manifest.default_title || !program_arch) return std::nullopt;
   // The stand-in answers for the content IDs it is given: as many of the game's as fit in one var.
-  std::string ids;
-  for (const auto& id : content_ids) {
-    if (id.empty() || HasControl(id) || id.find(',') != std::string::npos) continue;
-    if (ids.size() + (ids.empty() ? 0 : 1) + id.size() > kMaxTitleVarBytes) break;
-    ids += (ids.empty() ? "" : ",") + id;
-  }
+  const auto ids = own_first(content_ids);
   if (ids.empty()) return std::nullopt;
   auto title = *manifest.default_title;
   title.arch = *program_arch;

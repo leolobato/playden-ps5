@@ -184,7 +184,7 @@ target_include_directories(playden_runtime_publisher PUBLIC "${CMAKE_SOURCE_DIR}
 target_compile_features(playden_runtime_publisher PUBLIC cxx_std_17)
 # nsis_reader: a publisher's own NSIS installer, read block by block with miniz (Ubisoft Connect's SDK DLLs).
 target_link_libraries(playden_runtime_publisher PUBLIC playden_zstd playden_runtime_artifact_hash playden_steam_protocol
-    playden_storage playden_miniz playden_managed_directory)
+    playden_storage playden_miniz playden_managed_directory playden_library)
 # Puts a downloaded publisher pack archive in place (runtime/publisher_pack_install), through platform::ManagedDirectory.
 add_library(playden_runtime_publisher_install STATIC "${CMAKE_SOURCE_DIR}/src/runtime/publisher_pack_install.cpp")
 target_link_libraries(playden_runtime_publisher_install PUBLIC playden_runtime_publisher playden_managed_directory)

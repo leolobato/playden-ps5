@@ -716,6 +716,43 @@ int main() {
     CHECK(title && title->vars.at("content_ids").size() <= 256 && title->vars.at("content_ids").size() > 200);
     CHECK(title->vars.at("title") == std::string(255, 'a'));
     CHECK(ExpandPublisherStageIni(served, *title, "", &lines, &reason));
+
+    // The ID the player owns goes first: EA refuses a licence for another one (Mass Effect 2 lists 1003291 first).
+    const auto ids_for = [&](const std::string& app_id, const std::vector<std::string>& ids, const std::string& owned) {
+      const auto served_title =
+          EAPublisherTitleFor(served, app_id, ids, "Game", PublisherChoice::kAuto, x64, true, &app, &unlisted, owned);
+      return served_title ? served_title->vars.at("content_ids") : std::string("-");
+    };
+    CHECK(ids_for("", {"1003291", "1005288", "1003290"}, "1005288") == "1005288,1003291,1003290" && unlisted);
+    CHECK(ids_for("", {"1005288", "1003291"}, "1005288") == "1005288,1003291");
+    // As the game spells it, where the library's value has '-' for '_' and small letters.
+    CHECK(ids_for("", {"1001", "OFB_1002_PC"}, "ofb-1002-pc") == "OFB_1002_PC,1001");
+    // Not one of the game's, or a copy that isn't from the EA store: their order.
+    CHECK(ids_for("", {"1003291", "1005288"}, "777") == "1003291,1005288");
+    CHECK(ids_for("", {"1003291", "1005288"}, "") == "1003291,1005288");
+    // Never the one left out when they don't all fit.
+    many.clear();
+    for (int i = 0; i < 40; ++i) many.push_back(std::to_string(1000000 + i));
+    CHECK(ids_for("", many, "").find("1000039") == std::string::npos);
+    CHECK(ids_for("", many, "1000039").rfind("1000039,1000000,1000001,", 0) == 0 && ids_for("", many, "1000039").size() <= 256);
+    // A game the pack lists: its own list, with the player's ID first whether or not the list has it.
+    PublisherStageManifest several;
+    CHECK(ParsePublisherStageManifest(Replace(ea, R"("content_ids": "71530")", R"("content_ids": "71530, 71531")"), &several, &reason));
+    served = several;
+    CHECK(ids_for("", {"71530", "71531"}, "71531") == "71531,71530" && app == "1262560" && !unlisted);
+    CHECK(ids_for("", {"71530", "71532"}, "71532") == "71532,71530,71531" && app == "1262560" && !unlisted);
+    CHECK(ids_for("", {"71530", "71531"}, "") == "71530, 71531");
+    CHECK(ids_for("1262560", {"71530", "71531"}, "") == "71530, 71531");
+    // A list that already fills the value loses its last ones instead.
+    std::string full;
+    for (int i = 0; i < 32; ++i) full += (i ? "," : "") + std::to_string(2000000 + i);
+    full += "0";  // 256 bytes
+    PublisherStageManifest packed;
+    CHECK(full.size() == 256 && ParsePublisherStageManifest(Replace(ea, R"("content_ids": "71530")", "\"content_ids\": \"" + full + "\""),
+                                                            &packed, &reason));
+    served = packed;
+    const auto cut = ids_for("", {"2000000", "71532"}, "71532");
+    CHECK(cut.rfind("71532,2000000,", 0) == 0 && cut.size() <= 256);
   }
 
   // 1-step GET header exchange (signin.exchange with token_header, no auth_url/auth_form/token_form).
