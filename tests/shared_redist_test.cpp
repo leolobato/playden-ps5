@@ -120,7 +120,8 @@ struct Steam {
   DepotManifest manifest;
   std::vector<std::pair<std::uint32_t, DepotRequest>> asked;  // the call's app, the request
   bool refuse = false;
-  int app_info_calls = 0, chunk_calls = 0;
+  int app_info_calls = 0;
+  std::atomic<int> chunk_calls{0};  // several download workers count at once
   std::uint64_t listed_size = 0;
 
   void AddFile(const std::string& path, const std::string& text) {
