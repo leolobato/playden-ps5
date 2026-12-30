@@ -2558,7 +2558,8 @@ static std::string EaInstallLocale(const installs::InstalledRecord& installed) {
 // from its installerdata.xml (ea::TouchupRegistryFor) with its folder as Wine sees it, so a move is followed, and the
 // language the install record holds, so the game starts in the language installed. Both registry views. Only a game
 // Playden installed (its record has `ea`). A manifest without a key (older builds such as Dead Space 2) falls back to
-// the key its __Installer/Touchup.dat names (ea::TouchupDataRegistryFor); with neither, nothing is written. An
+// the key its __Installer/Touchup.dat names (ea::TouchupDataRegistryFor), with the other values that file writes the
+// game's folder to; with neither, nothing is written. An
 // unchanged hive is not written, and one the bottle doesn't have yet gets the values on the next start. A hive that
 // can't be written refuses the start.
 std::string RuntimeHost::EaRegistryStep(const GameFiles& files) {
@@ -8957,8 +8958,8 @@ const RuntimeHost::InstallPublisher* RuntimeHost::PublisherOf(Composition& c, co
       activation = activation || rt::HasEAActivation(root.string(), rel);
     std::string app;
     bool unlisted = false;
-    auto title = rt::EAPublisherTitleFor(c.publishers.at(rt::Publisher::kEA).manifest, steam ? number : std::string(),
     const auto game = GameOf(record);
+    auto title = rt::EAPublisherTitleFor(c.publishers.at(rt::Publisher::kEA).manifest, steam ? number : std::string(),
                                          meta.content_ids, meta.title, rt::PublisherChoiceFromSetting(choice), arch,
                                          activation, &app, &unlisted,
                                          game.store == Store::kEa ? game.value : std::string());

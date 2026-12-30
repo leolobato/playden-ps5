@@ -13032,7 +13032,8 @@ void EaOlderInstallWritesTouchupDataRegistry() {
   <executable><filePath>/__Installer/touchup.exe</filePath></executable>
 </game>
 )", 0644);
-  Write(root / "__Installer/TOUCHUP.DAT", playden::ea::test::TouchupData("EA Games", "Synthetic Game"), 0644);
+  Write(root / "__Installer/TOUCHUP.DAT", playden::ea::test::TouchupData("EA Games", "Synthetic Game",
+        {playden::ea::test::FolderFunction("SOFTWARE\\EA Games\\Synthetic Game", "Path", {"en_US", "fr_FR"})}), 0644);
   playden::installs::EaRecord record;
   record.offer_id = "OFB-EAST:55619";
   record.build_id = "build-1";
@@ -13072,9 +13073,10 @@ void EaOlderInstallWritesTouchupDataRegistry() {
   const auto system = Read(prefix / "system.reg");
   for (const auto* key : {"SOFTWARE\\\\EA Games\\\\Synthetic Game", "Software\\\\Wow6432Node\\\\EA Games\\\\Synthetic Game"}) {
     CHECK(holds(system, key, R"("Install Dir"="Z:\\data\\playden-games\\ea-1002974\\")"));
+    CHECK(holds(system, key, R"("Path"="Z:\\data\\playden-games\\ea-1002974\\")"));
     CHECK(holds(system, key, R"("Locale"="fr_FR")"));
   }
-  CHECK(move.Logged("ea registry app=" + app + " key=touchup values=2 locale=fr_FR"));
+  CHECK(move.Logged("ea registry app=" + app + " key=touchup values=3 locale=fr_FR"));
 
   // No Touchup.dat: no key, as before.
   fs::remove(root / "__Installer/TOUCHUP.DAT");

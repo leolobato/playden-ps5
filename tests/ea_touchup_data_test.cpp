@@ -195,6 +195,164 @@ void RefusesALargeFile() {
   CHECK(TouchupDataKey(file).empty());
 }
 
+constexpr char kKey[] = "SOFTWARE\\EA Games\\Dead Space 2";
+
+// The names after Install Dir and Locale, joined with '|'; each must hold the folder.
+std::string FolderNames(const std::string& file) {
+  const auto touchup = TouchupDataRegistryFor(file, "fr_FR", "Z:\\Game");
+  CHECK(touchup.key == kKey && touchup.values.size() >= 2);
+  CHECK(touchup.values[0].first == "Install Dir" && touchup.values[1].first == "Locale");
+  std::string names;
+  for (std::size_t i = 2; i < touchup.values.size(); ++i) {
+    CHECK(touchup.values[i].second == "Z:\\Game\\");
+    names += (names.empty() ? "" : "|") + touchup.values[i].first;
+  }
+  return names;
+}
+std::string FolderNames(const Chunk& nested) {
+  auto chunk = DeadSpace2();
+  chunk.nested = {nested};
+  return FolderNames(File(Plain(chunk)));
+}
+
+void FindsOtherNamesOfTheFolder() {
+  const auto path = FolderFunction(kKey, "Path", {"en_US", "fr_FR", "de_DE"});
+  // Once, whatever the languages, the installed one's block among them or not; with either size_t.
+  CHECK(FolderNames(path) == "Path");
+  CHECK(FolderNames(FolderFunction(kKey, "Path", {"ru_RU"})) == "Path");
+  auto wide = DeadSpace2(8);
+  wide.nested = {path};
+  CHECK(FolderNames(File(Plain(wide))) == "Path");
+  // In the main function, after other functions, and inside another one. The registry ignores case.
+  auto chunk = DeadSpace2();
+  const auto own = static_cast<std::uint32_t>(chunk.constants.size());
+  chunk.nested = {Chunk{}, FolderFunction("Software\\EA GAMES\\Dead Space 2", "Path", {"fr_FR"}),
+                  FolderFunction(kKey, "PATH", {"fr_FR"}), FolderFunction(kKey, "GameDir", {"fr_FR"})};
+  chunk.nested[0].nested = {FolderFunction(kKey, "Inner", {"fr_FR"})};
+  CHECK(FolderNames(File(Plain(chunk))) == "Inner|Path|GameDir");
+  auto main = DeadSpace2();
+  for (const auto& constant : path.constants) main.constants.push_back(constant);
+  main.code.insert(main.code.end() - 1,
+                   {ABx(kGetGlobal, 2, own + 1), ABC(kGetTable, 2, 2, 256 + own + 2), ABx(kLoadK, 3, own + 3),
+                    ABx(kLoadK, 4, own + 4), ABx(kLoadK, 5, own + 5), ABx(kLoadK, 6, own + 6),
+                    ABx(kGetGlobal, 7, own + 7), ABx(kLoadK, 8, own + 6), ABC(kConcat, 6, 6, 8),
+                    ABx(kLoadK, 7, own + 6), ABC(kCall, 2, 6, 1)});
+  CHECK(FolderNames(File(Plain(main))) == "Path");
+  // None: the two values as before.
+  CHECK(FolderNames(File(Plain(DeadSpace2()))).empty());
+}
+
+void LeavesOutAnythingElse() {
+  const auto path = FolderFunction(kKey, "Path", {"fr_FR"});
+  // Another key, or a name Playden's own two values or the registry file can't share.
+  CHECK(FolderNames(FolderFunction("SOFTWARE\\Microsoft\\Windows", "Path", {"fr_FR"})).empty());
+  CHECK(FolderNames(FolderFunction(std::string(kKey) + "\\More", "Path", {"fr_FR"})).empty());
+  for (const char* name : {"Install Dir", "install dir", "Locale", "LOCALE", "", "a\\b", "a[b]", "a\tb", "a\"b"})
+    CHECK(FolderNames(FolderFunction(kKey, name, {"fr_FR"})).empty());
+  // Another root, function, object or value, or text around the folder.
+  const auto with_constant = [&](std::size_t at, const char* text) {
+    auto changed = path;
+    changed.constants[at] = Str(text);
+    return FolderNames(changed);
+  };
+  CHECK(with_constant(1, "other").empty());
+  CHECK(with_constant(2, "DelRegTree").empty());
+  CHECK(with_constant(3, "HKCU").empty());
+  CHECK(with_constant(6, "x").empty());
+  CHECK(with_constant(7, "PRODUCT_CODE").empty());
+  // Every instruction of the call counts: its opcode and its first register.
+  for (std::size_t at = 3; at < kFolderBlock; ++at) {
+    for (const std::uint32_t bit : {1u << 0, 1u << 6}) {
+      auto changed = path;
+      changed.code[at] ^= bit;
+      CHECK(FolderNames(changed).empty());
+    }
+  }
+  // The operands of the three that aren't a load.
+  for (const std::size_t at : {std::size_t{4}, std::size_t{11}, std::size_t{13}}) {
+    for (const std::uint32_t bit : {1u << 14, 1u << 23}) {
+      auto changed = path;
+      changed.code[at] ^= bit;
+      CHECK(FolderNames(changed).empty());
+    }
+  }
+  // A constant that isn't there.
+  auto missing = path;
+  missing.code[7] = ABx(kLoadK, 3, 200);
+  CHECK(FolderNames(missing).empty());
+  // A jump into the middle of the call; one to its start is the language check's.
+  for (const int by : {1, 4, 10}) {
+    auto jumped = path;
+    jumped.code[2] = Jump(by);
+    CHECK(FolderNames(jumped).empty());
+  }
+  auto start = path;
+  start.code[2] = Jump(0);
+  CHECK(FolderNames(start) == "Path");
+  // Cut short: the function ends inside the call.
+  auto cut = path;
+  cut.code.resize(kFolderBlock - 1);
+  CHECK(FolderNames(cut).empty());
+}
+
+void KeepsTheKeyOfADamagedNestedFunction() {
+  auto chunk = DeadSpace2();
+  chunk.nested = {FolderFunction(kKey, "Path", {"fr_FR"}), FolderFunction(kKey, "Second", {"fr_FR"})};
+  const auto file = File(Plain(chunk));
+  const auto without = File(Plain(DeadSpace2())).size() - 16;
+  // Cut anywhere past the main function's constants: the key and its two values stay, and names found before the cut.
+  std::string last;
+  for (std::size_t size = without; size <= file.size(); ++size) {
+    const auto names = FolderNames(file.substr(0, size));
+    CHECK(names.size() >= last.size() && (names.empty() || names == "Path" || names == "Path|Second"));
+    last = names;
+  }
+  CHECK(last == "Path|Second");
+  // Any byte of them changed: never a crash, a huge allocation, or another key.
+  for (std::size_t at = without; at < file.size(); ++at) {
+    for (const char bits : {'\x01', '\x7f', '\xff'}) {
+      auto damaged = file;
+      damaged[at] = static_cast<char>(damaged[at] ^ bits);
+      FolderNames(damaged);
+    }
+  }
+}
+
+void LimitsNestingAndNames() {
+  const auto nested = [](int depth) {
+    auto inner = FolderFunction(kKey, "Path", {"fr_FR"});
+    for (int i = 1; i < depth; ++i) {
+      Chunk outer;
+      outer.nested = {inner};
+      inner = outer;
+    }
+    return FolderNames(inner);
+  };
+  CHECK(nested(8) == "Path");
+  CHECK(nested(9).empty());
+  CHECK(nested(2000).empty());
+  // Too many functions: what was found before the limit stays.
+  auto chunk = DeadSpace2();
+  chunk.nested.assign(255, Chunk{});
+  chunk.nested.push_back(FolderFunction(kKey, "Last", {"fr_FR"}));
+  chunk.nested.push_back(FolderFunction(kKey, "Past", {"fr_FR"}));
+  CHECK(FolderNames(File(Plain(chunk))) == "Last");
+  // A table of empty constants, each one byte in the file: not held in memory (operator new above).
+  chunk = DeadSpace2();
+  chunk.nested = {FolderFunction(kKey, "Path", {"fr_FR"}), Chunk{}};
+  auto plain = Plain(chunk);
+  const auto count_at = plain.size() - 12 - 46 - 4;  // the main function's end, then the last nested one's
+  const std::uint32_t many = 900 * 1024;
+  std::string table;
+  Put(&table, many, 4);
+  plain.replace(count_at, 4, table + std::string(many, '\0'));
+  CHECK(FolderNames(File(plain)) == "Path");
+  // Too many names.
+  chunk = DeadSpace2();
+  for (int i = 0; i < 40; ++i) chunk.nested.push_back(FolderFunction(kKey, "Dir" + std::to_string(i), {"fr_FR"}));
+  CHECK(TouchupDataRegistryFor(File(Plain(chunk)), "fr_FR", "Z:\\Game").values.size() == 2 + kMaxTouchupFolderValues);
+}
+
 }  // namespace
 
 int main() {
@@ -206,6 +364,10 @@ int main() {
   RefusesAWrongXor();
   RefusesAnUnusableName();
   RefusesALargeFile();
+  FindsOtherNamesOfTheFolder();
+  LeavesOutAnythingElse();
+  KeepsTheKeyOfADamagedNestedFunction();
+  LimitsNestingAndNames();
   std::puts("ea_touchup_data: ok");
   return 0;
 }
