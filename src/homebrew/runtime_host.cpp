@@ -1271,7 +1271,8 @@ struct RuntimeHost::GameFiles {
   std::filesystem::path root;  // the game folder, as this process sees it
   std::string prefix;          // the game's bottle, as this process sees it
   std::vector<std::string> programs;
-  // Start through a launcher: the program that starts may start another of the folder (SteamStubStep).
+  // Start through a launcher: the program that starts may start another of the folder (SteamStubStep, and PhysX in
+  // InstallScriptsStep).
   bool launcher_may_start = false;
   // An Epic game's program starts through epic-launch.exe with Epic's sign-in (RuntimeHost::EpicSignIn).
   bool epic_sign_in = false;
@@ -1289,7 +1290,7 @@ struct RuntimeHost::GameFiles {
 };
 
 namespace {
-// How many of a game folder's programs SteamStubStep looks at for a launcher: each costs a read of its headers.
+// How many of a game folder's programs a step looks at for a launcher: each costs a read of its headers.
 constexpr std::size_t kLauncherProgramScanLimit = 256;
 // A steam_appid.txt's app ID (ParseSteamAppId); nothing when there is none or it holds something else.
 std::optional<std::uint32_t> ReadSteamAppIdFile(const std::filesystem::path& path) {
@@ -2363,9 +2364,18 @@ std::string RuntimeHost::InstallScriptsStep(Composition& c, const GameFiles& fil
   // The redistributables those scripts run (PhysX and the like): packages Playden can install
   // go into the bottle once; a package that fails is logged and the game still starts.
   // A game that needs PhysX may ship it with no script to say so (an imported folder).
-  const auto uses_physx = std::any_of(files.programs.begin(), files.programs.end(), [&files](const std::string& program) {
+  const auto program_uses_physx = [&files](const std::string& program) {
     return rt::ProgramUsesPhysx(files.root.string(), program);
-  });
+  };
+  const auto uses_physx = std::any_of(files.programs.begin(), files.programs.end(), program_uses_physx);
+  // A launcher rarely uses PhysX itself: the program it starts does (Mass Effect 2's MassEffect2.exe and ME2Game.exe).
+  // Another program of the folder may be a tool nobody starts, so it only brings in a package the game ships: no
+  // download, no notice that PhysX is missing.
+  bool folder_uses_physx = uses_physx;
+  if (!uses_physx && files.launcher_may_start) {
+    const auto others = rt::ListGameExecutables(files.root.string(), kLauncherProgramScanLimit);
+    folder_uses_physx = std::any_of(others.begin(), others.end(), program_uses_physx);
+  }
   // The installers of a staged publisher are its pack's job.
   std::vector<std::string> publisher_installers;
   if (const auto* game = PublisherOf(c, record))
@@ -2394,7 +2404,7 @@ std::string RuntimeHost::InstallScriptsStep(Composition& c, const GameFiles& fil
     Publish([&](RuntimeSnapshot& s) { s.play_progress.erase(number); });
   };
   const auto redist = rt::InstallRedistributables(files.root.string(), *install_dir, files.prefix, config_.unix_time(),
-                                                  uses_physx, progress, publisher_installers);
+                                                  folder_uses_physx, progress, publisher_installers);
   progress_done();
   // Names and reasons come from the game's files: one line each, whatever they hold.
   const auto field = [](std::string text) {
@@ -2417,8 +2427,7 @@ std::string RuntimeHost::InstallScriptsStep(Composition& c, const GameFiles& fil
   // A program still without the PhysX engine it was built for once the game's own packages are in (none, or a setup
   // program the console can't run): NVIDIA's package from Steam's shared depot, when one has that engine.
   if (uses_physx && config_.shared_redist) {
-    const auto uses = [&files](const std::string& program) { return rt::ProgramUsesPhysx(files.root.string(), program); };
-    if (const auto missing = rt::MissingPhysxEngine(files.root.string(), files.programs, files.prefix, uses)) {
+    if (const auto missing = rt::MissingPhysxEngine(files.root.string(), files.programs, files.prefix, program_uses_physx)) {
       const auto line = "redist app=" + std::to_string(number) + " physx engine=" + (missing->empty() ? "unknown" : *missing);
       const auto package = rt::SteamPhysxFor(*missing);
       if (!package) {
@@ -2445,9 +2454,7 @@ std::string RuntimeHost::InstallScriptsStep(Composition& c, const GameFiles& fil
   // Still without the engine the game was built for, and a package added to its folder would be found: say which.
   std::optional<std::string> physx_needed;
   if (redist.physx_searched)
-    physx_needed = rt::MissingPhysxEngine(files.root.string(), files.programs, files.prefix, [&files](const std::string& program) {
-      return rt::ProgramUsesPhysx(files.root.string(), program);
-    });
+    physx_needed = rt::MissingPhysxEngine(files.root.string(), files.programs, files.prefix, program_uses_physx);
   if (physx_needed) Log("redist app=" + std::to_string(number) + " physx engine missing version=" + (physx_needed->empty() ? "unknown" : *physx_needed));
   // Kept in the bottle: the game's page says it again after Playden restarts, before the next Play checks.
   if (!rt::RecordPhysxNeeded(files.prefix, physx_needed)) Log("redist app=" + std::to_string(number) + " physx note not saved");

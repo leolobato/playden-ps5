@@ -3760,9 +3760,12 @@ void RunsSetupProgramOnce() {
   host.Shutdown();
 }
 
+std::string ImportingDll(bool pe64, const std::string& import);
+
 // Start through a launcher: the launcher starts another program of the folder through the exec chain, so that program
 // is never the recipe's or the chosen one. A SteamStub-wrapped one is unpacked before the start all the same (Fallout:
 // New Vegas, #1105), with the setting on or for a program run once in launcher mode, and left as it is otherwise.
+// The game's PhysX is installed for that program too.
 void UnpacksSteamStubProgramsALauncherStarts() {
   Fixture fixture;
   auto config = fixture.Config();
@@ -3836,6 +3839,12 @@ void UnpacksSteamStubProgramsALauncherStarts() {
     Write(game / "bin/Editor.exe", wrapped_tls, 0644);
   };
   wrap();
+  // The game uses PhysX, whose package it ships with no script to name it; the launcher doesn't (Mass Effect 2).
+  Write(game / "bin/Physics.exe", ImportingDll(false, "PhysXLoader.dll"), 0644);
+  Write(game / "__Installer/physx/redist/PhysX-9.12.0613-SystemSoftware.msi",
+        playden::test::msi::RuntimePackage("AGEIA Technologies", {{"PhysXCore.dll", "CORE"}}), 0644);
+  const auto physx = fixture.root / "data/playden/games/steam-4310/library/prefixes/game/drive_c/Program Files (x86)"
+                                    "/AGEIA Technologies/PhysXCore.dll";
   // One more that can't be unpacked where it is (its folder takes no .orig): the launcher may never start it, so it
   // doesn't stop the start.
   Write(game / "locked/Tool.exe", wrapped, 0644);
@@ -3896,11 +3905,14 @@ void UnpacksSteamStubProgramsALauncherStarts() {
   CHECK(!done.refusals.count(4310));
   // Without the setting the launcher can't start another program, so the others stay as they are.
   play(host);
-  CHECK(launches.size() == 1 && !unpacked_launches[0] && still_wrapped());
+  CHECK(launches.size() == 1 && !unpacked_launches[0] && still_wrapped() && !fs::exists(physx));
   // With it, every program in a form Playden unpacks is unpacked before the launcher starts.
   set_launcher("on");
   play(host);
   CHECK(launches.size() == 2 && unpacked_launches[1]);
+  CHECK(fs::exists(physx) && Read(physx) == "CORE");
+  // This stand-in package holds no real engine: a program that may never start doesn't make the game ask for one.
+  CHECK(host.Snapshot().physx_needed.empty());
   // The next start finds them unpacked and changes nothing, the TLS one included (it still reads as wrapped).
   const auto editor = Read(game / "bin/Editor.exe"), editor_orig = Read(game / "bin/Editor.exe.orig");
   const auto game_exe = Read(game / "Game.exe");
