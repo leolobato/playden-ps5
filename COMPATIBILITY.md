@@ -1,6 +1,6 @@
 # Compatibility
 
-Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-29.
+Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-30.
 
 > [!NOTE]
 > Games were checked on runtime kit **0.10**, the first stable kit, unless the Kit column names a newer one.
@@ -658,6 +658,7 @@ their reports.
 | [Life is Strange™](https://store.steampowered.com/app/319630) | ✅ Works | 0.30 | — | Default settings. (player reports, firmware 12.20) | [2](https://github.com/leolobato/playden-ps5/issues?q=%22319630%22) |
 | [Liftoff](https://store.steampowered.com/app/410340) | ✅ Works | 0.35 | — | Default settings. (player reports, firmware 13.60) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22410340%22) |
 | [LIGHTNING RETURNS: FINAL FANTASY XIII](https://store.steampowered.com/app/345350) | ✅ Works | 0.32 | — | Default settings. (player reports, firmware 11.00) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22345350%22) |
+| [Limbus Company](https://store.steampowered.com/app/1973530) | ✅ Works | 0.31 | — | Needs Online on Steam features to get past the title screen. Play with the DualSense Mouse preset, and bind something to ESC to be able to pause. |
 | [Little Inferno](https://store.steampowered.com/app/221260) | ✅ Works | 0.41 | — · D3D9 · DXVK · 32-bit | Community recipe: Mouse preset. With default settings it stays on its first warning screen, which needs a click; the left stick moves the pointer and Cross clicks. |
 | [Little Nightmares](https://store.steampowered.com/app/424840) | ✅ Works | 0.21 | — | Default settings, DualSense. ([#797](https://github.com/leolobato/playden-ps5/issues/797), firmware 13.60) |
 | [Little Nightmares Enhanced Edition](https://store.steampowered.com/app/2149010) | ✅ Works | 0.15 | — | Default settings, DualSense. ([#298](https://github.com/leolobato/playden-ps5/issues/298), firmware 11.60) | [3](https://github.com/leolobato/playden-ps5/issues?q=%222149010%22) |
@@ -1538,7 +1539,6 @@ their reports.
 | [Like a Dragon Gaiden: The Man Who Erased His Name](https://store.steampowered.com/app/2375550) | ❌ Broken | 0.25 | — | Uses Denuvo: `likeadragongaiden.exe` faults before it draws anything. ([#885](https://github.com/leolobato/playden-ps5/issues/885), firmware 13.40) | [1](https://github.com/leolobato/playden-ps5/issues?q=%222375550%22) |
 | [Like a Dragon: Pirate Yakuza in Hawaii](https://store.steampowered.com/app/3061810) | ❌ Broken | 0.36 | — | Uses Denuvo, which can't run on the console. Its default program, `runtime/media/startup.exe`, only starts `LikeADragonPirates.exe` and closes under a second after start. ([#76](https://github.com/leolobato/playden-ps5-compat/issues/76), firmware 13.42) | |
 | [LIMBO](https://store.steampowered.com/app/48000) | ❌ Broken | 0.12 | Custom · D3D9 · 32-bit | SteamStub preparation succeeds. Default DXVK and explicit OpenGL both stop before the menu with pixel shader error <anonymous>:19:20: E5000: syntax error, unexpected ';'. Both load Wine builtin d3dcompiler_43; precise compiler defect remains unconfirmed. Restored DXVK after testing. USB installation. |
-| [Limbus Company](https://store.steampowered.com/app/1973530) | ❌ Broken | 0.17 | — | Needs Steam online features ([#115](https://github.com/leolobato/playden-ps5/issues/115)) to sign in. ([#307](https://github.com/leolobato/playden-ps5/issues/307)) |
 | [Lost Planet: Extreme Condition](https://store.steampowered.com/app/6510) | ❌ Broken | 0.32 | — · D3D9 · 32-bit | Steam copy. Doesn't start: its programs import the old `Steam.dll` as well as `steam_api.dll`, and Playden adds `steam.dll` only to games without one ([#930](https://github.com/leolobato/playden-ps5/issues/930)). The imported Colonies Edition works. ([#904](https://github.com/leolobato/playden-ps5/issues/904), firmware 13.42; [#1193](https://github.com/leolobato/playden-ps5/issues/1193), firmware 13.00) | |
 | [Mafia III: Definitive Edition (GOG)](https://www.gog.com/en/game/mafia_iii_definitive_edition) | ❌ Broken | 0.39 | — · D3D11 · DXVK · 64-bit | GOG copy. Closes by itself to Home within about two minutes of starting; the logs show no crash. ([#1022](https://github.com/leolobato/playden-ps5/issues/1022), firmware 13.42; [#128](https://github.com/leolobato/playden-ps5-compat/issues/128), firmware 12.70) | |
 | [Mafia: The Old Country](https://store.steampowered.com/app/1941540) | ❌ Broken | 0.36 | Unreal 5 · 64-bit | Uses Denuvo: `MafiaTheOldCountry.exe` faults before it draws anything. ([#34](https://github.com/leolobato/playden-ps5-compat/issues/34), firmware 13.60) | |
