@@ -243,6 +243,18 @@ ShadowMountPlus adds its tile to the Home screen.
 3. Start Playden. It offers to download the runtime kit (next section); choose Download.
 4. Sign in to Steam while the kit downloads.
 
+### My antivirus flags the download
+
+The ZIP contains small Windows programs and PS5 payloads. Playden uses them on the console, and none of them run on
+your PC, but some antivirus engines give them generic malware names.
+
+Check that you have the published file: compare its SHA-256 with `SHA256SUMS` on the release page. On Windows, run
+`certutil -hashfile playden-ps5-<version>.zip SHA256`. A match means the file is the one that was published. It is not
+a virus scan.
+
+If the hash differs, delete the file and download it again from the release page. If it matches, open an issue with the
+detection name and the file named in your antivirus history. Keep your antivirus on.
+
 ### Update Playden
 
 Since 0.3.0, Playden updates itself from this repository's GitHub releases:
