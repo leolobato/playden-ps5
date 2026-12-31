@@ -181,7 +181,7 @@
     }
   },
   "prospero_win": {
-    "revision": "d2e324b9eddebff46c2d870f53eec5c1325ad200",
+    "revision": "a0d6d7e2e7ad62b504899a4caf82f154bce5829b",
     "url": "https://github.com/leolobato/prospero-win.git",
     "default_source": "third_party/prospero-win",
     "published": false,
@@ -189,7 +189,7 @@
     "retained_runtime_artifact_revision": "bceed2d-kit-h-r1",
     "upstream_url": "https://github.com/mpereiraesaa/prospero-win.git",
     "branch": "main",
-    "note": "Up to 147b2529: see this file's git history; those are in runtime kit 0.52. 964a6eaf shows pictures drawn without Vulkan on desktops larger than 1920x1200, such as KotOR's movies at 4K (#1557); it needs a kit after 0.52. 12f56009 keeps the TSC clock of [runtime] fast_clock after an interrupt (Wine 1080), also for a kit after 0.52; Playden doesn't set fast_clock. fd631013 and 3b50b308 end a title through its own callback instead of libc exit() (Wine 1083), against the CE-108255-1 on exit on firmware 14.00; also for a kit after 0.52. d2e324b9 sends a USB mouse's side buttons to games (#1628), title shell only; also for a kit after 0.52."
+    "note": "Up to 147b2529: see this file's git history; those are in runtime kit 0.52. 964a6eaf shows pictures drawn without Vulkan on desktops larger than 1920x1200, such as KotOR's movies at 4K (#1557); it needs a kit after 0.52. 12f56009 keeps the TSC clock of [runtime] fast_clock after an interrupt (Wine 1080), also for a kit after 0.52; Playden doesn't set fast_clock. fd631013 and 3b50b308 end a title through its own callback instead of libc exit() (Wine 1083), against the CE-108255-1 on exit on firmware 14.00; also for a kit after 0.52. d2e324b9 sends a USB mouse's side buttons to games (#1628), title shell only; also for a kit after 0.52. a0d6d7e2 reads both USB keyboard ports; also for a kit after 0.52."
   },
   "prospero_bottle_preparation": {
     "hl2-fresh-v16": {
