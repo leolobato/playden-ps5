@@ -813,6 +813,39 @@ std::optional<std::vector<RegistryValue>> SteamInputPadRegistryValuesIn(bool ste
   return SteamInputPadRegistryValues(steam_input_controller, player_sets, *text);
 }
 
+std::vector<RegistryValue> SteamAppIdRegistryValues(std::uint32_t app_id, bool player_sets_app, bool player_sets_game,
+                                                    const std::string& user_reg) {
+  const auto environment = RegistrySection(user_reg, "Environment");
+  const auto value = [&](const char* name) -> std::optional<std::string> {
+    const auto named = Lower("\"" + std::string(name) + "\"=");
+    for (const auto& line : environment)
+      if (line.compare(0, named.size(), named) == 0) return line.substr(named.size());
+    return std::nullopt;
+  };
+  const auto app = value(kSteamAppIdName), game = value(kSteamGameIdName), owner = value(kSteamAppIdOwnerName);
+  // One that Playden did not write, or that was changed since, is the player's. Then Playden's own go, in every mode:
+  // the two would name different apps.
+  const bool own_app = player_sets_app || (app && app != owner), own_game = player_sets_game || (game && game != owner);
+  if (!app_id || own_app || own_game) {
+    std::vector<RegistryValue> removal;
+    if (app && !own_app) removal.push_back({"Environment", kSteamAppIdName, ""});
+    if (game && !own_game) removal.push_back({"Environment", kSteamGameIdName, ""});
+    if (owner) removal.push_back({"Environment", kSteamAppIdOwnerName, ""});
+    return removal;
+  }
+  const auto text = RegistryText(std::to_string(app_id));
+  if (app == text && game == text && owner == text) return {};
+  return {{"Environment", kSteamAppIdName, text}, {"Environment", kSteamGameIdName, text},
+          {"Environment", kSteamAppIdOwnerName, text}};
+}
+
+std::optional<std::vector<RegistryValue>> SteamAppIdRegistryValuesIn(std::uint32_t app_id, bool player_sets_app,
+                                                                     bool player_sets_game, const std::string& prefix) {
+  const auto text = ReadFile(fs::path(prefix) / "user.reg", 32u * 1024u * 1024u);
+  if (!text) return std::nullopt;
+  return SteamAppIdRegistryValues(app_id, player_sets_app, player_sets_game, *text);
+}
+
 std::string SerializeSteamworksFacts(const std::vector<std::uint32_t>& depots, const std::vector<std::uint32_t>& owned_dlc,
                                      const std::string& language, const std::vector<std::uint32_t>& excluded_dlc,
                                      const std::vector<std::uint32_t>& owned_apps, std::uint64_t owned_apps_account,

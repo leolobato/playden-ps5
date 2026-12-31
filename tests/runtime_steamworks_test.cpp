@@ -745,6 +745,43 @@ int main(int argc, char** argv) {
     CHECK(!SteamInputPadRegistryValuesIn(true, false, (root / "no-bottle").string()));
   }
 
+  // #1625: with the Steam host, a game from another store learns its app ID from the bottle's Environment.
+  {
+    const auto bottle = [](const std::string& lines) {
+      return "WINE REGISTRY Version 2\n\n[Environment] 1794571560\n#time=1dd736758eb9b0c\n" + lines + "\n";
+    };
+    const auto check = [](const std::vector<RegistryValue>& values, const std::string& data) {
+      CHECK(values.size() == 3);
+      CHECK(values[0].name == "SteamAppId" && values[1].name == "SteamGameId" && values[2].name == "PLAYDEN_STEAM_APP_ID");
+      for (const auto& value : values) CHECK(value.key == "Environment" && value.data == data);
+    };
+    const auto none = bottle("\"TEMP\"=\"C:\\\\temp\"\n");
+    check(SteamAppIdRegistryValues(3052450, false, false, none), "\"3052450\"");
+    CHECK(SteamAppIdRegistryValues(0, false, false, none).empty());
+    // Playden's, as Wine saves it: kept, changed with the app ID, taken away in any other mode.
+    const auto ours = bottle("\"PLAYDEN_STEAM_APP_ID\"=\"3052450\"\n\"SteamAppId\"=\"3052450\"\n\"SteamGameId\"=\"3052450\"\n");
+    CHECK(SteamAppIdRegistryValues(3052450, false, false, ours).empty());
+    check(SteamAppIdRegistryValues(620, false, false, ours), "\"620\"");
+    check(SteamAppIdRegistryValues(0, false, false, ours), "");
+    // A player's own stays, both ways, and Playden's beside it go: the two would name different apps.
+    const auto own = bottle("\"SteamAppId\"=\"480\"\n");
+    const auto mixed = bottle("\"PLAYDEN_STEAM_APP_ID\"=\"3052450\"\n\"SteamAppId\"=\"480\"\n\"SteamGameId\"=\"3052450\"\n");
+    for (const std::uint32_t app_id : {0u, 3052450u}) {
+      CHECK(SteamAppIdRegistryValues(app_id, false, false, own).empty());
+      const auto left = SteamAppIdRegistryValues(app_id, false, false, mixed);
+      CHECK(left.size() == 2 && left[0].name == "SteamGameId" && left[0].data.empty());
+      CHECK(left[1].name == "PLAYDEN_STEAM_APP_ID" && left[1].data.empty());
+      // The game's Environment variables name one with the very ID Playden wrote: still the player's.
+      const auto set = SteamAppIdRegistryValues(app_id, true, false, ours);
+      CHECK(set.size() == 2 && set[0].name == "SteamGameId" && set[1].name == "PLAYDEN_STEAM_APP_ID");
+      CHECK(SteamAppIdRegistryValues(app_id, false, true, none).empty());
+    }
+    const auto id_bottle = root / "id-bottle";
+    Write(id_bottle / "user.reg", ours);
+    CHECK(SteamAppIdRegistryValuesIn(0, false, false, id_bottle.string()).value().size() == 3);
+    CHECK(!SteamAppIdRegistryValuesIn(0, false, false, (root / "no-bottle").string()));
+  }
+
   fs::remove_all(root);
   fs::remove_all(broken);
   std::puts("steamworks tests passed");

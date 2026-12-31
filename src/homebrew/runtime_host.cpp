@@ -1856,7 +1856,8 @@ constexpr std::chrono::minutes kSteamInputRetryWait{10};
 // Steam-file step: the game's steam_api DLLs in the state its "Steam features" setting asks for, emulated
 // with its Steam app ID (SteamworksAppFor) and the signed-in account, or the game's own; then the legacy
 // steam.dll of a game from before Steamworks.
-std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_account_known) {
+std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_account_known,
+                                        std::uint32_t* other_store_app_id) {
   const auto& record = files.record;
   const auto& root = files.root;
   const auto steam_app = SteamworksAppFor(files);
@@ -2119,6 +2120,9 @@ std::string RuntimeHost::SteamworksStep(const GameFiles& files, bool steam_accou
           std::to_string(values.size()));
     }
   }
+  // The Steam host's app ID for a game from another store, whose folder gets no steam_appid.txt of Playden's
+  // (SteamAppIdStep writes it).
+  if (other_store_app_id) *other_store_app_id = steam_host && other_store ? steam_app.app_id : 0;
   // The controller the emulator stands in for, hidden from the game's own SDL while the emulator gives it a Steam Input
   // one, or each press would come twice (#1523). While the emulator waits for the account its files stay as they were,
   // and so does this, unless the game's Environment variables set the variable now: Wine puts the bottle's value over
@@ -2329,6 +2333,31 @@ std::string RuntimeHost::BottleEnvironmentStep(const GameFiles& files) {
     Log("bottle environment app=" + std::to_string(files.record.runtime_number) + " failed=" + reason);
     return "The game's environment variables could not be written: " + reason + ".";
   }
+  return {};
+}
+
+std::string RuntimeHost::SteamAppIdStep(const GameFiles& files, std::uint32_t app_id) {
+  // A bottle that has no user.reg yet gets it on the next preparation.
+  struct stat hive {};
+  if (::lstat((files.prefix + "/user.reg").c_str(), &hive) != 0) return {};
+  const auto& environment = files.settings.values.at("environment");
+  const auto player_sets = [&](const char* name) {
+    return environment.available && rt::EnvironmentSetsName(environment.value, name);
+  };
+  const std::string app = "steamworks app=" + std::to_string(files.record.runtime_number) + " steam app id";
+  const auto values = rt::SteamAppIdRegistryValuesIn(app_id, player_sets(rt::kSteamAppIdName),
+                                                     player_sets(rt::kSteamGameIdName), files.prefix);
+  if (!values) {
+    Log(app + ": registry unreadable");
+    return "Playden could not read the game's registry to check its Steam app ID.";
+  }
+  if (values->empty()) return {};
+  std::string reason;
+  if (!rt::ApplyBottleRegistryValues(*values, files.prefix, config_.unix_time(), "user.reg", &reason)) {
+    Log(app + ": registry write failed " + reason);
+    return "Playden could not write the game's Steam app ID: " + reason + ".";
+  }
+  Log(app + (values->front().data.empty() ? " taken away" : " given to the game"));
   return {};
 }
 
@@ -3614,7 +3643,8 @@ std::string RuntimeHost::ApplyPreparationSteps(Composition& c, const rt::Runtime
   // A missing recipe or invalid settings: publication reports them.
   if (!FillGameFiles(c, files, run_through_launcher, setup_program)) return {};
   if (auto refused = SteamStubStep(files); !refused.empty()) return refused;
-  if (auto refused = SteamworksStep(files, steam_account_known); !refused.empty()) return refused;
+  std::uint32_t steam_app_id = 0;
+  if (auto refused = SteamworksStep(files, steam_account_known, &steam_app_id); !refused.empty()) return refused;
   // Steam sign-in follows the saved value at once, like the Steam files: kept now, or gone.
   if (OnlineHandoffFor(c, record) == OnlineHandoff::kKept) {
     if (steam_account_known) OnlineSessionStep(c, record);
@@ -3631,6 +3661,8 @@ std::string RuntimeHost::ApplyPreparationSteps(Composition& c, const rt::Runtime
   if (auto refused = Direct3D12Step(c, files); !refused.empty()) return refused;
   KitMonoStep(c, record, "prepare");
   if (auto refused = BottleEnvironmentStep(files); !refused.empty()) return refused;
+  // After the game's Environment variables, which can name the same ones.
+  if (auto refused = SteamAppIdStep(files, steam_app_id); !refused.empty()) return refused;
   if (auto refused = InstallScriptsStep(c, files); !refused.empty()) return refused;
   MfcStep(files);
   SteamClientStep(files);

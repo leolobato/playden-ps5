@@ -1179,6 +1179,8 @@ class RuntimeHost {
   void ProcessorStep(const GameFiles& files);  // never stops the start
   void SaveFoldersStep(Composition& c, const GameFiles& files);  // never stops the start
   std::string BottleEnvironmentStep(const GameFiles& files);
+  // The Steam host's app ID for a game from another store, in the bottle's Environment (#1625); 0 takes it away.
+  std::string SteamAppIdStep(const GameFiles& files, std::uint32_t app_id);
   // The recipe's registry values, tracked per install (runtime::RecipeRegistryState) so a switch
   // removes what the earlier recipe wrote and left; idempotent.
   std::string RecipeRegistryStep(Composition& composition, const GameFiles& files);
@@ -1220,7 +1222,8 @@ class RuntimeHost {
   void PublishSteamClient();  // RuntimeSnapshot::steam_client_version
   // Steam-file steps.
   std::string SteamStubStep(const GameFiles& files);
-  std::string SteamworksStep(const GameFiles& files, bool steam_account_known);  // and the legacy steam.dll
+  // And the legacy steam.dll. other_store_app_id gets the app ID SteamAppIdStep writes, 0 for none.
+  std::string SteamworksStep(const GameFiles& files, bool steam_account_known, std::uint32_t* other_store_app_id = nullptr);
   // At Play: one runtime log line with the settings the game starts with (the performance overlay and the rows the
   // player or a preset set), so a report's logs show what a failed start ran with.
   void LogPlaySettings(Composition& composition, const runtime::RuntimeInstall& record);

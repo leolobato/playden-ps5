@@ -5479,7 +5479,10 @@ void LocalGameSteamworksAppId() {
   config.package_operations.validate_bottle = [](const fs::path& bottle) {
     return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
   };
-  const auto kit = SyntheticKit(fixture.root / "kit");
+  auto kit = SyntheticKit(fixture.root / "kit");
+  kit.capabilities.push_back(kKitHelperProcess);  // Steam features = Online, at the end
+  kit.capabilities.push_back(kKitEnvironment);    // and Environment variables with it
+  std::sort(kit.capabilities.begin(), kit.capabilities.end());
   config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
   unsigned uuids = 0;
   config.uuid = [&uuids]() -> std::optional<std::string> {
@@ -5708,6 +5711,48 @@ void LocalGameSteamworksAppId() {
   fs::remove(bottle / "user.reg");
   fs::rename(hive_copy, bottle / "user.reg");
   apply();
+  // #1625: Online runs Valve's client, and the game's own library needs the app ID to connect to it. It comes from the
+  // bottle: a file of Playden's in the game folder would pass for the game's own at the next start.
+  const auto environment_app = [&](const std::string& app) {
+    const auto text = Read(bottle / "user.reg");
+    return text.find("\"SteamAppId\"=\"" + app + "\"\n") != std::string::npos &&
+           text.find("\"SteamGameId\"=\"" + app + "\"\n") != std::string::npos;
+  };
+  fs::remove(game / "Bin/steam_appid.txt");
+  CHECK(Read(bottle / "user.reg").find("SteamAppId") == std::string::npos);
+  set_features("online");
+  for (int start = 0; start < 2; ++start) {
+    CHECK((apply() == SteamworksAppView{4000, Source::kSettings, false}));
+    CHECK(environment_app("4000"));
+    CHECK(!fs::exists(game / "Bin/steam_appid.txt") && !fs::exists(game / "steam_appid.txt"));
+  }
+  CHECK(logged("steamworks app=" + std::to_string(number) + " mode=steam-host"));
+  // A new app ID in Game settings takes its place; an emptied one, or another mode, takes it away.
+  set_field(4001);
+  CHECK((apply() == SteamworksAppView{4001, Source::kSettings, false}));
+  CHECK(environment_app("4001"));
+  set_field(0);
+  CHECK(apply() == SteamworksAppView{});
+  CHECK(Read(bottle / "user.reg").find("SteamAppId") == std::string::npos);
+  set_field(4000);
+  apply();
+  CHECK(environment_app("4000"));
+  // The player's own, in Environment variables, takes both away; once it is off the list, that same start brings
+  // Playden's back.
+  const auto set_environment = [&](const char* value) {
+    std::lock_guard<std::mutex> lock(settings_mutex);
+    saved.overrides["environment"] = value;
+  };
+  set_environment("SteamAppId=480");
+  apply();
+  CHECK(Read(bottle / "user.reg").find("\"SteamAppId\"=\"480\"\n") != std::string::npos);
+  CHECK(Read(bottle / "user.reg").find("SteamGameId\"=") == std::string::npos);
+  set_environment("");
+  apply();
+  CHECK(environment_app("4000"));
+  set_features("game");
+  apply();
+  CHECK(Read(bottle / "user.reg").find("SteamAppId") == std::string::npos);
   host.Shutdown();
 }
 

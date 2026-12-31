@@ -183,6 +183,23 @@ std::vector<RegistryValue> SteamInputPadRegistryValues(bool steam_input_controll
 std::optional<std::vector<RegistryValue>> SteamInputPadRegistryValuesIn(bool steam_input_controller, bool player_sets,
                                                                         const std::string& prefix);
 
+// The Steam host's mode for a game from another store: its folder stays as it shipped (no steam_appid.txt of Playden's,
+// which would later pass for the game's own), so Valve's library learns the app ID as from Steam itself, from these
+// variables, through the bottle's Environment key (#1625). Without one it asks Steam to start the game again, and then
+// connects as app 0 and is refused. kSteamAppIdOwnerName holds the ID Playden wrote, which tells its values from a
+// player's own.
+inline constexpr char kSteamAppIdName[] = "SteamAppId";
+inline constexpr char kSteamGameIdName[] = "SteamGameId";
+inline constexpr char kSteamAppIdOwnerName[] = "PLAYDEN_STEAM_APP_ID";
+// The Environment values in user_reg (Wine's text) that give the game app_id; 0 takes Playden's away, and so does either
+// variable being the player's: player_sets_* (the game's Environment variables name it), or a value that is not
+// Playden's. A player's own is never touched. Empty when nothing needs changing.
+std::vector<RegistryValue> SteamAppIdRegistryValues(std::uint32_t app_id, bool player_sets_app, bool player_sets_game,
+                                                    const std::string& user_reg);
+// The same for the bottle at prefix, whose user.reg is there: nullopt when it can't be read.
+std::optional<std::vector<RegistryValue>> SteamAppIdRegistryValuesIn(std::uint32_t app_id, bool player_sets_app,
+                                                                     bool player_sets_game, const std::string& prefix);
+
 // The Steam host's mode (runtime/steam_host.h): the game keeps its own Steam library, which asks the running client
 // about the app in steam_appid.txt; without that file it would ask Steam to start the game again and quit. The library
 // reads it from the game's working folder, which need not be its own (an Unreal game's library is elsewhere). Writes one
