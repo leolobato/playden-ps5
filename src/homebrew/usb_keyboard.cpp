@@ -1,6 +1,7 @@
 #include "homebrew/usb_keyboard.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 
 namespace playden::homebrew {
@@ -70,6 +71,63 @@ KeyboardReport ParseKeyboardState(const std::uint8_t* state) {
         if (usage > 3) report.keys.push_back(usage);
     }
     return report;
+}
+
+void KeyboardPorts::Log(int port, const std::string& text) {
+    constexpr int kMaxLines = 40;  // a device that keeps dropping out must not fill the log
+    if (lines_ >= kMaxLines) return;
+    ++lines_;
+    system_.log("keyboard port " + std::to_string(port) + " " + text);
+}
+
+void KeyboardPorts::Open(std::uint64_t now_us) {
+    if (now_us < retry_us_) return;
+    retry_us_ = now_us + 3000000;
+    for (int index = 0; index < kPorts; ++index) {
+        Port& port = ports_[index];
+        if (port.handle >= 0) continue;
+        const int opened = system_.open(index);
+        if (opened >= 0) port.handle = opened;
+        if (opened >= 0 || !port.refused) {
+            char text[32];
+            std::snprintf(text, sizeof(text), "open=0x%08x", static_cast<unsigned>(opened));
+            Log(index, text);
+        }
+        port.refused = opened < 0;
+    }
+}
+
+KeyboardReport KeyboardPorts::Read() {
+    KeyboardReport all;
+    for (int index = 0; index < kPorts; ++index) {
+        Port& port = ports_[index];
+        if (port.handle < 0) continue;
+        std::uint8_t state[kKeyboardStateBytes] = {};
+        const int error = system_.read(port.handle, state);
+        if (error != port.read_error) {
+            char text[32];
+            std::snprintf(text, sizeof(text), "read=0x%08x", static_cast<unsigned>(error));
+            Log(index, text);
+            port.read_error = error;
+        }
+        if (error != 0) continue;
+        const auto report = ParseKeyboardState(state);
+        if (!port.reported || report.connected != port.connected) Log(index, report.connected ? "connected" : "not connected");
+        port.connected = report.connected;
+        port.reported = true;
+        // Public PS5 code names byte 8 "intercepted": the system's own screens have the keyboard.
+        if ((state[8] != 0) != port.system_owned) Log(index, state[8] != 0 ? "taken by the system" : "given back by the system");
+        port.system_owned = state[8] != 0;
+        if (!port.typed && (!report.keys.empty() || report.modifiers != 0)) {
+            port.typed = true;
+            Log(index, "first key");
+        }
+        all.connected |= report.connected;
+        all.modifiers |= report.modifiers;
+        for (const auto usage : report.keys)
+            if (std::find(all.keys.begin(), all.keys.end(), usage) == all.keys.end()) all.keys.push_back(usage);
+    }
+    return all;
 }
 
 KeyboardCommand KeyCommand(std::uint16_t usage, std::uint8_t modifiers, bool editing) {

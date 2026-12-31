@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,44 @@ struct KeyboardReport {
 };
 
 KeyboardReport ParseKeyboardState(const std::uint8_t* state);
+
+// The keyboards the system knows, read as one. A device takes a port for every keyboard it shows the
+// system, and a gaming mouse or a combo receiver shows one that never sends a key. Which device gets
+// the first port depends on the order they connect in, so the keys can come from any of them.
+class KeyboardPorts {
+public:
+    static constexpr int kPorts = 2;  // the console refuses index 2 and 3 with 0x809b0003 (measured)
+
+    struct System {
+        std::function<int(int port)> open;  // a handle, or a negative error
+        std::function<int(int handle, std::uint8_t* state)> read;  // 0 when it filled kKeyboardStateBytes
+        std::function<void(const std::string& line)> log;
+    };
+
+    explicit KeyboardPorts(System system) : system_(std::move(system)) {}
+
+    // Opens the ports that are not open yet, every few seconds. Logs each port's first refusal and its success.
+    void Open(std::uint64_t now_us);
+    // Every open port's keys together. Logs what a port does (connected, its first key, a failed read)
+    // without saying which key, a limited number of times.
+    KeyboardReport Read();
+
+private:
+    struct Port {
+        int handle = -1;
+        bool refused = false;
+        int read_error = 0;
+        bool connected = false, reported = false;  // whether it was logged yet
+        bool system_owned = false;
+        bool typed = false;
+    };
+    void Log(int port, const std::string& text);
+
+    System system_;
+    std::array<Port, kPorts> ports_;
+    std::uint64_t retry_us_ = 0;
+    int lines_ = 0;
+};
 
 // What a key press does in Playden: text typed into the visible text box, or one of the
 // simulation's actions ("done", "backspace", "cross", "up", ...).

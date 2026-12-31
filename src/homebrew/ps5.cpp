@@ -143,45 +143,55 @@ namespace {
 constexpr uint16_t kKeyboardModule = 0x0106;
 
 struct UsbKeyboard {
-    int32_t handle = -1;
+    int user;
+    std::string log_root;
+    int (*open_port)(int32_t, int32_t, int32_t, void*) = nullptr;
     int (*read_state)(int32_t, void*) = nullptr;
-    bool failed = false;
-    std::uint64_t retry_us = 0;
+    bool failed = false, readied = false;  // logged once each
+    bool opened = false;
+    playden::homebrew::KeyboardPorts ports{{
+        [this](int port) { return open(port); },
+        [this](int handle, uint8_t* state) { return read_state(handle, state); },
+        [this](const std::string& line) { playden::app::AppendLogLine(log_root, "launch.log", line); }}};
 
-    // Opens the keyboard when one is plugged in; tried again every few seconds. Logs the first
-    // failure and every success.
-    void open(int user, std::uint64_t now_us, const std::string& log_root) {
-        if (handle >= 0 || now_us < retry_us) return;
-        retry_us = now_us + 3000000;
+    UsbKeyboard(int user_id, std::string logs) : user(user_id), log_root(std::move(logs)) {}
+    UsbKeyboard(const UsbKeyboard&) = delete;
+    UsbKeyboard& operator=(const UsbKeyboard&) = delete;
+
+    // Finds the functions and readies the library once; logs the first failure and the success.
+    bool ready() {
+        if (open_port != nullptr) return true;
         int32_t module = -1;
         if (sceSysmoduleGetModuleHandleInternal(kKeyboardModule, &module) != 0 || module < 0) {
             module = -1;
             if (sceSysmoduleGetModuleHandleInternal(0x80000000u | kKeyboardModule, &module) != 0) module = -1;
         }
         int (*init)(void) = nullptr;
-        int (*open_keyboard)(int32_t, int32_t, int32_t, void*) = nullptr;
-        int init_rc = -1, opened = -1;
+        int (*open_function)(int32_t, int32_t, int32_t, void*) = nullptr;
+        int init_rc = -1;
         if (module >= 0 && sceKernelDlsym(module, "sceKeyboardInit", reinterpret_cast<void**>(&init)) == 0 &&
-            sceKernelDlsym(module, "sceKeyboardOpen", reinterpret_cast<void**>(&open_keyboard)) == 0 &&
+            sceKernelDlsym(module, "sceKeyboardOpen", reinterpret_cast<void**>(&open_function)) == 0 &&
             sceKernelDlsym(module, "sceKeyboardReadState", reinterpret_cast<void**>(&read_state)) == 0) {
             init_rc = init();
-            uint8_t param[8] = {};
-            opened = open_keyboard(user, 0, 0, param);
+            open_port = open_function;
         }
-        if (opened >= 0) handle = opened;
-        if (opened >= 0 || !failed) {
+        if (open_port != nullptr ? !readied : !failed) {
             char line[128];
-            std::snprintf(line, sizeof(line), "keyboard module=%d init=0x%08x open=0x%08x user=%d", int(module),
-                          unsigned(init_rc), unsigned(opened), user);
+            std::snprintf(line, sizeof(line), "keyboard module=%d init=0x%08x user=%d", int(module), unsigned(init_rc), user);
             playden::app::AppendLogLine(log_root, "launch.log", line);
         }
-        failed = opened < 0;
+        failed = open_port == nullptr;
+        readied |= !failed;
+        return !failed;
     }
 
-    playden::homebrew::KeyboardReport read() {
-        uint8_t state[playden::homebrew::kKeyboardStateBytes] = {};
-        if (handle < 0 || read_state(handle, state) != 0) return {};
-        return playden::homebrew::ParseKeyboardState(state);
+    int open(int port) {
+        if (!ready()) return -1;
+        uint8_t param[8] = {};
+        const int handle = open_port(user, 0, port, param);
+        opened |= handle >= 0;
+        if (!opened) open_port = nullptr;  // no port ever opened: ready the library again
+        return handle;
     }
 };
 
@@ -1746,7 +1756,7 @@ int main() {
         std::snprintf(system_keyboard_line, sizeof(system_keyboard_line), "system keyboard preload status=0x%08x",
                       unsigned(system_keyboard_module));
         playden::app::AppendLogLine(log_root, "launch.log", system_keyboard_line);
-        UsbKeyboard keyboard;
+        UsbKeyboard keyboard(keyboard_user, log_root);
         playden::homebrew::KeyboardInput keyboard_input;
         // Text fields open the system keyboard, so Remote Play's keyboard can type into them;
         // Playden's own keyboard stays for a field the system keyboard refused.
@@ -1811,17 +1821,17 @@ int main() {
                 playden::app::AppendLogLine(log_root, "launch.log", (opened ? std::string("system keyboard open") : "system keyboard refused") +
                                                                         (refused.empty() ? std::string() : " " + refused));
             }
-            keyboard.open(keyboard_user, now, log_root);
+            keyboard.ports.Open(now);
             // A field waiting for the button that opened it to come up already belongs to the system keyboard.
             const bool awaiting_dialog = editor.active && editor.system_keyboard && editor.serial != offered_editor;
             if (system_keyboard.active() || awaiting_dialog || dialog_closed) {
                 // The dialog owns input; keys typed meanwhile go to it, not to Playden. The USB keyboard's
                 // state is still followed, so a key held across the close is not read as a new press.
-                keyboard_input.Follow(keyboard.read());
+                keyboard_input.Follow(keyboard.ports.Read());
             } else {
                 dispatch(simulation, input);
                 // A USB keyboard types into the open text box and also moves around Playden.
-                for (const auto& command : keyboard_input.Update(keyboard.read(), simulation.state().editor.active, now)) {
+                for (const auto& command : keyboard_input.Update(keyboard.ports.Read(), simulation.state().editor.active, now)) {
                     if (!command.text.empty()) simulation.text(command.text);
                     else simulation.action(command.action, command.repeat);
                 }
