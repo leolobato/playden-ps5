@@ -189,7 +189,7 @@
     "retained_runtime_artifact_revision": "bceed2d-kit-h-r1",
     "upstream_url": "https://github.com/mpereiraesaa/prospero-win.git",
     "branch": "main",
-    "note": "Up to 147b2529: see this file's git history; those are in runtime kit 0.52. 964a6eaf shows pictures drawn without Vulkan on desktops larger than 1920x1200, such as KotOR's movies at 4K (#1557); it needs a kit after 0.52. 12f56009 keeps the TSC clock of [runtime] fast_clock after an interrupt (Wine 1080), also for a kit after 0.52; Playden doesn't set fast_clock. fd631013 and 3b50b308 end a title through its own callback instead of libc exit() (Wine 1083), against the CE-108255-1 on exit on firmware 14.00; also for a kit after 0.52. d2e324b9 sends a USB mouse's side buttons to games (#1628), title shell only; also for a kit after 0.52. a0d6d7e2 reads both USB keyboard ports; also for a kit after 0.52."
+    "note": "Up to a0d6d7e2: see this file's git history; those are in runtime kit 0.53. Playden doesn't set [runtime] fast_clock (Wine 1080)."
   },
   "prospero_bottle_preparation": {
     "hl2-fresh-v16": {
@@ -238,9 +238,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.52, installed as playden-kit. Kit 0.51 with Wine and the any-title shell of prospero-win 147b252 (Wine 1078 and 1079, thread_scheduling for DEATHLOOP), RADV from PS5_Mesa ee4ab404 (unlocked presenting for DEATHLOOP), and the root helper built by ps5-payload-sdk master dfcd88c5 with the lazy IOMMU search, so it starts faster. Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "8d23066e4cbc0d14c9a8c46cbd320ae13e09ae37dcae31241d0f3492dae7502e",
-    "files_sha256": "dbdf8578d65c609cc8a21746845d370acddf04d6e42bb4bd137326889a8f5741",
+    "status": "Kit 0.53, installed as playden-kit. Kit 0.52 with Wine and the any-title shell of prospero-win a0d6d7e (Wine 1080 and 1083, pictures drawn without Vulkan above 1920x1200, a USB mouse's side buttons, both USB keyboard ports) and RADV from PS5_Mesa cd027cb6 (swapchains above the mode). The root helper, Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "a1b55048a8c6006538003044d100c16b7c848efa6d6c829a767a5145d602faff",
+    "files_sha256": "86ea6359b86c407c14c90072308132da6cf35724d73654e1ca4cb9b87e04d9cb",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -289,9 +289,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "147b2529263e1f2e24517c4feaf028623e6b4e49",
-    "runtime_artifact_revision": "147b252-kit-0.52",
-    "runtime_inventory_source": "Kit 0.52: staged by kits/kit-0.52/stage.py in the kit archive: kit 0.51 with ntdll, win32u, wineserver and libvulkan from a cross build of prospero-win 147b252 with RADV from PS5_Mesa ee4ab404 (no other built module differs), and the shell of 147b252 with lapy.elf and lapy-manifest.json from Lapy 66ab4f1 built with ps5-payload-sdk master-dfcd88c5-lazy-iommu. Packaged with prospero-win 147b252's tools/package_playden_kit.py, which pins that helper.",
+    "wrapper_revision": "a0d6d7e2e7ad62b504899a4caf82f154bce5829b",
+    "runtime_artifact_revision": "a0d6d7e-kit-0.53",
+    "runtime_inventory_source": "Kit 0.53: staged by kits/kit-0.53/stage.py in the kit archive: kit 0.52 with ntdll and libvulkan from a cross build of prospero-win a0d6d7e with RADV from PS5_Mesa cd027cb6 (no other built module differs), and the shell of a0d6d7e with kit 0.52's lapy.elf and lapy-manifest.json. Packaged with prospero-win a0d6d7e's tools/package_playden_kit.py.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
