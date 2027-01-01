@@ -1865,6 +1865,10 @@ void game_update_scenarios(const std::filesystem::path& fixtures, const std::fil
     check(simulation.action("details:900001") && row("details-play") && !row("details-play")->enabled &&
               row("details-play")->value == "Finishing the update…" && !row("details-update"),
           "an update putting its files in place locks Play");
+    check(simulation.scenario("update-checking") && simulation.state().jobs.front().checking_files &&
+              simulation.action("details:900001") && row("details-updating") &&
+              row("details-updating")->value == "Checking files \u00b7 42%" && row("details-play")->enabled,
+          "an update checking the installed files says how far it is and leaves Play on");
     check(simulation.scenario("publisher-pack-download") &&
               simulation.state().navigation.route == playden::homebrew::Route::Downloads &&
               simulation.state().jobs.size() == 2 && simulation.state().jobs.front().id == "publisher-pack" &&

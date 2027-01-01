@@ -170,6 +170,9 @@ struct LiveInstallJob {
     bool dlc_change = false;  // an update that changes the game's DLC (Manage DLC)
     bool workshop_change = false;  // an update of the game's Workshop items only, not of the game
     bool program_restore = false;  // an update that downloads the game's Steam DRM programs again
+    // checking_files: the installed bytes checked so far, of how many (0 of 0: not known).
+    std::uint64_t checked_bytes = 0;
+    std::uint64_t check_bytes = 0;
 };
 struct LiveInstalledGame {
     GameId game_id;
@@ -1042,6 +1045,7 @@ struct Job {
     std::optional<std::uint64_t> estimated_bytes;  // live: what the job was asked with
     std::int64_t finished_at = 0;  // live: when a Downloaded job finished (Unix seconds), 0 unknown
     bool checking_licenses = false;  // live: a slow Steam license check before the download starts
+    bool checking_files = false;  // live: an update checks the installed files; completed/total_bytes count them
     std::string server_name;  // live, while downloading: the download server's display name
     bool update = false;  // an installed game's update (kind stays "install": a game's download)
     bool dlc_change = false;  // live: the update changes the game's DLC (Manage DLC)

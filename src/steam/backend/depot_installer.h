@@ -86,6 +86,9 @@ struct InstallProgress {
   // the Fastest race runs.
   std::string server_name;
   InstallPhase phase = InstallPhase::kDownloading;
+  // kCheckingFiles: the bytes of the installed files checked so far (an earlier run's included), of how many.
+  std::uint64_t checked_bytes = 0;
+  std::uint64_t check_bytes = 0;
 };
 
 struct DownloadTuning {
@@ -218,6 +221,8 @@ struct InstallerHooks {
   std::function<void(const std::vector<ContentServer>&, const char* preference)> server_list;
   // Optional: step markers for diagnosing native failures (no identifiers).
   std::function<void(const char* step)> trace;
+  // Optional: each installed file an update's check hashed (its path), once its SHA-1 is kept.
+  std::function<void(const std::string& path)> hashed_file;
   // Optional: how the merge settled a file and a folder of the same name in different depots (the result,
   // then both entries: depot, kind, size and path). At most DepotInstaller::kMergeLogLimit lines, then a count.
   std::function<void(const char* result, const std::string& detail)> merge;
@@ -273,7 +278,8 @@ class DepotInstaller {
   // "staging/<path>" (the changed files), "staged" (their paths, a line each), "old" (the file list the
   // game had), "files", "tree" and "record" (what the game gets when the update finishes) and "paths"
   // (every path either version has, in the file list format, for an uninstall in between). All of it is
-  // written before the first staged chunk.
+  // written before the first staged chunk. "checked" is there earlier, from an install without a tree: the SHA-1s of
+  // the installed files, as its check works them out.
   static constexpr const char* kUpdateDir = installs::kUpdateDirName;
 
   // The size an install of `depots` (Steam's listing order, from `branch`; empty: public) would have, from

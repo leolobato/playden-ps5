@@ -138,6 +138,9 @@ struct InstallJobView {
   // checked so far, of how many. 0 total: the step counts nothing.
   std::uint64_t checked_files = 0;
   std::uint64_t check_files = 0;
+  // An update checking the installed files (kCheckingFiles): the bytes checked so far, of how many. 0 total: not known.
+  std::uint64_t checked_bytes = 0;
+  std::uint64_t check_bytes = 0;
 };
 
 struct InstalledGame {
@@ -222,7 +225,8 @@ class InstallRunner {
   // and it stays playable until the runner reports InstallStep::kApplying. Called again after any
   // interruption, it carries on where the update stopped. Right before the game's files start to change
   // (also before an interrupted apply carries on) it asks `may_apply`; false (the game runs): nothing
-  // changes and it returns retry_later with kWaitingForGame. Default: the store can't update.
+  // changes and it returns retry_later with kWaitingForGame. After it reports InstallStep::kCheckingFiles and until its
+  // next step, `progress` counts the installed bytes checked, not a download. Default: the store can't update.
   virtual Result Update(const GameId& id, const std::string& root, const InstallOptions& options,
                         const std::atomic<bool>& cancel,
                         const std::function<void(std::uint64_t done, std::uint64_t total, std::uint64_t held)>& progress,

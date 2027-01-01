@@ -4481,7 +4481,13 @@ void Simulation::UpdateInstalls(const std::vector<LiveInstallJob>& jobs, const s
         if (live_job.update) {
             job.stage_text = live_job.workshop_change ? "Workshop items" : live_job.dlc_change ? "Changing DLC"
                            : live_job.program_restore ? "Downloading program" : "Updating";
-            if (live_job.state == JobState::Downloading && live_job.checking_files) job.state_text = "Checking files";
+            if (live_job.state == JobState::Downloading && live_job.checking_files) {
+                // The check's own progress: nothing is downloaded yet.
+                job.state_text = "Checking files";
+                job.checking_files = true;
+                job.completed_bytes = live_job.checked_bytes;
+                job.total_bytes = live_job.check_bytes;
+            }
             else if (live_job.state == JobState::Downloading && live_job.applying) job.state_text = "Applying";
         }
         // A move reads "Moving to <drive> · <step>" while it runs.
@@ -8008,8 +8014,9 @@ bool Simulation::scenario(const std::string& name) {
         state_.navigation.focus_key = "details-install";
         state_.navigation.modals.clear();
         open_modal({"install", "Install game", "details-install", live_install_sheet_actions(id), 0, false});
-    } else if (name == "updating") {
-        // Queue with updates: one putting its files in place (Play waits for it), one downloading, one queued.
+    } else if (name == "updating" || name == "update-checking") {
+        // Queue with updates: one putting its files in place (Play waits for it), or checking the installed files
+        // ("update-checking"), one queued, one paused.
         state_.account().authentication = AuthState::SignedIn;
         state_.navigation.route = Route::Downloads;
         state_.navigation.modals.clear();
@@ -8033,7 +8040,12 @@ bool Simulation::scenario(const std::string& name) {
             }
             state_.jobs.push_back(std::move(item));
         };
-        update(GameId::Steam(900001), 0, JobState::Downloading, 1'240'000'000, 1'240'000'000, "Applying", true);
+        if (name == "update-checking") {
+            update(GameId::Steam(900001), 0, JobState::Downloading, 128'000'000'000, 54'000'000'000, "Checking files", false);
+            state_.jobs.back().checking_files = true;
+        } else {
+            update(GameId::Steam(900001), 0, JobState::Downloading, 1'240'000'000, 1'240'000'000, "Applying", true);
+        }
         update(GameId::Steam(900002), 1, JobState::Queued, 312'000'000, 0, "", false);
         update(GameId::Steam(900003), 2, JobState::Paused, 2'100'000'000, 640'000'000, "", false);
         state_.navigation.focus_key = "queue-downloads";
@@ -11177,9 +11189,11 @@ void Simulation::rebuild_view() {
             if (job != state_.jobs.end()) {
                 if (!job->update) return;
                 std::string progress = !job->state_text.empty() ? job->state_text : JobStateText(*job);
-                if (job->state == JobState::Downloading && job->state_text.empty() && job->total_bytes > 0)
-                    progress = std::to_string(static_cast<int>(100.0 * static_cast<double>(job->completed_bytes) /
-                                                               static_cast<double>(job->total_bytes))) + "%";
+                if (job->state == JobState::Downloading && (job->state_text.empty() || job->checking_files) && job->total_bytes > 0) {
+                    const auto percent = std::to_string(static_cast<int>(100.0 * static_cast<double>(job->completed_bytes) /
+                                                                         static_cast<double>(job->total_bytes))) + "%";
+                    progress = job->checking_files ? progress + " · " + percent : percent;
+                }
                 auto& note = row("details-updating", RowKind::Status,
                                  job->workshop_change ? "Workshop items" : job->dlc_change ? "Changing DLC"
                                  : job->program_restore ? "Downloading program" : "Updating", "");

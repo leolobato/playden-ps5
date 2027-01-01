@@ -102,6 +102,7 @@ class Runner final : public SessionInstallRunner {
   // (cancel leaves it putting files in place), then writes a record of 8192 bytes.
   std::atomic<bool> apply_block{false};
   std::atomic<bool> workshop_block{false};
+  std::atomic<bool> check_block{false};  // reports the installed files' check (700 of 1000 bytes) and holds there first
   std::atomic<int> updates{0};
   std::atomic<int> finishes{0};
   std::vector<std::string> update_roots;
@@ -143,6 +144,14 @@ class Runner final : public SessionInstallRunner {
         std::this_thread::sleep_for(1ms);
       }
       return {true, false, {}, 0};
+    }
+    if (check_block) {
+      step(InstallStep::kCheckingFiles);
+      progress(700, 1000, 0);
+      while (check_block) {
+        if (cancel) return {false, true, {}, 0};
+        std::this_thread::sleep_for(1ms);
+      }
     }
     WriteState(root, "staging");
     step(InstallStep::kDownloading);
@@ -1435,6 +1444,40 @@ std::uint64_t InstalledBytes(const InstallSnapshot& snapshot, GameId id) {
   return 0;
 }
 
+// The check of the installed files has counts of its own: none of it is a download, so there is no speed and a pause
+// keeps no download counts, and the download that follows starts from its own.
+void AnUpdatesCheckCountsApart(const std::filesystem::path& root) {
+  std::filesystem::remove_all(root);
+  Sessions sessions;
+  Runner runner(sessions);
+  InstallService service(runner, root.string());
+  const auto game = SteamId(701);
+  service.Install(game);
+  AwaitAt(__LINE__, service, [&](const InstallSnapshot& s) { return Installed(s, game) && !JobOf(s, game); });
+  runner.check_block = true;
+  runner.block = true;
+  CHECK(service.Update(game).empty());
+  const auto checking = [&](const InstallSnapshot& s) {
+    const auto* job = JobOf(s, game);
+    return job && job->step == InstallStep::kCheckingFiles && job->check_bytes == 1000;
+  };
+  AwaitAt(__LINE__, service, checking);
+  auto snapshot = service.Snapshot();
+  const auto* job = JobOf(snapshot, game);
+  CHECK(job->checked_bytes == 700 && job->done_bytes == 0 && job->total_bytes == 0 && !job->bytes_per_second && !job->locked);
+  service.Pause(game);
+  AwaitAt(__LINE__, service, [&](const InstallSnapshot& s) { return JobOf(s, game)->state == InstallJobState::kPaused; });
+  snapshot = service.Snapshot();
+  CHECK(JobOf(snapshot, game)->done_bytes == 0 && JobOf(snapshot, game)->total_bytes == 0);
+  service.Resume(game);
+  AwaitAt(__LINE__, service, [&](const InstallSnapshot& s) { return runner.updates == 2 && checking(s); });
+  runner.check_block = false;
+  AwaitAt(__LINE__, service, [&](const InstallSnapshot& s) { return JobOf(s, game)->total_bytes == 100; });
+  CHECK(JobOf(service.Snapshot(), game)->done_bytes == 10);
+  runner.block = false;
+  AwaitAt(__LINE__, service, [&](const InstallSnapshot& s) { return !JobOf(s, game); });
+}
+
 // An update keeps the game installed and playable while it downloads; once it puts files in place the
 // game is locked, Pause and Cancel do nothing, and it finishes with the new record.
 void UpdatesAnInstalledGame(const std::filesystem::path& root) {
@@ -2279,6 +2322,7 @@ int main() {
   UpdateWaitsLongerWhenTheConsoleDoesNotSay(std::filesystem::temp_directory_path() /
                                             ("playden-update-unknown-" + std::to_string(::getpid())));
   UpdateWaitsForTheGameToClose(std::filesystem::temp_directory_path() / ("playden-update-wait-" + std::to_string(::getpid())));
+  AnUpdatesCheckCountsApart(std::filesystem::temp_directory_path() / ("playden-update-check-service-" + std::to_string(::getpid())));
   UpdatesAnInstalledGame(std::filesystem::temp_directory_path() / ("playden-update-service-" + std::to_string(::getpid())));
   DlcChangeKeepsItsChoice(std::filesystem::temp_directory_path() / ("playden-dlc-change-service-" + std::to_string(::getpid())));
   ProgramRestoreKeepsItsChoice(std::filesystem::temp_directory_path() / ("playden-program-restore-service-" + std::to_string(::getpid())));

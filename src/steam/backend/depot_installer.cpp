@@ -369,32 +369,151 @@ bool UnchangedInTree(const std::map<std::string, TreeFile>& tree, const std::str
          S_ISREG(info.st_mode) && static_cast<std::uint64_t>(info.st_size) == file.size;
 }
 
-// Whether the file at `path` is a regular file of `size` bytes whose SHA-1 is `sha` (read through a
-// heap buffer; worker stacks are small). An empty file needs no hash.
-bool SameContent(const std::string& path, std::uint64_t size, const std::array<std::uint8_t, 20>& sha,
-                 const std::atomic<bool>& cancel) {
-  struct stat info {};
-  if (lstat(path.c_str(), &info) != 0 || !S_ISREG(info.st_mode) || static_cast<std::uint64_t>(info.st_size) != size)
-    return false;
-  if (size == 0) return true;
+// What says a file is still the one the check hashed: its size and modification time. Nothing else does on every
+// drive: exFAT makes up its inodes and has no change time.
+struct FileStamp {
+  std::uint64_t size = 0;
+  std::int64_t modified_ns = 0;
+  bool operator==(const FileStamp& other) const { return size == other.size && modified_ns == other.modified_ns; }
+};
+FileStamp StampOf(const struct stat& info) {
+#if defined(__APPLE__)
+  const auto& modified = info.st_mtimespec;
+#else
+  const auto& modified = info.st_mtim;
+#endif
+  return {static_cast<std::uint64_t>(info.st_size),
+          static_cast<std::int64_t>(modified.tv_sec) * 1000000000 + static_cast<std::int64_t>(modified.tv_nsec)};
+}
+
+// The SHA-1 of the file at `path` (read through a heap buffer; worker stacks are small); nothing when it can't be read
+// whole. `stamp` gets what the file was while it was read, or nothing when it changed meanwhile.
+std::optional<std::array<std::uint8_t, 20>> HashFile(const std::string& path, std::vector<std::uint8_t>& buffer,
+                                                     const std::atomic<bool>& cancel,
+                                                     const std::function<void(std::uint64_t)>& on_read,
+                                                     std::optional<FileStamp>* stamp) {
+  stamp->reset();
   FILE* file = std::fopen(path.c_str(), "rb");
-  if (!file) return false;
-  std::vector<std::uint8_t> buffer(1024 * 1024);
+  if (!file) return std::nullopt;
+  struct stat before {}, after {};
+  const bool stated = fstat(fileno(file), &before) == 0;
   mbedtls_sha1_context context;
   mbedtls_sha1_init(&context);
   bool ok = mbedtls_sha1_starts(&context) == 0;
-  std::uint64_t total = 0;
   for (std::size_t read = 0; ok && !cancel.load() && (read = std::fread(buffer.data(), 1, buffer.size(), file)) > 0;) {
     ok = mbedtls_sha1_update(&context, buffer.data(), read) == 0;
-    total += read;
+    on_read(read);
   }
-  ok = ok && !cancel.load() && std::ferror(file) == 0 && total == size;
+  ok = ok && !cancel.load() && std::ferror(file) == 0;
   std::array<std::uint8_t, 20> digest{};
   ok = ok && mbedtls_sha1_finish(&context, digest.data()) == 0;
   mbedtls_sha1_free(&context);
+  if (stated && fstat(fileno(file), &after) == 0 && StampOf(before) == StampOf(after)) *stamp = StampOf(after);
   std::fclose(file);
-  return ok && digest == sha;
+  if (!ok) return std::nullopt;
+  return digest;
 }
+
+// The SHA-1s an update's check has worked out so far (kUpdateChecked), so a check that Playden's restart stopped
+// carries on. A "v1" line, then one per hashed file: "<check>\t<sha1 hex>\t<size>\t<modified ns>\t<path>", where <check>
+// is the start of the SHA-1 of the rest of the line. It keeps what each file held, not whether it matched, so it also
+// serves an update to a newer version. A line that doesn't read, or whose file has another size or modification time by
+// now, counts for nothing: that file is hashed again.
+constexpr const char* kUpdateChecked = "checked";
+constexpr const char* kCheckedHeader = "v1";
+constexpr std::size_t kCheckedLineMax = 8192;
+
+std::string CheckedSum(const std::string& body) {
+  std::array<std::uint8_t, 20> digest{};
+  if (mbedtls_sha1(reinterpret_cast<const unsigned char*>(body.data()), body.size(), digest.data()) != 0) return {};
+  return Hex(digest).substr(0, 8);
+}
+
+// One line, without its line break; false when it is damaged.
+bool ParseCheckedLine(const std::string& line, std::string* sha, FileStamp* stamp, std::string* path) {
+  if (line.size() < 9 || line[8] != '\t') return false;
+  const auto body = line.substr(9);
+  if (CheckedSum(body) != line.substr(0, 8)) return false;
+  const auto first = body.find('\t');
+  const auto second = first == std::string::npos ? first : body.find('\t', first + 1);
+  const auto third = second == std::string::npos ? second : body.find('\t', second + 1);
+  if (first != 40 || third == std::string::npos) return false;
+  const auto number = [&body](std::size_t from, std::size_t to, auto* value) {
+    const auto parsed = std::from_chars(body.data() + from, body.data() + to, *value);
+    return parsed.ec == std::errc{} && parsed.ptr == body.data() + to;
+  };
+  if (!number(first + 1, second, &stamp->size) || !number(second + 1, third, &stamp->modified_ns)) return false;
+  *sha = body.substr(0, first);
+  *path = body.substr(third + 1);
+  return true;
+}
+
+// Hands each readable line of the record at `path` to `each`. A record of another version, or none, is removed
+// (false): a new one starts.
+bool ReadChecked(const std::string& path, const std::atomic<bool>& cancel,
+                 const std::function<void(const std::string& sha, const FileStamp&, const std::string& path)>& each) {
+  FILE* file = std::fopen(path.c_str(), "r");
+  if (!file) return false;
+  std::vector<char> buffer(kCheckedLineMax);
+  bool valid = false, first = true;
+  std::string sha, name;
+  FileStamp stamp;
+  while (!cancel.load() && std::fgets(buffer.data(), static_cast<int>(buffer.size()), file)) {
+    std::string line(buffer.data());
+    // The end of a line that was being written when Playden stopped, or part of one too long to be ours.
+    if (line.empty() || line.back() != '\n') {
+      if (first) break;
+      continue;
+    }
+    line.pop_back();
+    if (first) {
+      first = false;
+      valid = line == kCheckedHeader;
+      if (!valid) break;
+      continue;
+    }
+    if (ParseCheckedLine(line, &sha, &stamp, &name)) each(sha, stamp, name);
+  }
+  std::fclose(file);
+  if (!valid && !cancel.load()) std::remove(path.c_str());
+  return valid;
+}
+
+// Adds to that record. Lines are written together, at most every kCheckedSaveSeconds and when the check stops, so a
+// game of many small files doesn't write one by one. A record that can't be written only costs hashing again.
+class CheckedWriter {
+ public:
+  CheckedWriter(std::string path, bool exists) : path_(std::move(path)) {
+    // After a break: the last line may have been cut short.
+    pending_ = exists ? "\n" : std::string(kCheckedHeader) + "\n";
+  }
+  ~CheckedWriter() { Save(); }
+  CheckedWriter(const CheckedWriter&) = delete;
+  CheckedWriter& operator=(const CheckedWriter&) = delete;
+  void Add(const std::string& sha, const FileStamp& stamp, const std::string& path) {
+    if (failed_) return;
+    const auto body = sha + "\t" + std::to_string(stamp.size) + "\t" + std::to_string(stamp.modified_ns) + "\t" + path;
+    if (path.find_first_of("\r\n") != std::string::npos || body.size() + 11 > kCheckedLineMax) return;
+    pending_ += CheckedSum(body) + "\t" + body + "\n";
+    added_ = true;
+    if (Clock::now() - saved_ >= std::chrono::seconds(kCheckedSaveSeconds)) Save();
+  }
+
+ private:
+  static constexpr int kCheckedSaveSeconds = 5;
+  void Save() {
+    saved_ = Clock::now();
+    if (!added_ || failed_) return;
+    FILE* file = std::fopen(path_.c_str(), "a");
+    const bool written = file && std::fwrite(pending_.data(), 1, pending_.size(), file) == pending_.size();
+    failed_ = (file && std::fclose(file) != 0) || !written;
+    pending_.clear();
+    added_ = false;
+  }
+  std::string path_, pending_;
+  Clock::time_point saved_ = Clock::now();
+  bool added_ = false, failed_ = false;
+};
 
 bool IsDirectory(const std::string& path) {
   struct stat info {};
@@ -508,6 +627,94 @@ bool ClearFolderForFile(const std::string& root, const std::string& path, const 
   for (const auto& folder : folders)
     if (RealParents(root, folder)) rmdir((root + "/" + folder).c_str());
   return rmdir((root + "/" + path).c_str()) == 0;
+}
+
+// An update's check of an install without a file tree: every file of `placements` whose content on disk isn't the new
+// version's goes into `changed`, by its key. Files of another size aren't read; the others are hashed, except those an
+// earlier run's record (kUpdateChecked) has and that weren't touched since. `report` hears the bytes checked so far, of
+// how many. False when canceled: what was hashed until then is kept.
+bool CheckInstalledFiles(const std::string& root, const std::string& update_dir,
+                         const std::map<std::string, Placement>& placements, const std::atomic<bool>& cancel,
+                         const InstallerHooks& hooks, const std::function<void(std::uint64_t, std::uint64_t)>& report,
+                         std::set<std::string>* changed) {
+  constexpr auto kReportEvery = std::chrono::milliseconds(500);
+  // A file modified this close to when its hashing starts isn't recorded: a second change could leave the same modification time
+  // (exFAT counts in steps of up to two seconds).
+  constexpr std::int64_t kFreshNs = 3ll * 1000000000;
+  struct Candidate {
+    const std::string* key;
+    const ManifestFile* file;
+    FileStamp stamp;
+    bool known = false, same = false;  // from the record
+  };
+  report(0, 0);  // under way: looking at every file's size can take a while itself
+  std::vector<Candidate> candidates;  // in key order, as `placements`
+  std::uint64_t total = 0, done = 0;
+  for (const auto& [key, placement] : placements) {
+    const auto& file = *placement.file;
+    if (file.is_directory() || file.is_symlink()) continue;
+    if (cancel.load()) return false;
+    struct stat info {};
+    if (lstat((root + "/" + file.path).c_str(), &info) != 0 || !S_ISREG(info.st_mode) ||
+        static_cast<std::uint64_t>(info.st_size) != file.size) {
+      changed->insert(key);
+    } else if (file.size > 0) {
+      candidates.push_back({&key, &file, StampOf(info)});
+      total += file.size;
+    }
+  }
+  const auto record = update_dir + "/" + kUpdateChecked;
+  const bool resumed = ReadChecked(record, cancel, [&](const std::string& sha, const FileStamp& stamp, const std::string& path) {
+    const auto key = Lower(path);
+    const auto found = std::lower_bound(candidates.begin(), candidates.end(), key,
+                                        [](const Candidate& entry, const std::string& value) { return *entry.key < value; });
+    if (found == candidates.end() || *found->key != key || found->file->path != path) return;
+    // A file hashed again has a later line, which replaces this one.
+    found->known = found->stamp == stamp;
+    found->same = sha == Hex(found->file->sha_content);
+  });
+  for (const auto& entry : candidates)
+    if (entry.known) done += entry.stamp.size;
+  if (cancel.load()) return false;
+  if (done > 0 && hooks.trace) hooks.trace("update-check-resume");
+  report(done, total);
+
+  MakeDirs(update_dir);
+  CheckedWriter writer(record, resumed);
+  std::vector<std::uint8_t> buffer(1024 * 1024);
+  auto reported = Clock::now();
+  for (const auto& entry : candidates) {
+    if (cancel.load()) return false;
+    const auto path = root + "/" + entry.file->path;
+    if (entry.known) {
+      // Looked at again: it may have changed while the files before it were hashed.
+      struct stat info {};
+      if (lstat(path.c_str(), &info) == 0 && S_ISREG(info.st_mode) && StampOf(info) == entry.stamp) {
+        if (!entry.same) changed->insert(*entry.key);
+        continue;
+      }
+      done -= entry.stamp.size;
+    }
+    const auto started = static_cast<std::int64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                       std::chrono::system_clock::now().time_since_epoch()).count());
+    std::uint64_t read = 0;
+    std::optional<FileStamp> stamp;
+    const auto digest = HashFile(path, buffer, cancel, [&](std::uint64_t bytes) {
+      read += bytes;
+      if (const auto now = Clock::now(); now - reported >= kReportEvery) {
+        reported = now;
+        report(done + std::min(read, entry.stamp.size), total);
+      }
+    }, &stamp);
+    if (cancel.load()) return false;
+    done += entry.stamp.size;
+    if (!digest || read != entry.file->size || *digest != entry.file->sha_content) changed->insert(*entry.key);
+    if (digest && stamp && stamp->size == read && std::abs(started - stamp->modified_ns) >= kFreshNs)
+      writer.Add(Hex(*digest), *stamp, entry.file->path);
+    if (hooks.hashed_file) hooks.hashed_file(entry.file->path);
+  }
+  report(total, total);
+  return !cancel.load();
 }
 
 }  // namespace
@@ -1086,7 +1293,8 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
   InstallProgress progress;
   // An update downloads only the files whose content changed (by lowercase path). Unchanged: the
   // previous tree has the same path with the same SHA-1 and size, and the file on disk has that size;
-  // without a tree, the file on disk has the manifest's size and SHA-1 (hashing it: "Checking files").
+  // without a tree, the file on disk has the manifest's size and SHA-1 (hashing it: "Checking files";
+  // CheckInstalledFiles, which carries on where an earlier run stopped).
   // A resumed update for the same manifests keeps the list it made.
   std::set<std::string> staged_keys;
   if (target.update) {
@@ -1130,20 +1338,23 @@ InstallOutcome DepotInstaller::Run(const StoredSession& session, const InstallTa
       for (const char* name : {kUpdateStaged, "journal"})
         if (std::remove((update_dir + "/" + name).c_str()) != 0 && errno != ENOENT)
           return fail(InstallError::kStorage, "cannot clear update journal");
-      const auto previous = ReadFileTree(target.install_root + "/" + kFileTree);
-      if (!previous) {
+      if (const auto previous = ReadFileTree(target.install_root + "/" + kFileTree)) {
+        for (const auto& [key, placement] : placements) {
+          const auto& file = *placement.file;
+          if (file.is_directory() || file.is_symlink()) continue;
+          if (cancel.load()) return fail(InstallError::kCanceled, "canceled");
+          if (!UnchangedInTree(*previous, key, file, target.install_root)) staged_keys.insert(key);
+        }
+      } else {
         trace("update-check");
         progress.phase = InstallPhase::kCheckingFiles;
-        if (on_progress) on_progress(progress);
-      }
-      for (const auto& [key, placement] : placements) {
-        const auto& file = *placement.file;
-        if (file.is_directory() || file.is_symlink()) continue;
-        const auto path = target.install_root + "/" + file.path;
-        const bool same = previous ? UnchangedInTree(*previous, key, file, target.install_root)
-                                   : SameContent(path, file.size, file.sha_content, cancel);
-        if (cancel.load()) return fail(InstallError::kCanceled, "canceled");
-        if (!same) staged_keys.insert(key);
+        const auto report = [&](std::uint64_t done, std::uint64_t total) {
+          progress.checked_bytes = done;
+          progress.check_bytes = total;
+          if (on_progress) on_progress(progress);
+        };
+        if (!CheckInstalledFiles(target.install_root, update_dir, placements, cancel, hooks_, report, &staged_keys))
+          return fail(InstallError::kCanceled, "canceled");
       }
       for (const auto& path : target.restore) {
         const auto key = Lower(path);
@@ -2155,7 +2366,7 @@ InstallOutcome DepotInstaller::FinishUpdate(const std::string& install_root, con
     for (const auto& path : Lines(staged_text))
       if (GamePath(path)) std::remove((work + "/" + kUpdateStaging + "/" + path).c_str());
   }
-  for (const char* name : {kUpdateStaged, kUpdatePaths, "journal"}) std::remove((work + "/" + name).c_str());
+  for (const char* name : {kUpdateStaged, kUpdatePaths, kUpdateChecked, "journal"}) std::remove((work + "/" + name).c_str());
   if (std::remove((work + "/" + installs::kUpdateStateName).c_str()) != 0 && errno != ENOENT)
     return fail(InstallError::kStorage, "cannot remove update state");
   int error = 0;
@@ -2190,6 +2401,7 @@ bool DiscardManagedUpdate(const std::string& install_root, std::string* failure)
               [](const std::string& left, const std::string& right) { return left.size() > right.size(); });
     for (const auto& folder : folders) rmdir((work + "/" + kUpdateStaging + "/" + folder).c_str());
   }
+  std::remove((work + "/" + kUpdateChecked).c_str());
   int error = 0;
   if (!RemoveTree(work, &error)) return fail("Some of the update's files could not be deleted (" + std::string(std::strerror(error)) + ").");
   return true;

@@ -26,6 +26,8 @@
 #include <iterator>
 #include <map>
 #include <string>
+#include <ctime>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -2289,6 +2291,196 @@ void UpdateWithoutTreeHashesFiles(const std::filesystem::path& root) {
   CHECK(std::filesystem::exists(root / "empty.txt"));
 }
 
+void SetModified(const std::filesystem::path& path, std::int64_t seconds) {
+  timespec times[2]{};
+  times[0].tv_sec = times[1].tv_sec = static_cast<time_t>(seconds);
+  CHECK(utimensat(AT_FDCWD, path.c_str(), times, 0) == 0);
+}
+void WriteModified(const std::filesystem::path& path, const std::string& text, std::int64_t seconds) {
+  std::ofstream(path, std::ios::binary | std::ios::trunc) << text;
+  SetModified(path, seconds);
+}
+
+// The check of an install without a file tree (#1209), over files a.bin to f.bin, whose update changes
+// f.bin. Each run tells what the check said: its first and last counts, and whether it carried on.
+struct CheckFixture {
+  static constexpr std::size_t kSize = 200'000;
+  static constexpr std::int64_t kOld = 1'700'000'000;  // the files' modification time
+  std::filesystem::path root;
+  World world;
+  std::atomic<bool> cancel{false};
+  InstallTarget target;
+  struct Seen {
+    InstallError error;
+    std::vector<std::uint64_t> checked;
+    std::uint64_t total = 0;
+    bool resumed = false;
+  };
+  static std::string Content(char letter) { return std::string(kSize, letter); }
+
+  explicit CheckFixture(const std::filesystem::path& folder) : root(folder), world(MakeWorld()), target(UpdateTarget(folder)) {
+    auto& files = world.manifests[441].files;
+    files.clear();
+    for (char letter = 'a'; letter <= 'f'; ++letter) files.push_back(world.AddFile(Name(letter), {Content(letter)}));
+    world.manifests[442].files.clear();
+    InstallBase(world, root);
+    std::filesystem::remove(root / DepotInstaller::kFileTree);
+    for (char letter = 'a'; letter <= 'f'; ++letter) SetModified(root / Name(letter), kOld);
+    files.back() = world.AddFile("f.bin", {std::string(kSize, 'F')});
+    world.manifests[441].gid = 21;
+    target.depots[0].manifest_gid = 21;
+    world.chunk_calls = 0;
+  }
+  static std::string Name(char letter) { return std::string(1, letter) + ".bin"; }
+  std::filesystem::path Record() const { return root / DepotInstaller::kUpdateDir / "checked"; }
+
+  // `files` > 0: canceled once the check has read that many files.
+  Seen Run(std::size_t files = 0) {
+    Seen seen;
+    auto hooks = world.Hooks();
+    hooks.trace = [&](const char* step) { if (std::string(step) == "update-check-resume") seen.resumed = true; };
+    std::size_t hashed = 0;
+    hooks.hashed_file = [&](const std::string& path) {
+      if (++hashed == files) cancel.store(true);
+      if (after_hash) after_hash(path);
+    };
+    DepotInstaller installer(hooks);
+    installer.SetTuning({1, 256});
+    cancel.store(false);
+    seen.error = installer.Run({}, target, cancel, [&](const InstallProgress& progress) {
+      if (progress.phase != InstallPhase::kCheckingFiles || progress.check_bytes == 0) return;  // 0: not counted yet
+      seen.checked.push_back(progress.checked_bytes);
+      seen.total = progress.check_bytes;
+    }).error;
+    hashed_files = hashed;
+    return seen;
+  }
+  std::size_t hashed_files = 0;
+  std::function<void(const std::string&)> after_hash;
+};
+
+// A check stopped by a restart carries on with the files it hadn't hashed, and counts the ones it had.
+void InterruptedCheckCarriesOn(const std::filesystem::path& root) {
+  CheckFixture check(root);
+  constexpr auto kSize = CheckFixture::kSize;
+  auto seen = check.Run(2);
+  CHECK(seen.error == InstallError::kCanceled && check.hashed_files == 2 && !seen.resumed);
+  CHECK(seen.total == 6 * kSize && seen.checked.front() == 0);
+  // No update is staged yet: the folder isn't taken for one.
+  CHECK(!playden::installs::ReadUpdateState(root.string()));
+  seen = check.Run(3);
+  CHECK(seen.error == InstallError::kCanceled && check.hashed_files == 3 && seen.resumed);
+  CHECK(seen.total == 6 * kSize && seen.checked.front() == 2 * kSize);
+  seen = check.Run();
+  CHECK(seen.error == InstallError::kNone && check.hashed_files == 1);
+  CHECK(seen.checked.front() == 5 * kSize && seen.checked.back() == 6 * kSize);
+  CHECK(std::is_sorted(seen.checked.begin(), seen.checked.end()));
+  CHECK(check.world.chunk_calls == 1 && Read(root / "f.bin") == std::string(kSize, 'F'));
+  CHECK(Read(root / "a.bin") == CheckFixture::Content('a'));
+  CHECK(!std::filesystem::exists(root / DepotInstaller::kUpdateDir));
+}
+
+// What an earlier check found isn't believed for a file changed since, whatever its size: another modification time
+// has it hashed again, and the change is seen.
+void CheckSeesFilesChangedBetweenRuns(const std::filesystem::path& root) {
+  CheckFixture check(root);
+  const auto size = CheckFixture::kSize;
+  CHECK(check.Run(4).error == InstallError::kCanceled);
+  WriteModified(root / "a.bin", std::string(size, 'x'), CheckFixture::kOld + 60);         // same size, edited
+  WriteModified(root / "b.bin", "short", CheckFixture::kOld);                               // another size, same time
+  SetModified(root / "c.bin", CheckFixture::kOld - 60);                                     // touched only, and older
+  const auto seen = check.Run();
+  CHECK(seen.error == InstallError::kNone && seen.resumed);
+  CHECK(check.hashed_files == 4);  // a and c again, then e and f
+  CHECK(check.world.chunk_calls == 3);  // a, b and f
+  for (const char letter : {'a', 'b', 'c', 'd', 'e'}) CHECK(Read(root / CheckFixture::Name(letter)) == CheckFixture::Content(letter));
+  // A file edited twice: the later line for it is the one that counts.
+  CheckFixture twice(root);
+  CHECK(twice.Run(2).error == InstallError::kCanceled);
+  WriteModified(root / "a.bin", std::string(size, 'x'), CheckFixture::kOld + 60);
+  CHECK(twice.Run(1).error == InstallError::kCanceled);
+  CHECK(twice.Run().error == InstallError::kNone && twice.hashed_files == 4 && twice.world.chunk_calls == 2);
+  CHECK(Read(root / "a.bin") == CheckFixture::Content('a'));
+}
+
+// A file the record has that changes while the check hashes the ones before it is hashed again, and one that goes is
+// downloaded.
+void CheckSeesFilesChangedWhileItRuns(const std::filesystem::path& root) {
+  CheckFixture check(root);
+  // Stopped with the last file hashed: no plan is made from a stopped check.
+  CHECK(check.Run(6).error == InstallError::kCanceled && !std::filesystem::exists(Update(root, "staged")));
+  SetModified(root / "a.bin", CheckFixture::kOld + 60);  // so the next check starts by hashing it
+  check.after_hash = [&](const std::string& path) {
+    if (path != "a.bin") return;
+    WriteModified(root / "c.bin", std::string(CheckFixture::kSize, 'x'), CheckFixture::kOld + 60);
+    std::filesystem::remove(root / "d.bin");
+  };
+  CHECK(check.Run().error == InstallError::kNone);
+  CHECK(check.world.chunk_calls == 3);  // c, d and f
+  CHECK(Read(root / "c.bin") == CheckFixture::Content('c') && Read(root / "d.bin") == CheckFixture::Content('d'));
+}
+
+// A file modified as the check reads it could change again within the same modification time: it isn't kept.
+void CheckKeepsNoFileJustModified(const std::filesystem::path& root) {
+  CheckFixture check(root);
+  SetModified(root / "a.bin", static_cast<std::int64_t>(std::time(nullptr)));
+  CHECK(check.Run(2).error == InstallError::kCanceled);
+  const auto seen = check.Run();
+  CHECK(seen.error == InstallError::kNone && seen.checked.front() == CheckFixture::kSize && check.hashed_files == 5);
+}
+
+// A record that is damaged, cut short, of another version or not a file never decides anything: what it can't say is
+// hashed.
+void DamagedCheckRecordIsNotTrusted(const std::filesystem::path& root) {
+  const auto run = [&](const std::function<std::string(std::string)>& damage, std::size_t hashed) {
+    CheckFixture check(root);
+    CHECK(check.Run(3).error == InstallError::kCanceled);
+    const auto text = Read(check.Record());
+    CHECK(text.rfind("v1\n", 0) == 0 && std::count(text.begin(), text.end(), '\n') == 4);
+    std::ofstream(check.Record(), std::ios::binary | std::ios::trunc) << damage(text);
+    // Stopped once more, so what it adds after the damage is read back too.
+    CHECK(check.Run(1).error == InstallError::kCanceled && check.hashed_files == 1);
+    CHECK(check.Run().error == InstallError::kNone);
+    CHECK(check.hashed_files == hashed - 1);
+    CHECK(check.world.chunk_calls == 1 && Read(root / "f.bin") == std::string(CheckFixture::kSize, 'F'));
+  };
+  run([](std::string text) { return text; }, 3);
+  run([](std::string) { return std::string(); }, 6);
+  run([](std::string) { return std::string(100, '\0'); }, 6);
+  run([](std::string text) { return "v2" + text.substr(2); }, 6);
+  run([](std::string text) { return text.substr(3); }, 6);            // no header
+  run([](std::string text) { return text.substr(0, text.size() - 4); }, 4);  // the last line cut short
+  run([](std::string text) {                                          // one SHA-1 digit of the first file
+    text[3 + 9] = text[3 + 9] == '0' ? '1' : '0';
+    return text;
+  }, 4);
+  run([](std::string text) { return text + std::string(20'000, 'x') + "\n\tnot a line\n"; }, 3);
+  // Nothing can be written: the check still finishes.
+  CheckFixture check(root);
+  std::filesystem::create_directories(check.Record() / "folder");
+  CHECK(check.Run().error == InstallError::kNone && check.hashed_files == 6 && check.world.chunk_calls == 1);
+}
+
+// The record holds what the files are, not how they compare: another new version, asked for after the check stopped,
+// still has no finished file hashed again. A canceled update takes the record with it, and so does an uninstall.
+void CheckRecordServesAnotherVersion(const std::filesystem::path& root) {
+  CheckFixture check(root);
+  CHECK(check.Run(3).error == InstallError::kCanceled);
+  auto& manifest = check.world.manifests[441];
+  manifest.files[1] = check.world.AddFile("b.bin", {std::string(CheckFixture::kSize, 'B')});
+  manifest.gid = 31;
+  check.target.depots[0].manifest_gid = 31;
+  CHECK(check.Run().error == InstallError::kNone && check.hashed_files == 3 && check.world.chunk_calls == 2);
+  CHECK(Read(root / "b.bin") == std::string(CheckFixture::kSize, 'B'));
+
+  CheckFixture canceled(root);
+  CHECK(canceled.Run(3).error == InstallError::kCanceled && std::filesystem::exists(canceled.Record()));
+  CHECK(DiscardManagedUpdate(root.string()) && !std::filesystem::exists(root / DepotInstaller::kUpdateDir));
+  CHECK(Read(root / "a.bin") == CheckFixture::Content('a'));
+  CHECK(canceled.Run(3).error == InstallError::kCanceled && canceled.hashed_files == 3);
+  CHECK(RemoveManagedInstall(root.string()) && !std::filesystem::exists(root));
+}
+
 // An update stopped while downloading leaves the game as it was and carries on without fetching again
 // what it has; stopped while putting files in place, it finishes without the network.
 void InterruptedUpdateResumes(const std::filesystem::path& root) {
@@ -3315,6 +3507,12 @@ int main(int argc, char** argv) {
   ExcludedDlcForARun();
   DlcTurnedOffAndOnAgain(base / "update-dlc-change");
   UpdateWithoutTreeHashesFiles(base / "update-no-tree");
+  InterruptedCheckCarriesOn(base / "update-check-resume");
+  CheckSeesFilesChangedBetweenRuns(base / "update-check-changed");
+  CheckSeesFilesChangedWhileItRuns(base / "update-check-running");
+  CheckKeepsNoFileJustModified(base / "update-check-fresh");
+  DamagedCheckRecordIsNotTrusted(base / "update-check-damaged");
+  CheckRecordServesAnotherVersion(base / "update-check-retarget");
   InterruptedUpdateResumes(base / "update-resume");
   DiscardAndUninstallDuringUpdate(base / "update-discard");
   UpdateFinishIsReentrant(base / "update-reentrant");

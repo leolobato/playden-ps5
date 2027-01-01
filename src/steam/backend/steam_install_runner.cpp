@@ -803,7 +803,9 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
                      : phase == InstallPhase::kApplying  ? InstallStep::kApplying
                                                          : InstallStep::kDownloading);
     }
-    if (phase == InstallPhase::kDownloading && progress) progress(state.download_done, state.download_total, state.held_bytes);
+    if (!progress) return;
+    if (phase == InstallPhase::kCheckingFiles) progress(state.checked_bytes, state.check_bytes, 0);
+    else if (phase == InstallPhase::kDownloading) progress(state.download_done, state.download_total, state.held_bytes);
   });
   // What Steam answered for each borrowed depot's key and manifest request code.
   for (const auto& depot : target.depots) {

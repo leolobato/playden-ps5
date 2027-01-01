@@ -1495,6 +1495,7 @@ void InstallService::Run() {
           job.view.bytes_per_second.reset(); job.view.eta_seconds.reset(); job.view.server_name.clear();
           job.view.step = InstallStep::kStarting;
           job.view.step_since = std::chrono::steady_clock::now();
+          job.view.checked_bytes = job.view.check_bytes = 0;
           next = job.view.id;
           next_root = RootOn(job.view.volume_id, job.view.id);
           next_games_root = volume->games_root;
@@ -1595,6 +1596,12 @@ void InstallService::Run() {
       auto server = runner->DownloadServerName();
       std::lock_guard<std::mutex> lock(mutex_);
       if (auto* job = Find(id)) {
+        if (job->view.step == InstallStep::kCheckingFiles) {
+          job->view.checked_bytes = done;
+          job->view.check_bytes = total;
+          ++revision_;
+          return;
+        }
         // Under way, once it downloads more than it had: a later wait starts short again. A run that only shows what
         // it kept, or reports a step, and then can't reach the store waits longer each time (#1476).
         if (!least_done || done < *least_done) least_done = done;

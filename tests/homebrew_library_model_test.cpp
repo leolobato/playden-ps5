@@ -5840,6 +5840,26 @@ void live_game_update() {
     job.held_bytes = 0;
     model.UpdateInstalls({job}, {{SteamId(42), 6'000'000'000, "internal"}});
 
+    // Checking the installed files first (#1209): the job counts the check, not the download, and it reserves nothing.
+    auto check_job = job;
+    check_job.checking_files = true;
+    check_job.done_bytes = check_job.total_bytes = 0;
+    model.UpdateInstalls({check_job}, {{SteamId(42), 6'000'000'000, "internal"}});
+    check(model.action("details:42") && find_row(model, "details-updating")->value == "Checking files",
+          "a check that hasn't counted yet shows no percentage");
+    check_job.checked_bytes = 1'500'000'000;
+    check_job.check_bytes = 6'000'000'000;
+    model.UpdateInstalls({check_job}, {{SteamId(42), 6'000'000'000, "internal"}});
+    check(model.action("details:42") && find_row(model, "details-updating")->value == "Checking files \u00b7 25%",
+          "the note says how far the check is");
+    check(model.state().jobs.front().completed_bytes == 1'500'000'000 && model.state().jobs.front().total_bytes == 6'000'000'000 &&
+              model.state().volumes[0].reserved_bytes == 0,
+          "the queue's bar follows the check and nothing is reserved for it");
+    check_job.state = JobState::Paused;
+    model.UpdateInstalls({check_job}, {{SteamId(42), 6'000'000'000, "internal"}});
+    check(!model.state().jobs.front().checking_files && model.state().jobs.front().total_bytes == 0,
+          "a paused check isn't shown as a download");
+
     // Putting the files in place: Play waits and says why; Pause and Cancel are not offered.
     job.applying = true;
     job.locked = true;

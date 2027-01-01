@@ -3234,6 +3234,8 @@ void Controller::TickInstalls() {
     live.dlc_change = job.dlc_change;
     live.workshop_change = job.workshop_change;
     live.program_restore = job.program_restore;
+    live.checked_bytes = job.checked_bytes;
+    live.check_bytes = job.check_bytes;
     if (move) {
       using Step = LiveInstallJob::MoveStep;
       live.move = true;

@@ -2544,6 +2544,9 @@ class Render::Impl
                                  job->locked ? "Putting the new files in place… The game can be played once this finishes."
                                              : "Checking which installed files changed…",
                                  text_x + 30.0F, top + 99.0F, 21.0F, kText);
+                        if (job->checking_files && job->total_bytes > 0)
+                            ui::text(scene_, fonts_.regular, byte_count(job->completed_bytes) + " / " + byte_count(job->total_bytes),
+                                     right, top + 99.0F, 21.0F, kSecondary, gfx::Align::right);
                     }
                     else
                     {
