@@ -1,6 +1,6 @@
 # Compatibility
 
-Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2026-12-31.
+Games tested on a PS5 on firmware 13.60, plus community test reports (linked in the notes) on other firmware. Last updated 2027-01-01.
 
 > [!NOTE]
 > Games were checked on runtime kit **0.10**, the first stable kit, unless the Kit column names a newer one.
@@ -1053,7 +1053,7 @@ their reports.
 | [Skill Legends Royale](https://store.steampowered.com/app/3114410) | ✅ Works | 0.36 | — | Changed Game settings: Start through a launcher on, Steam features Online (experimental). (player reports, firmware 12.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%223114410%22) |
 | [Skull Horde](https://store.steampowered.com/app/3199360) | ✅ Works | 0.31 | — | Community recipe: Gamepad preset, PlayStation controller. (player reports, firmware 13.42) | [1](https://github.com/leolobato/playden-ps5/issues?q=%223199360%22) |
 | [Slay the Spire](https://store.steampowered.com/app/646570) | ✅ Works | 0.31 | Java (libGDX) · OpenGL · 64-bit | Default settings, DualSense. Needs runtime kit 0.21. ([#728](https://github.com/leolobato/playden-ps5/issues/728), firmware 13.60; [recipes#65](https://github.com/leolobato/playden-ps5-recipes/pull/65), firmware 11.60) | [3](https://github.com/leolobato/playden-ps5/issues?q=%22646570%22) |
-| [Slay the Spire 2](https://store.steampowered.com/app/2868840) | ✅ Works | 0.53 | Godot (.NET) · Vulkan · 64-bit | Default settings, DualSense. With Resolution 3840×2160 it stalls at start ([#932](https://github.com/leolobato/playden-ps5/issues/932)). ([#897](https://github.com/leolobato/playden-ps5/issues/897), firmware 13.60) | [18](https://github.com/leolobato/playden-ps5/issues?q=%222868840%22) |
+| [Slay the Spire 2](https://store.steampowered.com/app/2868840) | ✅ Works | 0.53 | Godot (.NET) · Vulkan · 64-bit | Default settings, DualSense. ([#897](https://github.com/leolobato/playden-ps5/issues/897), firmware 13.60) | [18](https://github.com/leolobato/playden-ps5/issues?q=%222868840%22) |
 | [Sleeping Dogs: Definitive Edition](https://store.steampowered.com/app/307690) | ✅ Works | 0.25 | — | Default settings. (player reports, firmware 13.60) | [4](https://github.com/leolobato/playden-ps5/issues?q=%22307690%22) |
 | [Slime Rancher](https://store.steampowered.com/app/433340) | ✅ Works | 0.17 | — | Default settings, DualSense. ([#465](https://github.com/leolobato/playden-ps5/issues/465), firmware 12.20) | [1](https://github.com/leolobato/playden-ps5/issues?q=%22433340%22) |
 | [Slime Rancher 2](https://store.steampowered.com/app/1657630) | ✅ Works | 0.15 | — | Default settings, DualSense. ([#332](https://github.com/leolobato/playden-ps5/issues/332), firmware 13.60) | [3](https://github.com/leolobato/playden-ps5/issues?q=%221657630%22) |
