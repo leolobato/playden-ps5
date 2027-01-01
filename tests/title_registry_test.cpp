@@ -19,6 +19,31 @@ int main() {
   // The reason quotes ShadowMount's source type on one short line.
   response = R"({"status":0,"games":[{"title_id":"FAKE78000","installed":true,"managed":true,"source_available":true,"source_type":"image\nfake log line 0123456789abcdefghij","path":"/data/somebody-else"}]})";
   CHECK(registry.Query("FAKE78000").reason == "path:image?fake?log?line?0123456789ab");
+  // A console full of games (#1408): every title Playden can make and 1000 other games, as ShadowMountPlus 1.7beta12
+  // lists them. The answer is over 1 MiB and 65536 values, and is still read to its last entry.
+  {
+    std::string games;
+    for (int number = 0; number < 2000; ++number) {
+      char title[16];
+      std::snprintf(title, sizeof(title), number < 1000 ? "PPSA%05d" : "FAKE%05d", number < 1000 ? 10000 + number : 77000 + number);
+      const std::string id = title, path = "/data/homebrew/" + id;
+      games += std::string(games.empty() ? "" : ",") + R"({"path":")" + path + R"(","runtime_path":")" + path +
+          R"(","backport_path":"","source_type":"folder","image_type":"","platform":"ps4","title_id":")" + id +
+          R"(","content_id":"UP9000-)" + id + R"(_00-PROSPEROWIN00001","title_name":"A game with a name of usual length",)"
+          R"("version":"01.000.000","last_access_time":"2026-12-30 16:44:34.247","install_time":"2026-12-30 09:36:00.960",)"
+          R"("icon_url":"/api/v1/games/icon?title_id=)" + id + R"(&size=thumb&v=3-e5f91e52ebd38aa5","app_db_size_bytes":17825792,)"
+          R"("installed":true,"managed":true,"mounted":false,"image_backed":false,"source_available":true,"installed_pkg":false,)"
+          R"("can_uninstall":true,"can_manage_source":true,"can_toggle_fakelib":false,"ignore_global_fakelib":false,)"
+          R"("fakelib_enabled":true,"fakelib_mode":"full","fakelib_default_mode":"full","fakelib_mode_override":"default",)"
+          R"("fakelib_effective_enabled":true,"patch_info_status":0,"has_patch":false,"dlc_info_status":0,"dlc_count":0})";
+    }
+    response = R"({"status":0,"games":[)" + games + "]}";
+    CHECK(response.size() > 1024 * 1024);
+    CHECK(registry.Query("FAKE78999").state == RegistrationState::kReady);
+    response.insert(response.size() - 2, std::string(TitleRegistry::kMaxAnswerBytes, ' '));
+    CHECK(registry.Query("FAKE78999").reason == "response-too-large");
+    response = R"({"status":0,"games":[{"title_id":"FAKE78000","installed":true,"managed":true,"source_available":true,"path":"/data/somebody-else"}]})";
+  }
   auto collisions_before = requests.size();
   CHECK(!registry.Register("FAKE78000").ok);
   CHECK(requests.size() == collisions_before + 1);

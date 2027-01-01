@@ -26,7 +26,6 @@ struct TextOutput {
 
 using JsonValue = steam::json::Value;
 
-constexpr std::size_t kMaxRecords = 128;
 constexpr std::size_t kMaxArtifacts = 32;
 constexpr std::size_t kMaxIdBytes = 128;
 constexpr std::size_t kMaxPathBytes = 1024;

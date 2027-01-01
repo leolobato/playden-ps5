@@ -309,7 +309,7 @@ void MalformedAndUnsupportedFilesDoNotBecomeEmptyRepositories() {
   RuntimeInstallRepository wrong_type(storage, "runtime-installs.json", Free);
   CHECK(wrong_type.Load().error() == RepositoryError::kMalformed);
 
-  std::string oversized(300 * 1024, 'x');
+  std::string oversized(RuntimeInstallRepository::kMaxFileBytes + 1, 'x');
   CHECK(write(oversized).ok());
   RuntimeInstallRepository bounded(storage, "runtime-installs.json", Free);
   CHECK(bounded.Load().error() == RepositoryError::kBounds);
@@ -332,23 +332,72 @@ void LongLaunchArgumentsRoundTripWithinTheRepositoryBound() {
   CHECK(!restarted.Find(request.install_id));
 }
 
-void RecordLimitDoesNotPublishAnUnreadableRepository() {
+// A registry file of `count` records on FAKE78000 and up, each as large as a game's on the console (about
+// 1,100 bytes: a prepared game lists its artifacts). Written in one go: a Reserve rewrites and syncs the whole file.
+std::string RegistryOf(unsigned count) {
+  std::string reservations, installs;
+  for (unsigned index = 0; index < count; ++index) {
+    const auto id = "steam-" + std::to_string(1000000 + index);
+    const auto title = "FAKE" + std::to_string(78000 + index);
+    const auto comma = index ? "," : "";
+    std::string artifacts;
+    for (const auto* name : {"wine", "graphics", "template", "title-shell"})
+      artifacts += std::string(artifacts.empty() ? "" : ",") + R"({"artifact_id":")" + name +
+                   R"(","identity":"playden-kit-0.53","sha256":")" + std::string(64, 'a') + "\"}";
+    reservations += comma + (R"({"install_id":")" + id) + R"(","title_id":")" + title + "\"}";
+    installs += comma + (R"({"schema_version":1,"install_id":")" + id) + R"(","title_id":")" + title +
+                R"(","app_id":)" + std::to_string(1000000 + index) + R"(,"data_root":"/data/playden/games/)" + id +
+                R"(","default_profile_id":"game","runtime_bundle_id":"prospero-win-e16ec8f","recipe_id":")" + id +
+                R"(-auto","recipe_version":"1","settings_revision":7,"exit_policy":"exit-title","launch_entry_id":"0",)"
+                R"("launch_path":"Game.exe","launch_arguments":"","launch_working_directory":"","install_path":")"
+                "/data/playden-games/" + std::to_string(1000000 + index) +
+                R"(","volume_id":"internal","state":"ready","artifacts":[)" + artifacts +
+                R"(],"last_failure":null,"journal":null})";
+  }
+  return R"({"schema_version":1,"reservations":[)" + reservations + R"(],"installs":[)" + installs + "]}";
+}
+
+// More than 128 games (#1408): each new one is written and the larger file loads again.
+void MoreThan128GamesAreReservedAndLoadedAgain() {
   TemporaryDirectory directory;
   playden::Storage storage(directory.path);
   RuntimeInstallRepository repository(storage, "runtime-installs.json", Free);
   CHECK(repository.Load().ok());
-  for (unsigned index = 0; index < 128; ++index) {
+  for (unsigned index = 0; index < 140; ++index) {
     auto request = Request("install-" + std::to_string(index));
     request.kit_title_variants = {"FAKE" + std::to_string(78000 + index)};
     CHECK(repository.Reserve(request).ok());
   }
-  auto extra = Request("install-128");
-  extra.kit_title_variants = {"FAKE78128"};
-  CHECK(repository.Reserve(extra).error() == RepositoryError::kBounds);
-  CHECK(repository.Reserve(Request("install-0")).ok());
   RuntimeInstallRepository restarted(storage, "runtime-installs.json", Free);
   CHECK(restarted.Load().ok());
-  CHECK(restarted.Snapshot().size() == 128);
+  CHECK(restarted.Snapshot().size() == 140);
+  CHECK(restarted.Find("install-139")->title_id == "FAKE78139");
+}
+
+// Every title ID can hold a game of the usual size: the last one is reserved, written and loaded again, and only
+// then is a game refused, without touching the file.
+void EveryTitleCanHoldAGame() {
+  TemporaryDirectory directory;
+  playden::Storage storage(directory.path);
+  CHECK(storage.EnsureRootDirectory().ok());
+  const auto text = RegistryOf(999);
+  CHECK(text.size() > 999 * 1000);
+  CHECK(storage.WriteAtomic("runtime-installs.json", playden::Bytes(text.begin(), text.end())).ok());
+  RuntimeInstallRepository repository(storage, "runtime-installs.json", Free);
+  CHECK(repository.Load().ok());
+  CHECK(repository.Snapshot().size() == 999);
+  auto last = Request("install-last");
+  last.kit_title_variants = {"FAKE78998", "FAKE78999"};
+  const auto reserved = repository.Reserve(last);
+  CHECK(reserved.ok() && reserved.value().title_id == "FAKE78999");
+  auto extra = Request("install-extra");
+  extra.kit_title_variants = {"FAKE78000", "FAKE78999"};
+  CHECK(repository.Reserve(extra).error() == RepositoryError::kBounds);
+  CHECK(repository.Reserve(last).ok());  // a game that has its title keeps it
+  RuntimeInstallRepository restarted(storage, "runtime-installs.json", Free);
+  CHECK(restarted.Load().ok());
+  CHECK(restarted.Snapshot().size() == 1000);
+  CHECK(!restarted.Find("install-extra"));
 }
 
 void DescriptorIdentifiersMatchTheNativeGrammar() {
@@ -1181,7 +1230,8 @@ int main() {
   MalformedAndUnsupportedFilesDoNotBecomeEmptyRepositories();
   LongLaunchArgumentsRoundTripWithinTheRepositoryBound();
   DescriptorIdentifiersMatchTheNativeGrammar();
-  RecordLimitDoesNotPublishAnUnreadableRepository();
+  MoreThan128GamesAreReservedAndLoadedAgain();
+  EveryTitleCanHoldAGame();
   LaunchPathsUseTheSharedSteamPathContract();
   MovedRecordsRewriteTogetherAndKeepTheirMark();
   std::puts("runtime_game_install_test: all assertions passed");

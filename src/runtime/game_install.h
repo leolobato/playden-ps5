@@ -246,7 +246,11 @@ inline constexpr std::uint32_t kLastRuntimeNumber = 0xFFFFFFFEu;
 class RuntimeInstallRepository {
  public:
   static constexpr std::uint32_t kSchemaVersion = 1;
-  static constexpr std::size_t kMaxFileBytes = 256 * 1024;
+  // Every title a record can hold (IsManagedTitle: FAKE78000-FAKE78999), so titles run out before records do (#1408).
+  static constexpr std::size_t kMaxRecords = 1000;
+  // A prepared game's record takes about 1 KB. Room for 8 KB each, more than the longest arguments take: a full
+  // registry can still be written with the journal an uninstall adds.
+  static constexpr std::size_t kMaxFileBytes = 8 * 1024 * 1024;
 
   RuntimeInstallRepository(Storage& storage, std::string relative_path,
                            NativeAvailabilityQuery native_availability);

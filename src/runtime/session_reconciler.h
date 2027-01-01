@@ -182,7 +182,7 @@ struct SessionReconcileDependencies {
 
 class SessionReconciler {
 public:
-  static constexpr std::size_t kMaxRecords = 256;
+  static constexpr std::size_t kMaxRecords = RuntimeInstallRepository::kMaxRecords;
   static constexpr std::size_t kMaxSessionsPerInstall = 256;
   static constexpr std::size_t kMaxIdentityBytes = 128;
   static constexpr std::size_t kMaxPathBytes = 1024;

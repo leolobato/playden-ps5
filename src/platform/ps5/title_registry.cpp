@@ -37,8 +37,8 @@ TitleRegistration TitleRegistry::Query(const std::string& title) {
   if (!transport_) return unavailable("no-transport");
   const auto bytes = transport_("/api/v1/games", "{}");
   if (!bytes) return unavailable("no-response");
-  if (bytes->size() > 1024*1024) return unavailable("response-too-large");
-  const auto v = json::Parse(*bytes, {1024*1024, 16, 65536, 4096});
+  if (bytes->size() > kMaxAnswerBytes) return unavailable("response-too-large");
+  const auto v = json::Parse(*bytes, {kMaxAnswerBytes, 16, kMaxAnswerValues, 4096});
   if (!v) return unavailable("bad-json");
   if (!Success(*v)) return unavailable("status");
   const auto* games = v->Find("games");
@@ -110,8 +110,8 @@ std::string TitleRegistry::DescribeVersion() {
 TitleResult TitleRegistry::Post(const std::string& route, const std::string& body) {
   if (!transport_) return {false, ENOSYS, "shadowmount"};
   const auto bytes = transport_(route, body);
-  if (!bytes || bytes->size() > 1024*1024) return {false, EIO, "shadowmount"};
-  const auto v = json::Parse(*bytes, {1024*1024, 16, 65536, 4096});
+  if (!bytes || bytes->size() > kMaxAnswerBytes) return {false, EIO, "shadowmount"};
+  const auto v = json::Parse(*bytes, {kMaxAnswerBytes, 16, kMaxAnswerValues, 4096});
   const auto* status = v ? v->Find("status") : nullptr;
   const auto code = status ? status->AsUint64() : std::nullopt;
   if (!code || *code > std::numeric_limits<std::uint32_t>::max())

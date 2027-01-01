@@ -1,5 +1,6 @@
 #pragma once
 #include "platform/ps5/title_runtime.h"
+#include <cstddef>
 #include <functional>
 #include <optional>
 
@@ -15,6 +16,10 @@ struct TitleRegistration {
 // Synchronous worker-only boundary to the existing ShadowMountPlus local API.
 class TitleRegistry {
  public:
+  // The answers read: /api/v1/games lists every game on the console, about 950 bytes and 34 values each on 1.7beta12.
+  // A thousand Playden titles come near 1 MiB before the player's other games (#1408).
+  static constexpr std::size_t kMaxAnswerBytes = 4 * 1024 * 1024;
+  static constexpr std::size_t kMaxAnswerValues = 262144;
   using Transport = std::function<std::optional<std::string>(const std::string&, const std::string&)>;
   explicit TitleRegistry(Transport transport) : transport_(std::move(transport)) {}
   TitleRegistration Query(const std::string& title_id);

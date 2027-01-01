@@ -3,6 +3,8 @@
 // SPDX-License-Identifier: MIT
 #include "platform/ps5/console_services.h"
 
+#include "platform/ps5/title_registry.h"
+
 #include <curl/curl.h>
 #include <cpuid.h>
 #include <unistd.h>
@@ -28,7 +30,8 @@ static_assert(sizeof(SwVersion) == 0x28, "SceKernelSwVersion layout");
 
 std::size_t Receive(char* data, std::size_t size, std::size_t count, void* destination) {
   auto& body = *static_cast<std::string*>(destination);
-  if (size == 0 || count > (1u << 20) / size || size * count > (1u << 20) - body.size()) return 0;
+  constexpr auto limit = TitleRegistry::kMaxAnswerBytes;
+  if (size == 0 || count > limit / size || size * count > limit - body.size()) return 0;
   body.append(data, size * count);
   return size * count;
 }
@@ -73,7 +76,8 @@ std::optional<std::string> ShadowMountPost(const std::string& route, const std::
   curl_easy_setopt(easy, CURLOPT_POSTFIELDS, body.c_str());
   curl_easy_setopt(easy, CURLOPT_PROXY, "");
   curl_easy_setopt(easy, CURLOPT_NOSIGNAL, 1L);
-  curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, 5000L);
+  // ShadowMountPlus takes about 3.4 ms per listed game to answer games (1.7beta12): over 3 s for a thousand titles.
+  curl_easy_setopt(easy, CURLOPT_TIMEOUT_MS, route == "/api/v1/games" ? 15000L : 5000L);
   curl_easy_setopt(easy, CURLOPT_WRITEFUNCTION, Receive);
   curl_easy_setopt(easy, CURLOPT_WRITEDATA, &response);
   const auto result = curl_easy_perform(easy);

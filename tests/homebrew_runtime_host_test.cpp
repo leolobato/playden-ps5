@@ -1163,8 +1163,12 @@ void TitleRefusalNamesTheSourceThatCannotAnswer() {
     Fixture fixture;
     const auto kit = SyntheticKit(fixture.root / "kit");
     auto config = WritableFoldersConfig(fixture, kit);
+    std::atomic<int> unanswered{0};
     if (scenario == 0)
-      config.registry_transport = [](const std::string&, const std::string&) -> std::optional<std::string> { return {}; };
+      config.registry_transport = [&unanswered](const std::string& route, const std::string&) -> std::optional<std::string> {
+        if (route == "/api/v1/games") ++unanswered;
+        return {};
+      };
     else if (scenario == 1)
       config.registry_transport = [](const std::string&, const std::string&) -> std::optional<std::string> {
         return std::string(R"({"status":0,"games":[{"title_id":"odd"}]})");
@@ -1181,16 +1185,52 @@ void TitleRefusalNamesTheSourceThatCannotAnswer() {
     host.Prepare(Hl2());
     const auto done = WaitFor(host, [](const RuntimeSnapshot& s) { return !s.preparing_app && s.refusals.count(220); }, 60);
     const auto& refusal = done.refusals.at(220);
-    if (scenario == 0)
+    if (scenario == 0) {
       CHECK(refusal == "ShadowMountPlus isn't answering. Load it again (or restart the PS5 and jailbreak it again), then try again.");
+      CHECK(unanswered == 1);  // not once for every title that could be free (#1408)
+    }
     else if (scenario == 3)
-      CHECK(refusal == "Every PS5 title this runtime kit offers is in use. Uninstall a game, then try again.");
+      CHECK(refusal == "Every PS5 title is in use. Uninstall a game or delete titles in Kept game data (Settings).");
     else
       CHECK(refusal == "Playden could not check that a PS5 title is free for this game. Try again; if it still fails, "
                        "open Logs in Settings for details.");
     CHECK(done.installs.empty() && fixture.registry_mutations == 0);
     host.Shutdown();
   }
+}
+
+// With a game on every title ID (#1408) Playden still starts and lists them all; one more is refused with what the
+// player can do, and the records stay as they were.
+void FullRegistryRefusalSaysWhatToDo() {
+  Fixture fixture;
+  const auto kit = SyntheticKit(fixture.root / "kit");
+  auto config = WritableFoldersConfig(fixture, kit);
+  config.writable_folders.clear();
+  std::string reservations, installs;
+  for (unsigned index = 0; index < RuntimeInstallRepository::kMaxRecords; ++index) {
+    const auto app = std::to_string(1000000 + index), id = "steam-" + app, title = "FAKE" + std::to_string(78000 + index);
+    const std::string comma = index ? "," : "";
+    reservations += comma + R"({"install_id":")" + id + R"(","title_id":")" + title + "\"}";
+    installs += comma + R"({"schema_version":1,"install_id":")" + id + R"(","title_id":")" + title + R"(","app_id":)" + app +
+                R"(,"data_root":"/data/playden/games/)" + id + R"(","default_profile_id":"game","runtime_bundle_id":"wine-wow64",)"
+                R"("recipe_id":")" + id + R"(-auto","recipe_version":"1","settings_revision":1,"exit_policy":"exit-title",)"
+                R"("launch_entry_id":"0","launch_path":"Game.exe","launch_arguments":"","launch_working_directory":"",)"
+                R"("install_path":"/data/playden-games/)" + app + R"(","volume_id":"internal","state":"downloaded",)"
+                R"("artifacts":[],"last_failure":null,"journal":null})";
+  }
+  const auto registry = config.state_root / "installs.json";
+  Write(registry, R"({"schema_version":1,"reservations":[)" + reservations + R"(],"installs":[)" + installs + "]}", 0600);
+  CHECK(chmod(config.state_root.c_str(), 0700) == 0);
+  const auto before = Read(registry);
+  Write(fixture.root / "data/homebrew/FAKE77031/games/220/hl2.exe", "existing-game", 0644);
+  RuntimeHost host(config);
+  CHECK(host.Start());
+  CHECK(WaitFor(host, Started, 60).installs.size() == RuntimeInstallRepository::kMaxRecords);
+  host.Prepare(Hl2());
+  const auto done = WaitFor(host, [](const RuntimeSnapshot& s) { return !s.preparing_app && s.refusals.count(220); }, 60);
+  CHECK(done.refusals.at(220) == "Every PS5 title is in use. Uninstall a game or delete titles in Kept game data (Settings).");
+  CHECK(Read(registry) == before && fixture.registry_mutations == 0);
+  host.Shutdown();
 }
 
 // A capture refused after control setup (a PS5 title folder of an unexpected
@@ -16663,6 +16703,7 @@ int main(int argc, char** argv) {
   PrepareFixesRootOwnedHomebrewFolder();
   PrepareNamesUnfixableFolder();
   TitleRefusalNamesTheSourceThatCannotAnswer();
+  FullRegistryRefusalSaysWhatToDo();
   AnyTitleKitMakesTheGameItsOwnTitle();
   DisplayVrrKitDeclaresTheTitleVrrSupported();
   GameTitleAsksForNoDownloadData();

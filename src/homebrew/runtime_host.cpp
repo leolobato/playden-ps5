@@ -7123,8 +7123,24 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
       (c.retired_titles.count(title) ? retired : reserve.kit_title_variants).push_back(std::move(title));
     }
     reserve.kit_title_variants.insert(reserve.kit_title_variants.end(), retired.begin(), retired.end());
+    // Only a ShadowMountPlus that does not answer at all is fixed by loading it again. Asked once before the titles
+    // are: each of up to 999 would wait for its timeout.
+    constexpr const char* kShadowMountSilent =
+        "ShadowMountPlus isn't answering. Load it again (or restart the PS5 and jailbreak it again), then try again.";
+    if (!c.repository.Find(reserve.install_id) && !reserve.kit_title_variants.empty() &&
+        c.registry.Query(reserve.kit_title_variants.front()).reason == "no-response") {
+      Log("title reservation refused app=" + std::to_string(request.runtime_number) + " shadowmount=no-response");
+      return kShadowMountSilent;
+    }
     auto reserved = c.repository.Reserve(reserve);
     if (!reserved.ok()) {
+      // Short: the Queue shows it on one line.
+      constexpr const char* kNoFreeTitle = "Every PS5 title is in use. Uninstall a game or delete titles in Kept game data (Settings).";
+      if (reserved.error() == rt::RepositoryError::kBounds) {
+        Log("title reservation refused app=" + std::to_string(request.runtime_number) +
+            " held=" + std::to_string(c.repository.ReservedTitles().size()) + ": " + reserved.message());
+        return kNoFreeTitle;
+      }
       if (reserved.error() != rt::RepositoryError::kTitleVariantsExhausted)
         return "A PS5 title could not be reserved: " + reserved.message();
       // Every ID refused at once usually means one source cannot answer, not that every ID is taken:
@@ -7148,14 +7164,13 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
           continue;
         }
         Log(log_prefix + " occupied=" + std::to_string(occupied) + " " + title + " " + report.Text());
-        // Only a ShadowMountPlus that does not answer at all is fixed by loading it again.
         if (report.shadowmount.reason == "no-response")
-          return "ShadowMountPlus isn't answering. Load it again (or restart the PS5 and jailbreak it again), then try again.";
+          return kShadowMountSilent;
         return "Playden could not check that a PS5 title is free for this game. Try again; if it still fails, "
                "open Logs in Settings for details.";
       }
       Log(log_prefix + " occupied=" + std::to_string(occupied) + (first_occupied.empty() ? "" : " first=" + first_occupied));
-      return "Every PS5 title this runtime kit offers is in use. Uninstall a game, then try again.";
+      return kNoFreeTitle;
     }
     auto record = reserved.value();
     // Before the title exists: it may only start once its helper lists it.

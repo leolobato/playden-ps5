@@ -540,6 +540,32 @@ void LateCancelKeepsTheInstall(const std::filesystem::path& root) {
 // Jobs waiting to try again never hold up the queue: another store's job behind a Steam job that
 // waits for the sign-in runs, two waiting Steam jobs both keep trying, and a waiting job can be
 // canceled, paused and resumed.
+// More than 256 installed games (#1408): all of them, and the download queued behind them, come back after a restart.
+void HundredsOfGamesKeepTheQueue(const std::filesystem::path& root) {
+  std::filesystem::remove_all(root);
+  std::filesystem::create_directories(root);
+  constexpr std::uint32_t kGames = 1000;
+  {
+    std::ofstream registry(root / ".playden-games");
+    for (std::uint32_t app = 1; app <= kGames; ++app) registry << 1000000 + app << "\tinternal\t100\n";
+    registry << "80\tinternal\t0\tpaused\n";
+  }
+  for (int start = 0; start < 2; ++start) {
+    Sessions sessions;
+    Runner runner(sessions);
+    InstallService service(runner, root.string());
+    const auto snapshot = service.Snapshot();
+    CHECK(snapshot.installed.size() == kGames + start);
+    const auto* job = JobOf(snapshot, SteamId(80));
+    CHECK(job && job->state == InstallJobState::kPaused);
+    // One more game: the service writes the registry itself, for the second start.
+    service.Install(SteamId(81 + start));
+    AwaitAt(__LINE__, service, [&](const InstallSnapshot& s) { return Installed(s, SteamId(81 + start)); });
+    service.Shutdown();
+  }
+  std::filesystem::remove_all(root);
+}
+
 void WaitingJobsDontBlockTheQueue(const std::filesystem::path& root) {
   const auto local = GameId::Local("0f8fad5b-d9cb-469f-a165-70867728950e");
   {
@@ -2340,6 +2366,7 @@ int main() {
   UnreachableSteamWaits(std::filesystem::temp_directory_path() / ("playden-unreachable-service-" + std::to_string(::getpid())));
   UnreachableAfterReportBacksOff(std::filesystem::temp_directory_path() /
                                  ("playden-backoff-service-" + std::to_string(::getpid())));
+  HundredsOfGamesKeepTheQueue(std::filesystem::temp_directory_path() / ("playden-many-games-service-" + std::to_string(::getpid())));
   WaitingJobsDontBlockTheQueue(std::filesystem::temp_directory_path() / ("playden-waiting-service-" + std::to_string(::getpid())));
   LateCancelKeepsTheInstall(std::filesystem::temp_directory_path() / ("playden-late-cancel-service-" + std::to_string(::getpid())));
   SignInEndsSteamWait(std::filesystem::temp_directory_path() / ("playden-signin-wait-service-" + std::to_string(::getpid())));

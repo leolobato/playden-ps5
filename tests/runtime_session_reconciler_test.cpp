@@ -284,6 +284,19 @@ void InterruptedAndUncleanSessionsRequireRecoveryConfirmation() {
   CHECK(f.cloud.starts == 1);
 }
 
+// Every game the install registry can hold is looked at (#1408), not the first 256.
+void EveryRegisteredInstallIsReconciled() {
+  Fixture f;
+  f.source.next = SessionEnumeration::Success({});
+  f.records.assign(RuntimeInstallRepository::kMaxRecords, ReadyInstall());
+  std::size_t looked_at = 0;
+  auto dependencies = f.Dependencies();
+  dependencies.owned = [&](const RuntimeInstall &) { ++looked_at; return false; };
+  SessionReconciler reconciler(f.source, f.journal, f.cloud, std::move(dependencies));
+  CHECK(reconciler.Reconcile(f.records).unresolved_records == 0);
+  CHECK(looked_at == RuntimeInstallRepository::kMaxRecords);
+}
+
 void StartingOrRunningAfterStopIsInterruptedAndMissingEvidenceStaysUnresolved() {
   for (const auto phase : {WrapperSessionPhase::kStarting,
                            WrapperSessionPhase::kRunning}) {
@@ -637,6 +650,7 @@ int main() {
   CleanExitUsesActualBottleAndCompletesOnlyAfterTerminalCloudResult();
   HomeOriginIsAcceptedAndBoundToCloudRequest();
   InterruptedAndUncleanSessionsRequireRecoveryConfirmation();
+  EveryRegisteredInstallIsReconciled();
   StartingOrRunningAfterStopIsInterruptedAndMissingEvidenceStaysUnresolved();
   ActiveAndUnknownTitlesNeverDispatchOrPollAndCancelOutstandingWork();
   DuplicatesAndRestartedCompletedSessionsNeverQueueAgain();

@@ -406,6 +406,9 @@ class InstallService {
   // The folder a game uses (or would use if installed now); empty if its volume is unknown.
   std::string RootFor(GameId id);
   static constexpr std::size_t kMaxJobs = 64;
+  // Games read back from the registry: every installed one (up to a thousand PS5 titles, and games not prepared yet),
+  // then the queued downloads, which are written last (#1408). Only bounds a damaged file.
+  static constexpr std::size_t kMaxRegistryEntries = 8192;
   static constexpr const char* kPrimaryVolumeId = "internal";
 
  private:

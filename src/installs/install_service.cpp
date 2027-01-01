@@ -548,7 +548,7 @@ void InstallService::Scan() {
     // game's line with more than about 850 excluded DLC.
     std::vector<char> buffer(64 * 1024);
     char* const line = buffer.data();
-    while (std::fgets(line, static_cast<int>(buffer.size()), registry) && entries.size() < kMaxJobs * 4) {
+    while (std::fgets(line, static_cast<int>(buffer.size()), registry) && entries.size() < kMaxRegistryEntries) {
       const auto length = std::strcspn(line, "\r\n");
       // A line longer than the buffer isn't one Playden wrote: it and its remainder are skipped.
       if (line[length] == '\0' && length == buffer.size() - 1) {
@@ -709,7 +709,7 @@ void InstallService::Scan() {
   // "<key>\t<finish time>" per finished download the player took off Completed.
   if (FILE* file = std::fopen((primary + "/" + kDismissed).c_str(), "r")) {
     char line[128];
-    while (std::fgets(line, sizeof(line), file) && dismissed_.size() < kMaxJobs * 4) {
+    while (std::fgets(line, sizeof(line), file) && dismissed_.size() < kMaxRegistryEntries) {
       const std::string_view text(line, std::strcspn(line, "\r\n"));
       const auto tab = text.find('\t');
       if (tab == std::string_view::npos) continue;
