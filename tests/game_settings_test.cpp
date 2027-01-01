@@ -4535,6 +4535,33 @@ int main(int argc, char** argv) {
     GameRecipe generated;
     CHECK(GenerateGameRecipe(4242, "Example", launches, game_root.string(), &generated, &reason));
     CHECK(generated.id == GeneratedRecipeId(4242) && IsGeneratedRecipeId(generated.id) && !IsGeneratedRecipeId(hl2.id));
+    {  // Quantum Break shows a pirate's eye patch with Offline emulation (#1211): it starts on its own Steam library,
+       // still answered by the emulator, and the player can choose another value. Any other game keeps the emulator's.
+      CHECK(generated.defaults.at("steam_features") == "emulate" && !ApplyGameSteamFeatures(&generated));
+      GameRecipe quantum;
+      CHECK(GenerateGameRecipe(474960, "Quantum Break", launches, game_root.string(), &quantum, &reason));
+      CHECK(quantum.defaults.at("steam_features") == "steamclient" && !ApplyGameSteamFeatures(&quantum));
+      EffectiveSettings untouched, chosen;
+      SettingsError why;
+      CHECK(BuildEffectiveSettings(quantum, nullptr, {}, KitCapabilities{}, &untouched, &why));
+      CHECK(untouched.values.at("steam_features").value == "steamclient" && !untouched.values.at("steam_features").locked);
+      CHECK(BuildEffectiveSettings(quantum, nullptr, {{"steam_features", "emulate"}}, KitCapabilities{}, &chosen, &why));
+      CHECK(chosen.values.at("steam_features").value == "emulate");
+      // A share carries the value, as it does for every game's recipe: without one it means Game's own files, where
+      // Quantum Break doesn't find its saves. A player's own choice goes along instead.
+      const auto ref = playden::GameRef::Steam(474960);
+      CHECK(BuildCommunityRecipe(quantum, untouched, ref, "Quantum Break").recipe.defaults.at("steam_features") == "steamclient");
+      CHECK(BuildCommunityRecipe(quantum, chosen, ref, "Quantum Break").recipe.defaults.at("steam_features") == "emulate");
+      // One set up before takes it once; Online stays, and so does the same number in another store.
+      auto earlier = quantum;
+      earlier.defaults["steam_features"] = "emulate";
+      CHECK(ApplyGameSteamFeatures(&earlier) && earlier.defaults == quantum.defaults);
+      earlier.defaults["steam_features"] = "online";
+      CHECK(!ApplyGameSteamFeatures(&earlier) && earlier.defaults.at("steam_features") == "online");
+      GameRecipe other_store;
+      CHECK(GenerateGameRecipe(playden::GameId::Gog(474960), 0xF0000001u, "Example", launches, game_root.string(), &other_store, &reason));
+      CHECK(other_store.defaults.at("steam_features") == "emulate");
+    }
     // A GOG game's generated recipe is one too: its id names the game.
     const auto gog = playden::GameId::Gog(1207658924);
     GameRecipe gog_generated;

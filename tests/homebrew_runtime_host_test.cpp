@@ -8052,6 +8052,118 @@ void HalfLife2MovesToEmulator() {
   }
 }
 
+// Quantum Break starts on its own Steam library, answered by the emulator (#1211): a new setup, and a copy set up before, whose saved recipe says
+// Offline emulation, at its next Play or when Steam's update of it is set up. No Recreate bottle, and the saves stay. A
+// player who chose Offline emulation or Game's own files keeps it.
+void QuantumBreakMovesToItsOwnSteamLibrary() {
+  const auto emulator = Read(fs::path(g_runtime_dir) / "steamworks/steam_api64.dll");
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  const std::string own_api = pe + std::string("\0SteamUser021\0", 14);
+  using Player = std::map<std::string, std::string>;
+  struct Case { bool existing; bool updated; Player player; std::string features; };
+  for (const auto& test : {Case{false, false, {}, "steamclient"}, Case{true, false, {}, "steamclient"},
+                           Case{true, true, {}, "steamclient"},
+                           Case{true, false, {{"resolution", "1280x720"}}, "steamclient"},
+                           Case{true, false, {{"steam_features", "emulate"}}, "emulate"},
+                           Case{true, false, {{"steam_features", "game"}}, "game"}}) {
+    Fixture fixture;
+    auto config = fixture.Config();
+    config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+    config.host_namespace_prefix = fixture.root;
+    config.session_data_root = fixture.root / "data";
+    config.package_paths.console_data_root = "/data";
+    config.package_paths.host_data_root = fixture.root / "data";
+    config.package_operations.hash_file = HashArtifactFile;
+    config.package_operations.hash_bytes = HashArtifactBytes;
+    config.package_operations.free_space_unverifiable = true;
+    config.package_operations.validate_bottle = [](const fs::path& bottle) {
+      return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+    };
+    const auto kit = SyntheticKit(fixture.root / "kit");
+    config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+    unsigned uuids = 0;
+    config.uuid = [&uuids]() -> std::optional<std::string> {
+      char id[37];
+      std::snprintf(id, sizeof(id), "00000000-0000-4000-8000-%012u", ++uuids);
+      return std::string(id);
+    };
+    config.unix_time = [] { return std::int64_t{1760000000}; };
+    config.launch_title = [](const std::string&, const std::vector<std::string>&) { return TitleResult{true, 0, "launch"}; };
+    GameSettingsRecord saved;
+    saved.revision = 1;
+    saved.overrides = test.player;
+    // A copy from before is prepared on the emulator; its saved recipe is then written as that Playden left it.
+    if (test.existing) saved.overrides["steam_features"] = "emulate";
+    config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+    const auto game = fixture.root / "data/homebrew/FAKE77031/games/474960";
+    const auto drive = fixture.root / "data/playden/games/steam-474960/library/prefixes/game/drive_c";
+    const auto save = drive / "users/prospero/AppData/Local/QuantumBreak/1/savegames/save";
+    Write(game / "dx11/QuantumBreak.exe", pe, 0644);
+    Write(game / "dx11/steam_api64.dll", own_api, 0644);
+    CHECK(chmod(game.c_str(), 0777) == 0);
+    RuntimePrepareRequest request{474960, "/data/homebrew/FAKE77031/games/474960", "internal", "Quantum Break"};
+    request.launches = {{"", "", "dx11\\QuantumBreak.exe", "", ""}};
+    const auto start = [&](RuntimeHost& host) {
+      host.SetSteamAccount("player", 76561198000000001ull);
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+    };
+    const auto play = [&](RuntimeHost& host) {
+      host.Play(474960);
+      const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(474960); }, 30);
+      if (played.play_refusals.count(474960)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(474960).c_str());
+      CHECK(played.handoff_ready);
+    };
+    {
+      RuntimeHost host(config);
+      start(host);
+      host.Prepare(request);
+      const auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+        return !s.preparing_app && (s.refusals.count(474960) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+      }, 60);
+      if (done.refusals.count(474960)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(474960).c_str());
+      CHECK(!done.refusals.count(474960) && done.installs.size() == 1);
+      CHECK(Read(game / "dx11/steam_api64.dll") == (test.existing ? emulator : own_api));
+      host.Shutdown();
+    }
+    const auto recipe_file = fixture.root / "data/runtime-state/recipe-steam-474960-auto.json";
+    if (test.existing) {
+      auto text = Read(recipe_file);
+      const std::string now = R"("steam_features":"steamclient")";
+      CHECK(text.find(now) != std::string::npos);
+      text.replace(text.find(now), now.size(), R"("steam_features":"emulate")");
+      Write(recipe_file, text, 0600);
+      saved.overrides = test.player;
+      Write(save, "player-save", 0600);
+    }
+    if (test.updated) Write(game / playden::installs::kFilesChangedName, "v1\n", 0644);
+    RuntimeHost host(config);
+    start(host);
+    // Game settings shows the new default before the first Play, so choosing Offline emulation there is saved.
+    const auto shown = host.Snapshot().generated_recipes;
+    CHECK(shown.size() == 1 && shown[0].defaults.at("steam_features") == "steamclient");
+    if (test.updated) {
+      host.Prepare(request);
+      const auto done = WaitFor(host, [](const RuntimeSnapshot& s) { return s.prepares_handled == 1 && !s.preparing_app; }, 60);
+      if (done.refusals.count(474960)) std::fprintf(stderr, "Update refused: %s\n", done.refusals.at(474960).c_str());
+      CHECK(!done.refusals.count(474960) && !done.installs[0].files_changed);
+      CHECK(Read(game / "dx11/steam_api64.dll") == own_api);
+    }
+    play(host);
+    CHECK(Read(game / "dx11/steam_api64.dll") == (test.features == "emulate" ? emulator : own_api));
+    const auto registry = Read(drive.parent_path() / "user.reg");
+    CHECK((registry.find("\"SteamClientDll64\"=\"C:\\\\playden\\\\steamclient\\\\steamclient64.dll\"") != std::string::npos) ==
+          (test.features == "steamclient"));
+    CHECK(fs::exists(drive / "playden/steamclient/steamclient64.dll") == (test.features == "steamclient"));
+    CHECK(!test.existing || Read(save) == "player-save");
+    CHECK(Read(recipe_file).find(R"("steam_features":"steamclient")") != std::string::npos);
+    CHECK(host.Snapshot().installs[0].settings_revision == 1);
+    host.Shutdown();
+  }
+}
+
 // A copy of Clair Obscur: Expedition 33 prepared before Playden shipped its recipe keeps the recipe Playden generated,
 // and still gets the shipped recipe's copy of its Steam library the next time it is played. The game's own Steam files
 // take the copy away.
@@ -11847,6 +11959,153 @@ void SettingsOnlyRecipeStartsPlaydensProgram() {
   CHECK(done.installs[0].recipe_version == rev_gone.substr(0, 32) && !done.recipe_fallbacks.count(4242) &&
         done.installs[0].launch_path == "Bin/Game.exe");
   host.Shutdown();
+}
+
+// The same move with a publication that stops halfway: Play is refused and leaves the bottle's registry as recovery
+// needs it, Resume finishes it, and the next Play starts the game on its own Steam library.
+void QuantumBreakMoveInterrupted() {
+  Fixture fixture;
+  auto kit = SyntheticKit(fixture.root / "kit", "native", "kit-1", 'a', "runtime", "f729534-kit-0.12");
+  unsigned uuids = 0;
+  std::int64_t now = 1760000000;
+  auto config = CommunityConfig(fixture, kit, &uuids, &now);
+  config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+  config.launch_title = [](const std::string&, const std::vector<std::string>&) { return TitleResult{true, 0, "launch"}; };
+  const auto bottle = fixture.root / "data/playden/games/steam-474960";
+  const auto profiles = bottle / "library/profiles";
+  bool stop_next = false;  // the next armed update can't write its profile
+  config.log = [&](const std::string& line) {
+    if (!stop_next || line.rfind("settings update request", 0) != 0) return;
+    stop_next = false;
+    CHECK(chmod(profiles.c_str(), 0500) == 0);
+  };
+  GameSettingsRecord saved;
+  saved.revision = 1;
+  saved.overrides = {{"steam_features", "emulate"}};
+  config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  const std::string own_api = pe + std::string("\0SteamUser021\0", 14);
+  const auto game = fixture.root / "data/homebrew/FAKE77031/games/474960";
+  Write(game / "dx11/QuantumBreak.exe", pe, 0644);
+  Write(game / "dx11/steam_api64.dll", own_api, 0644);
+  CHECK(chmod(game.c_str(), 0777) == 0);
+  RuntimePrepareRequest request{474960, "/data/homebrew/FAKE77031/games/474960", "internal", "Quantum Break"};
+  request.launches = {{"", "", "dx11\\QuantumBreak.exe", "", ""}};
+  const auto prepare = [&](RuntimeHost& host) {
+    const auto before = host.Snapshot().prepares_handled;
+    host.Prepare(request);
+    const auto done = WaitFor(host, [before](const RuntimeSnapshot& s) { return s.prepares_handled > before && !s.preparing_app; }, 60);
+    if (done.refusals.count(474960)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(474960).c_str());
+    CHECK(!done.refusals.count(474960) && done.installs.size() == 1 && done.installs[0].state == PreparationState::kReady);
+  };
+  const auto start = [&](RuntimeHost& host) {
+    host.SetSteamAccount("player", 76561198000000001ull);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+  };
+  {
+    RuntimeHost host(config);
+    start(host);
+    prepare(host);
+    host.Shutdown();
+  }
+  const auto recipe_file = fixture.root / "data/runtime-state/recipe-steam-474960-auto.json";
+  auto text = Read(recipe_file);
+  const std::string wanted = R"("steam_features":"steamclient")";
+  CHECK(text.find(wanted) != std::string::npos);
+  text.replace(text.find(wanted), wanted.size(), R"("steam_features":"emulate")");
+  Write(recipe_file, text, 0600);
+  saved.overrides = {{"resolution", "1280x720"}};  // at the same revision: the refresh has a profile to publish
+  RuntimeHost host(config);
+  start(host);
+  const auto named = [&] { return Read(bottle / "library/prefixes/game/user.reg").find("SteamClientDll64") != std::string::npos; };
+  const auto play = [&] {
+    const auto before = host.Snapshot().plays_handled;
+    host.Play(474960);
+    return WaitFor(host, [before](const RuntimeSnapshot& s) { return s.plays_handled > before; }, 30);
+  };
+  CHECK(!named());
+  stop_next = true;
+  const auto refused = play();
+  CHECK(!stop_next && refused.play_refusals.count(474960) && refused.installs[0].recovery_pending);
+  CHECK(named() && Read(game / "dx11/steam_api64.dll") == own_api);
+  CHECK(refused.play_refusals.at(474960).find("Resume") != std::string::npos);
+  CHECK(chmod(profiles.c_str(), 0700) == 0);
+  prepare(host);
+  CHECK(!host.Snapshot().installs[0].recovery_pending);
+  const auto played = play();
+  CHECK(!played.play_refusals.count(474960));
+  CHECK(named() && Read(game / "dx11/steam_api64.dll") == own_api && Read(recipe_file).find(wanted) != std::string::npos);
+  host.Shutdown();
+}
+
+// Under a settings-only community recipe that says nothing about Steam features, a copy from before moves too; one
+// that names them keeps its value.
+void QuantumBreakMovesUnderSettingsOnlyRecipe() {
+  for (const bool names_features : {false, true}) {
+    Fixture fixture;
+    auto kit = SyntheticKit(fixture.root / "kit", "native", "kit-1", 'a', "runtime", "f729534-kit-0.12");
+    unsigned uuids = 0;
+    std::int64_t now = 1760000000;
+    auto config = CommunityConfig(fixture, kit, &uuids, &now);
+    config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+    config.launch_title = [](const std::string&, const std::vector<std::string>&) { return TitleResult{true, 0, "launch"}; };
+    RecipeCache cache;
+    cache.Wire(config);
+    const auto revision = cache.Add(
+        std::string("{\"recipe_id\": \"community-steam-474960-fast\", \"recipe_version\": 1,"
+                    " \"game\": {\"store\": \"steam\", \"key\": \"474960\", \"name\": \"Quantum Break\"},"
+                    " \"name\": \"Quantum Break\", \"defaults\": {\"resolution\": \"1280x720\"") +
+        (names_features ? ", \"steam_features\": \"emulate\"" : "") +
+        "}, \"community\": {\"format_version\": 2, \"title\": \"Fast\", \"status\": \"works\", \"author\": \"Ana\"}}");
+    GameSettingsRecord saved;
+    ChooseCommunityRecipe(&saved, "community-steam-474960-fast", revision);
+    saved.overrides["steam_features"] = "emulate";
+    config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    const std::string own_api = pe + std::string("\0SteamUser021\0", 14);
+    const auto emulator = Read(fs::path(g_runtime_dir) / "steamworks/steam_api64.dll");
+    const auto game = fixture.root / "data/homebrew/FAKE77031/games/474960";
+    Write(game / "dx11/QuantumBreak.exe", pe, 0644);
+    Write(game / "dx11/steam_api64.dll", own_api, 0644);
+    CHECK(chmod(game.c_str(), 0777) == 0);
+    RuntimePrepareRequest request{474960, "/data/homebrew/FAKE77031/games/474960", "internal", "Quantum Break"};
+    request.launches = {{"", "", "dx11\\QuantumBreak.exe", "", ""}};
+    const auto start = [&](RuntimeHost& host) {
+      host.SetSteamAccount("player", 76561198000000001ull);
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+    };
+    {
+      RuntimeHost host(config);
+      start(host);
+      host.Prepare(request);
+      const auto done = WaitFor(host, [](const RuntimeSnapshot& s) { return s.prepares_handled == 1 && !s.preparing_app; }, 60);
+      if (done.refusals.count(474960)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(474960).c_str());
+      CHECK(!done.refusals.count(474960) && done.installs[0].recipe_id == "community-steam-474960-fast");
+      CHECK(Read(game / "dx11/steam_api64.dll") == emulator);
+      host.Shutdown();
+    }
+    const auto recipe_file = fixture.root / "data/runtime-state/recipe-steam-474960-auto.json";
+    auto text = Read(recipe_file);
+    const std::string now_says = R"("steam_features":"steamclient")";
+    CHECK(text.find(now_says) != std::string::npos);
+    text.replace(text.find(now_says), now_says.size(), R"("steam_features":"emulate")");
+    Write(recipe_file, text, 0600);
+    saved.overrides.erase("steam_features");
+    RuntimeHost host(config);
+    start(host);
+    host.Play(474960);
+    const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.plays_handled == 1; }, 30);
+    if (played.play_refusals.count(474960)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(474960).c_str());
+    CHECK(!played.play_refusals.count(474960));
+    CHECK(Read(game / "dx11/steam_api64.dll") == (names_features ? emulator : own_api));
+    host.Shutdown();
+  }
 }
 
 // A playden/recipe.json from an imported game's folder, used when the game was added (#1034): Playden takes the player's
@@ -16418,6 +16677,9 @@ int main(int argc, char** argv) {
   GeneratedRecipeGetsShippedIni();
   ShippedRecipeEditReachesPreparedGame();
   HalfLife2MovesToEmulator();
+  QuantumBreakMovesToItsOwnSteamLibrary();
+  QuantumBreakMoveInterrupted();
+  QuantumBreakMovesUnderSettingsOnlyRecipe();
   UnchartedSavedGpuIdFollowsRuntime(true);
   UnchartedSavedGpuIdFollowsRuntime(false);
   UnchartedSavedGpuIdFollowsPublishedConfig();

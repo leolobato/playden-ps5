@@ -5612,7 +5612,10 @@ void RuntimeHost::RunPlay(Composition& c, std::uint32_t app_id, const std::strin
         if (settings.empty()) {
           RefreshGeneratedRecipeDefaults(c, *record);
           const auto current = c.records.Find(record->install_id);
-          settings = current ? RepublishSettings(c, *current) : std::string("The game's install record is missing.");
+          if (!current) settings = "The game's install record is missing.";
+          // A refresh that stopped halfway waits for recovery, which needs the bottle's registry as it is now.
+          else if (current->journal) settings = "The game's settings update didn't finish. Choose Resume to finish it.";
+          else settings = RepublishSettings(c, *current);
         }
       }
       bool placed = false;
@@ -6424,6 +6427,7 @@ const rt::GameRecipe* RuntimeHost::GenerateRecipeForPrepare(Composition& c, cons
       if (GameOf(request).store != Store::kSteam) permissive.game = GameOf(request);
       permissive.name = request.title_name;
       permissive.defaults["steam_features"] = "emulate";
+      rt::ApplyGameSteamFeatures(&permissive);
     }
     draft = std::move(permissive);
     Log("prepare refused app=" + std::to_string(request.runtime_number) + " soft=" + std::to_string(soft) +
@@ -6463,6 +6467,7 @@ void RuntimeHost::RefreshGeneratedRecipeDefaults(Composition& c, const rt::Runti
     if (candidate.id != record.recipe_id || !rt::RecipeForGame(candidate, record)) continue;
     auto refreshed = candidate;
     bool changed = rt::RefreshRecipeDefaults(HostPath(record.install_path).string(), kit, &refreshed);
+    changed = rt::ApplyGameSteamFeatures(&refreshed) || changed;
     // A game whose shipped recipe keeps its SteamStub program (keep_steam_stub) starts only with Valve's client: an
     // install set up before that recipe shipped takes Online as its default once, as a new install does. A value the
     // player chose stays.
@@ -6534,6 +6539,8 @@ void RuntimeHost::LoadGeneratedRecipes(Composition& c) {
           (bytes.ok() ? reason : bytes.message()));
       continue;
     }
+    // One kept beside a community recipe isn't refreshed at Play: a settings-only recipe takes its Steam features from it.
+    if (!applied) rt::ApplyGameSteamFeatures(&recipe);
     c.recipes.push_back(std::move(recipe));
   }
   // The registry values community recipes left in bottles, for the cache's garbage collection. A later build's game
@@ -6592,7 +6599,11 @@ void RuntimeHost::PublishCommunityReferences(const Composition& c) {
 void RuntimeHost::PublishRecipes(const Composition& c) {
   std::vector<rt::GameRecipe> generated;
   for (const auto& recipe : c.recipes)
-    if (rt::IsGeneratedRecipeId(recipe.id)) generated.push_back(recipe);
+    if (rt::IsGeneratedRecipeId(recipe.id)) {
+      generated.push_back(recipe);
+      // Game settings shows the value the next Play takes, so a player who picks the earlier one has it saved.
+      rt::ApplyGameSteamFeatures(&generated.back());
+    }
   Publish([&](RuntimeSnapshot& s) { s.generated_recipes = std::move(generated); });
 }
 
@@ -6957,6 +6968,8 @@ std::string RuntimeHost::RunPrepare(Composition& c, const RuntimePrepareRequest&
         if (const auto before = c.records.Find(existing->install_id)) RefreshGeneratedRecipeDefaults(c, *before);
         const auto current = c.records.Find(existing->install_id);
         if (!current) return "The game's install record is missing.";
+        // As at Play: recovery needs the bottle's registry as the unfinished refresh left it.
+        if (current->journal) return "The game's settings update didn't finish. Choose Resume to finish it.";
         bool republished = false;
         const auto refused = RepublishSettings(c, *current, &republished, true, nullptr, nullptr, nullptr, true);
         Log("update republish app=" + std::to_string(request.runtime_number) + " published=" + std::to_string(republished) +

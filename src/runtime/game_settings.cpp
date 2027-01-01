@@ -4010,6 +4010,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
                                       : "The game's program " + first_missing + " is missing; verify the download.",
                 true);
   }
+  ApplyGameSteamFeatures(&out);
   // Round trip so a generated recipe obeys the same rules as a shipped one.
   GameRecipe checked;
   std::string why;
@@ -4146,6 +4147,18 @@ std::string MoveToSourceWin64(const std::string& install_root, const KitCapabili
   return programs.front();
 }
 }  // namespace
+
+bool ApplyGameSteamFeatures(GameRecipe* recipe) {
+  // Quantum Break puts a pirate's eye patch on its hero when steam_api64.dll isn't the one it shipped with. Not Game's own
+  // files: with no Steam account to name its save folder, the game saves elsewhere and doesn't find earlier saves.
+  static const std::map<std::uint32_t, const char*> games = {{474960, "steamclient"}};
+  if (!IsGeneratedRecipeId(recipe->id)) return false;
+  const auto found = games.find(RecipeGame(*recipe).steam_app().value_or(0));
+  const auto features = recipe->defaults.find("steam_features");
+  if (found == games.end() || features == recipe->defaults.end() || features->second != "emulate") return false;
+  features->second = found->second;
+  return true;
+}
 
 bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilities& kit, GameRecipe* recipe) {
   if (!IsGeneratedRecipeId(recipe->id) || recipe->launch_entries.empty()) return false;
