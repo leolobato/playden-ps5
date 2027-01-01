@@ -24,7 +24,7 @@ inline constexpr std::size_t kMaxScanEntries = 1000000;
 inline constexpr std::size_t kMaxScanPrograms = 512;
 // Entries an import root lists, and folders it offers, before its scan stops.
 inline constexpr std::size_t kMaxImportRootEntries = 20000;
-inline constexpr std::size_t kMaxImportCandidates = 512;
+inline constexpr std::size_t kMaxImportCandidates = 1024;  // the imported ones count: ImportStore::kMaxGames fit
 
 enum class ScanStatus {
   kOk,

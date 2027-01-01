@@ -103,9 +103,10 @@ std::optional<std::string> RandomImportId();
 class ImportStore {
  public:
   static constexpr std::uint32_t kVersion = 1;
-  static constexpr std::size_t kMaxFileBytes = 256 * 1024;
-  static constexpr std::size_t kMaxGames = 256;
-  static constexpr std::size_t kMaxRemoved = 256;  // the oldest removed entry goes first
+  // Every game with the longest title, paths and failure, and every removed one, stays within it.
+  static constexpr std::size_t kMaxFileBytes = 8 * 1024 * 1024;
+  static constexpr std::size_t kMaxGames = 1000;  // as many as there are PS5 titles for them (#1408)
+  static constexpr std::size_t kMaxRemoved = 1000;  // the oldest removed entry goes first
   static constexpr const char* kDropFolderVolume = "internal";
 
   using IdSource = std::function<std::optional<std::string>()>;

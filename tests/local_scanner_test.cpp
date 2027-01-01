@@ -229,6 +229,16 @@ void LimitsStopTheScanAndSaySo() {
   }
 }
 
+// An import folder offers every game in it, up to as many as the library holds (#1408): the folders already imported
+// count too, so a lower bound would hide the new ones behind them.
+void ImportRootOffersAThousandFolders() {
+  TemporaryDirectory root;
+  const auto import = root.path / "playden/import";
+  for (int index = 0; index < 1000; ++index) fs::create_directories(import / ("Game " + std::to_string(index)));
+  const auto scan = ScanImportRoot(import.string());
+  CHECK(scan.status == ScanStatus::kOk && !scan.limit_reached && scan.folders.size() == 1000);
+}
+
 // The report that raised the bounds: a PC recompilation's folder, 46 311 files, with the player build beside huge
 // folders of generated sources and prepared game files. The build folder lists 25 000 files of its own before its
 // bin folder, and a second build sits six levels deep: the old 20 000-entry, 4-level scan found no program at all.
@@ -390,6 +400,7 @@ int main() {
   }
   DepthIsLimited();
   LimitsStopTheScanAndSaySo();
+  ImportRootOffersAThousandFolders();
   NonAsciiPathsAreFlagged();
   FailuresAreReported();
   SpikeGamesRankTheirProgramFirst();

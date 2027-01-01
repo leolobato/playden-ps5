@@ -240,7 +240,7 @@ void DamagedFilesAreNotReplaced() {
     damaged.replace(damaged.find(from), from.size(), to);
     expect("{\"version\":1,\"games\":[" + damaged + "],\"removed\":[]}", ImportError::kMalformed);
   }
-  std::string oversized(300 * 1024, ' ');
+  std::string oversized(ImportStore::kMaxFileBytes + 1, ' ');
   CHECK(storage.WriteDurable("imports.json", playden::Bytes(oversized.begin(), oversized.end())).ok());
   ImportStore big(storage, "imports.json", Ids({}), Clock());
   CHECK(!big.Load().ok() && !big.loaded());
@@ -293,6 +293,38 @@ void UsbDrivesChangePlaces() {
   CHECK(!reloaded.FindRemoved("m2", "playden/import/Celeste"));
 }
 
+// As many imported games as Playden has PS5 titles for (#1408), with as many removed ones remembered: the last one is
+// added and everything loads again; one more is refused and the file stays as it was.
+void HoldsAThousandGames() {
+  TemporaryDirectory directory;
+  playden::Storage storage(directory.path);
+  CHECK(storage.EnsureRootDirectory().ok());
+  const auto id = [](unsigned number) {
+    char text[40];
+    std::snprintf(text, sizeof(text), "00000000-0000-4000-8000-%012u", number);
+    return std::string(text);
+  };
+  std::string games, removed;
+  for (unsigned index = 0; index < 1000; ++index) {
+    const auto name = "A game with a longer name " + std::to_string(index);
+    const auto place = "\",\"volume\":\"usb0\",\"folder\":\"playden/import/" + name;
+    if (index < 999)
+      games += std::string(index ? "," : "") + "{\"id\":\"" + id(index) + "\",\"title\":\"" + name + place +
+               "\",\"program\":\"Binaries/Win64/Game-Win64-Shipping.exe\",\"state\":\"in_place\",\"added_at\":1}";
+    removed += std::string(index ? "," : "") + "{\"id\":\"" + id(5000 + index) + place +
+               " removed\",\"program\":\"Binaries/Win64/Game-Win64-Shipping.exe\"}";
+  }
+  Write(storage, "{\"version\":1,\"games\":[" + games + "],\"removed\":[" + removed + "]}");
+  ImportStore store(storage, "imports.json", Ids({id(999), id(1000)}), Clock());
+  CHECK(store.Load().ok() && store.Games().size() == 999);
+  CHECK(store.Add("usb0", "playden/import/Last", "Last", "Last.exe").ok());
+  const auto file = Text(storage);
+  CHECK(store.Add("usb0", "playden/import/Extra", "Extra", "Extra.exe").error() == ImportError::kBounds);
+  CHECK(Text(storage) == file);
+  ImportStore reloaded(storage, "imports.json", Ids({}), Clock());
+  CHECK(reloaded.Load().ok() && reloaded.Games().size() == 1000 && reloaded.Find(id(999)));
+}
+
 int main() {
   UsbDrivesChangePlaces();
   RandomIdsAreLowerCaseVersionFour();
@@ -301,6 +333,7 @@ int main() {
   InPlaceRemoveAndRestoreFromRemoved();
   CopyTransitionsFollowTheStateTable();
   DamagedFilesAreNotReplaced();
+  HoldsAThousandGames();
   FileIsPrivate();
   std::puts("local_import_store_test passed");
   return 0;
