@@ -19,6 +19,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <set>
 #include <string>
 #include <unistd.h>
 #include <vector>
@@ -669,7 +670,8 @@ void SyncEndToEnd() {
   // the backups, so repeated failed downloads never push real backups out.
   CHECK(outcome.detail.find("(copy kept in cloud-damaged)") != std::string::npos);
   CHECK(std::filesystem::file_size(base / "state/cloud-damaged/prefix/drive_c/users/prospero/Documents/My Games/Cloud Game/slot3.sav") == 5);
-  CHECK(!std::filesystem::exists(base / "state/backup/1800000000/cloud-damaged"));
+  CHECK(!std::filesystem::exists(base / "state/backup/1800000000/cloud-damaged") &&
+        !std::filesystem::exists(base / "state/backup/1800000000-sync/cloud-damaged"));
   cloud.corrupt_downloads = false;
 
   // A download the server refuses: the player reads a short message, the log gets the file and the HTTP status.
@@ -830,13 +832,14 @@ void DamagedCloudCopyDoesNotBlockUploads() {
   cloud.download_status = 200;
 
   // A damaged copy that cannot be kept is not replaced: without the copy the player could not get it back.
-  std::filesystem::remove_all(kept);
-  WriteText(kept, "in the way");
+  const auto routine = base / "state/backup/1800000000-sync/cloud-damaged";  // no choice this time
+  std::filesystem::remove_all(routine);
+  WriteText(routine, "in the way");
   cloud.corrupt_downloads = true;
   auto failed = sync.Apply(session, location, plan, Resolution::kAutomatic, false, cancel);
   CHECK(!failed.ok && failed.message == "Playden could not keep a copy of the Cloud saves it would replace.");
   CHECK(cloud.files.at("%WinMyDocuments%My Games/Cloud Game/slot1.sav").data == Bytes("local progress"));
-  std::filesystem::remove(kept);
+  std::filesystem::remove(routine);
 
   // The upload fails after the damaged copy was kept: the log still names it, as found, not replaced.
   cloud.upload_status = 503;
@@ -844,6 +847,7 @@ void DamagedCloudCopyDoesNotBlockUploads() {
   CHECK(!failed.ok && failed.message == "A Cloud save could not be uploaded. Try again.");
   CHECK(failed.detail.find("; found damaged Cloud copy file=%WinMyDocuments%My Games/Cloud Game/slot1.sav content ") !=
             std::string::npos &&
+        failed.detail.find("(copy kept in backup/1800000000-sync/cloud-damaged)") != std::string::npos &&
         failed.detail.find("replaced") == std::string::npos);
   CHECK(cloud.files.at("%WinMyDocuments%My Games/Cloud Game/slot1.sav").data == Bytes("local progress"));
   cloud.upload_status = 200;
@@ -973,7 +977,7 @@ void LargeCloudSavesSync() {
   }
   cloud.download_cut = false;
   // Neither does one whose local copy can't be backed up.
-  const auto blocked = test.base / "state/backup/1800000000/prefix";
+  const auto blocked = test.base / "state/backup/1800000000-sync/prefix";
   std::filesystem::remove_all(blocked);
   WriteText(blocked, "in the way");
   outcome = apply(check());
@@ -1094,7 +1098,8 @@ void ChangedSavesAreNotReplaced() {
     const auto before = cloud.files.at(folder + name).data;
     outcome = apply(check(), Resolution::kUseLocal);
     CHECK(!outcome.ok && outcome.detail.find("short body=") != std::string::npos);
-    CHECK(cloud.files.at(folder + name).data == before && !std::filesystem::exists(test.Backup("cloud-damaged")));
+    CHECK(cloud.files.at(folder + name).data == before && !std::filesystem::exists(test.Backup("cloud-damaged")) &&
+          !std::filesystem::exists(test.base / "state/backup/1800000000-sync/cloud-damaged"));
     cloud.short_download.clear();
   }
 
@@ -1712,6 +1717,155 @@ void OnlineGameUsesClientSteamStorage() {
   std::filesystem::remove_all(base);
 }
 
+// #1645: every sync that replaces a save keeps a backup, and only the newest few stay. The copies a player's own choice
+// replaced must not be pushed out by the routine syncs of a few short sessions.
+void ChoiceBackupsOutliveRoutineSyncs() {
+  const auto base = std::filesystem::temp_directory_path() / ("playden-cloud-backups-" + std::to_string(::getpid()));
+  std::filesystem::remove_all(base);
+  GameSaveLocation location{kApp, (base / "game").string(), (base / "prefix").string(), (base / "state").string()};
+  std::filesystem::create_directories(location.game_root);
+  const std::string saves = "prefix/drive_c/users/prospero/Documents/My Games/Cloud Game/";
+  const auto slot = base / saves / "slot1.sav";
+  const std::string name = "%WinMyDocuments%My Games/Cloud Game/slot1.sav";
+  const auto backups = base / "state/backup";
+  const StoredSession session{kSteamId, "account", "refresh", "access", {}};
+  const std::atomic<bool> cancel{false};
+  FakeCloud cloud;
+  cloud.files[name] = {Bytes("cloud start"), 1'000, false};
+  std::int64_t clock = 1'800'000'000;
+  auto hooks = cloud.Hooks();
+  hooks.now = [&] { return clock; };
+  CloudSync sync(hooks);
+
+  const auto entries = [&] {
+    std::set<std::string> found;
+    for (const auto& entry : std::filesystem::directory_iterator(backups)) found.insert(entry.path().filename().string());
+    return found;
+  };
+  // The backups with this text as their copy of the slot, from this console or from the Cloud.
+  const auto copies = [&](const std::string& text) {
+    std::size_t found = 0;
+    for (const auto& entry : entries())
+      for (const auto* side : {"", "cloud/"}) found += ReadText(backups / entry / side / saves / "slot1.sav") == text;
+    return found;
+  };
+  int edits = 0;
+  const auto routine = [&](int count) {
+    for (int index = 0; index < count; ++index) {
+      clock += 60;
+      if (++edits % 2) {
+        WriteText(slot, "session " + std::to_string(edits));
+      } else {
+        cloud.files[name] = {Bytes("other device " + std::to_string(edits)), 2'000, false};
+        ++cloud.change;
+      }
+      const auto plan = sync.Check(session, location, cancel);
+      CHECK(plan.status == PlanStatus::kReady);
+      CHECK(sync.Apply(session, location, plan, Resolution::kAutomatic, false, cancel).ok);
+    }
+  };
+  const auto conflict = [&](const std::string& here, const std::string& there) {
+    clock += 60;
+    WriteText(slot, here);
+    cloud.files[name] = {Bytes(there), 3'000, false};
+    ++cloud.change;
+    auto plan = sync.Check(session, location, cancel);
+    CHECK(plan.status == PlanStatus::kConflict);
+    return plan;
+  };
+
+  // Folders an older Playden left don't say what made them: one may hold the saves a choice replaced, so routine syncs
+  // leave them alone. A folder Playden didn't make is the player's.
+  for (int index = 1; index <= 5; ++index)
+    WriteText(backups / std::to_string(1'700'000'000 + index) / saves / "slot1.sav", "older " + std::to_string(index));
+  // Pruning takes the whole of a backup, however deep a save in it is.
+  auto deep = backups / "1700000001";
+  for (int level = 0; level < 20; ++level) deep /= "d";
+  WriteText(deep / "deep.sav", "deep");
+  WriteText(backups / "1 my copy" / "slot1.sav", "by hand");
+
+  // Each choice keeps what it replaced: this console's save, then the Cloud's.
+  CHECK(sync.Apply(session, location, conflict("played offline", "cloud two"), Resolution::kUseCloud, false, cancel).ok);
+  CHECK(sync.Apply(session, location, conflict("played more", "cloud three"), Resolution::kUseLocal, true, cancel).ok);
+  CHECK(copies("played offline") == 1 && copies("cloud three") == 1);
+  routine(8);
+  CHECK(copies("played offline") == 1 && copies("cloud three") == 1);
+  // The two choices took the places of the two oldest folders; the routine syncs took none.
+  CHECK(!entries().contains("1700000001") && !entries().contains("1700000002"));
+  CHECK(copies("older 3") == 1 && copies("older 4") == 1 && copies("older 5") == 1);
+  CHECK(ReadText(backups / "1 my copy/slot1.sav") == "by hand");
+  // Disk use stays bounded: five of each kind, and the player's own folder.
+  CHECK(entries().size() == 11);
+
+  // A choice that fails before it replaced anything is no reason to drop an older choice's backup, however often it is
+  // tried.
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    const auto plan = conflict("refused " + std::to_string(attempt), "cloud refused " + std::to_string(attempt));
+    cloud.upload_status = 403;
+    CHECK(!sync.Apply(session, location, plan, Resolution::kUseLocal, false, cancel).ok);
+    cloud.upload_status = 200;
+  }
+  CHECK(copies("played offline") == 1 && copies("cloud three") == 1 && copies("older 3") == 1);
+  CHECK(copies("cloud refused 5") == 1 && copies("cloud refused 0") == 0);
+  CHECK(entries().size() == 11);
+
+  // Neither is one that only brought a new save down before it failed.
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    const auto fresh = "%WinMyDocuments%My Games/Cloud Game/new" + std::to_string(attempt) + ".sav";
+    cloud.files[fresh] = {Bytes("new"), 3'000, false};
+    const auto plan = conflict("mixed " + std::to_string(attempt), "cloud mixed " + std::to_string(attempt));
+    cloud.upload_status = 403;
+    const auto outcome = sync.Apply(session, location, plan, Resolution::kUseLocal, false, cancel);
+    CHECK(!outcome.ok && outcome.downloaded == 1);
+    cloud.upload_status = 200;
+  }
+  CHECK(copies("played offline") == 1 && copies("cloud three") == 1 && copies("older 3") == 1);
+
+  // Nor a delete that stopped because a save couldn't be backed up.
+  const auto unreadable = base / saves / "new5.sav";
+  std::filesystem::permissions(unreadable, std::filesystem::perms::none);
+  std::string message;
+  for (int attempt = 0; attempt < 6; ++attempt) {
+    clock += 60;
+    CHECK(!sync.RemoveLocal(location, &message) && std::filesystem::exists(slot));
+  }
+  std::filesystem::permissions(unreadable, std::filesystem::perms::owner_all);
+  CHECK(copies("played offline") == 1 && copies("cloud three") == 1 && copies("older 3") == 1);
+  CHECK(entries().size() == 11);
+
+  // A choice that stops part way has replaced a save already: its backup stays like any other choice's.
+  const std::string second = "%WinMyDocuments%My Games/Cloud Game/slot2.sav";
+  cloud.files[second] = {Bytes("second slot"), 3'000, false};
+  auto plan = conflict("half done", "cloud half");
+  cloud.short_download = second;
+  CHECK(!sync.Apply(session, location, plan, Resolution::kUseCloud, false, cancel).ok);
+  cloud.short_download.clear();
+  CHECK(ReadText(slot) == "cloud half");
+  plan = sync.Check(session, location, cancel);
+  clock += 60;
+  CHECK(sync.Apply(session, location, plan, Resolution::kUseCloud, false, cancel).ok);
+  routine(6);
+  CHECK(copies("half done") == 1);
+
+  // Deleting the saves here is the player's own choice too, and its dialog promises a backup.
+  WriteText(slot, "deleted by hand");
+  clock += 60;
+  CHECK(sync.RemoveLocal(location, &message));
+  plan = sync.Check(session, location, cancel);
+  clock += 60;
+  CHECK(sync.Apply(session, location, plan, Resolution::kUseCloud, false, cancel).ok);
+  routine(6);
+  CHECK(copies("deleted by hand") == 1);
+
+  // Newer choices push out the oldest ones, so those are bounded as well.
+  for (int index = 0; index < 5; ++index)
+    CHECK(sync.Apply(session, location, conflict("kept " + std::to_string(index), "cloud kept " + std::to_string(index)),
+                     Resolution::kUseCloud, false, cancel).ok);
+  CHECK(copies("kept 0") == 1 && copies("kept 4") == 1 && copies("played offline") == 0 && copies("deleted by hand") == 0);
+  CHECK(entries().size() == 11);
+  std::filesystem::remove_all(base);
+}
+
 }  // namespace
 
 int main() {
@@ -1732,6 +1886,7 @@ int main() {
   AmbiguousNamesStillSeeTheLocalSave();
   ConflictReasonsMatchWhatApplyDoes();
   QuickCheckAndIndex();
+  ChoiceBackupsOutliveRoutineSyncs();
   OnlineGameUsesClientSteamStorage();
   MissingGameFolder();
   std::puts("steam cloud tests passed");

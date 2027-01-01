@@ -40,7 +40,13 @@ constexpr const char* kBaselineFile = "cloud-baseline.txt";
 constexpr const char* kIndexFile = "cloud-index.txt";
 constexpr const char* kClientIdFile = "cloud-client-id.txt";
 constexpr const char* kBackupFolder = "backup";
-constexpr std::size_t kKeptBackups = 5;
+// One folder per sync that replaced something, named by its Unix time. The suffix marks a sync that needed no choice. A
+// bare time is a backup of the player's own choice (which saves to keep, or deleting them here), or one from before the
+// two were told apart (#1645), which may be either. Each kind keeps its newest few, so routine syncs never push out
+// what a choice replaced.
+constexpr const char* kRoutineBackupSuffix = "-sync";
+constexpr std::size_t kKeptChoiceBackups = 5;
+constexpr std::size_t kKeptRoutineBackups = 5;
 
 std::string Hex(const std::uint8_t* data, std::size_t size) {
   static const char digits[] = "0123456789abcdef";
@@ -395,42 +401,58 @@ std::optional<std::string> TransferUrl(bool https, const std::string& host, cons
   return std::string(https ? "https://" : "http://") + host + path;
 }
 
+// A backup's whole tree, however deep its saves are.
+void RemoveBackup(const std::string& root) {
+  std::vector<std::string> stack = {root}, files, directories;
+  while (!stack.empty()) {
+    const auto current = stack.back();
+    stack.pop_back();
+    directories.push_back(current);
+    if (DIR* directory = opendir(current.c_str())) {
+      while (dirent* entry = readdir(directory)) {
+        const std::string name = entry->d_name;
+        if (name == "." || name == "..") continue;
+        struct stat info {};
+        const auto path = current + "/" + name;
+        (lstat(path.c_str(), &info) == 0 && S_ISDIR(info.st_mode) ? stack : files).push_back(path);
+      }
+      closedir(directory);
+    }
+  }
+  for (const auto& file : files) std::remove(file.c_str());
+  for (auto it = directories.rbegin(); it != directories.rend(); ++it) rmdir(it->c_str());  // deepest first
+}
+
+// Gives up a choice's protected backup when the choice failed before it replaced anything: it is tried again, and its
+// copies must not push out an older choice's.
+void MakeRoutine(std::string* backup_root) {
+  if (std::rename(backup_root->c_str(), (*backup_root + kRoutineBackupSuffix).c_str()) == 0)
+    *backup_root += kRoutineBackupSuffix;
+}
+
+// Removes the oldest backups of each kind. Any other name in the folder is the player's own and stays.
 void PruneBackups(const std::string& state_root) {
-  std::vector<std::string> names;
+  std::vector<std::string> choices, routine;
   const auto folder = state_root + "/" + kBackupFolder;
   if (DIR* directory = opendir(folder.c_str())) {
     while (dirent* entry = readdir(directory)) {
       const std::string name = entry->d_name;
-      if (name != "." && name != "..") names.push_back(name);
+      const auto digits = std::min(name.find_first_not_of("0123456789"), name.size());
+      if (digits == 0) continue;
+      if (digits == name.size()) choices.push_back(name);
+      else if (name.compare(digits, std::string::npos, kRoutineBackupSuffix) == 0) routine.push_back(name);
     }
     closedir(directory);
   }
-  std::sort(names.begin(), names.end());
-  while (names.size() > kKeptBackups) {
-    // Backups are only ever Playden's copies; remove the oldest folder tree.
-    std::vector<std::string> files;
-    GameSaveLocation backup;
-    backup.game_root = folder + "/" + names.front();
-    Enumerate(backup, SaveRoot::kGame, "", true, 0, &files);
-    for (const auto& file : files) std::remove((folder + "/" + names.front() + "/" + file).c_str());
-    std::vector<std::string> stack = {folder + "/" + names.front()};
-    // Remove now-empty folders deepest first.
-    std::vector<std::string> directories;
-    while (!stack.empty()) {
-      const auto current = stack.back();
-      stack.pop_back();
-      directories.push_back(current);
-      if (DIR* directory = opendir(current.c_str())) {
-        while (dirent* entry = readdir(directory)) {
-          const std::string name = entry->d_name;
-          if (name != "." && name != ".." && IsDirectory(current + "/" + name)) stack.push_back(current + "/" + name);
-        }
-        closedir(directory);
-      }
-    }
-    for (auto it = directories.rbegin(); it != directories.rend(); ++it) rmdir(it->c_str());
-    names.erase(names.begin());
-  }
+  const auto prune = [&folder](std::vector<std::string>& names, std::size_t kept) {
+    // By time: a console whose clock was not set made shorter names.
+    std::sort(names.begin(), names.end(), [](const std::string& left, const std::string& right) {
+      return left.size() != right.size() ? left.size() < right.size() : left < right;
+    });
+    for (std::size_t index = 0; index + kept < names.size(); ++index) RemoveBackup(folder + "/" + names[index]);
+  };
+  prune(choices, kKeptChoiceBackups);
+  prune(routine, kKeptRoutineBackups);
 }
 
 std::string Plural(std::size_t count, const char* one, const char* many) {
@@ -987,10 +1009,15 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
   if (remote_changes && plan.requires_account_confirmation && !confirm_account)
     return fail("Confirm this Steam account before Playden changes its Cloud saves.");
 
-  const auto backup_root = location.state_root + "/" + kBackupFolder + "/" +
-                           std::to_string(hooks_.now ? hooks_.now() : std::chrono::duration_cast<std::chrono::seconds>(
-                                              std::chrono::system_clock::now().time_since_epoch()).count());
+  // The whole sync of a choice is the choice's: it shows one result, and its backup is one folder.
+  const bool choice = std::any_of(plan.decisions.begin(), plan.decisions.end(),
+                                  [](const Decision& decision) { return decision.action == Action::kConflict; });
+  auto backup_root = location.state_root + "/" + kBackupFolder + "/" +
+                     std::to_string(hooks_.now ? hooks_.now() : std::chrono::duration_cast<std::chrono::seconds>(
+                                        std::chrono::system_clock::now().time_since_epoch()).count()) +
+                     (choice ? "" : kRoutineBackupSuffix);
   bool backed_up = false;
+  bool replaced = false;  // a save that was here or in the Cloud was replaced or removed, or may have been
   const auto backup = [&](const Decision& decision) {
     const auto source = Absolute(location, decision.local);
     struct stat info {};
@@ -1010,7 +1037,8 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
     std::string text;
     for (const auto& [removed, note] : damaged_copies)
       text += (text.empty() ? "" : "; ") + std::string(!done ? "found" : removed ? "removed" : "replaced") +
-              " damaged Cloud copy " + note;
+              " damaged Cloud copy " + note + " (copy kept in backup/" +
+              backup_root.substr(backup_root.find_last_of('/') + 1) + "/cloud-damaged)";
     return text;
   };
   const auto http = [&](const HttpRequest& request) {
@@ -1207,6 +1235,7 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
         detail = "file=" + decision.remote_name + " write failed errno=" + std::to_string(error);
         return CmError::kProtocol;
       }
+      replaced = replaced || decision.local_fact.present;
       SetModified(target, decision.remote_fact.time);
       ++outcome.downloaded;
       count_bytes(decision.remote_fact.size);
@@ -1223,6 +1252,7 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
         detail = "file=" + decision.remote_name + " remove failed errno=" + std::to_string(error);
         return CmError::kProtocol;
       }
+      replaced = true;
       ++outcome.removed_local;
     }
 
@@ -1248,9 +1278,7 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
               return CmError::kProtocol;
             }
             backed_up = true;
-            damaged_copies.emplace_back(list == &remote_deletes,
-                                        detail + " (copy kept in backup/" +
-                                            backup_root.substr(backup_root.find_last_of('/') + 1) + "/cloud-damaged)");
+            damaged_copies.emplace_back(list == &remote_deletes, detail);
             failure.clear();
             detail.clear();
             continue;
@@ -1369,6 +1397,8 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
                                          : unchanged(decision);
         const bool changed = !canceled && !same;
         if (changed) transferred = false;
+        // Steam may keep the file even when its answer never arrives.
+        replaced = replaced || (transferred && decision.remote_fact.present);
         reply.clear();
         const auto committed = call(kClientCommitFileUpload,
                                     EncodeCommitFileUploadRequest(transferred, location.app_id, decision.local_fact.sha1,
@@ -1386,6 +1416,7 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
         count_bytes(decision.local_fact.size);
       }
       for (const auto& decision : remote_deletes) {
+        replaced = true;
         reply.clear();
         if (call(kClientDeleteFile, EncodeDeleteFileRequest(location.app_id, decision.remote_name, batch->batch_id), &reply,
                  nullptr) != CmError::kNone)
@@ -1408,7 +1439,10 @@ CloudOutcome CloudSync::Apply(const StoredSession& session, const GameSaveLocati
     }
     return CmError::kNone;
   });
-  if (backed_up) PruneBackups(location.state_root);
+  if (backed_up) {
+    if (choice && !replaced) MakeRoutine(&backup_root);
+    PruneBackups(location.state_root);
+  }
   if (result != CmError::kNone) {
     outcome.canceled = canceled || result == CmError::kCanceled;
     // A damaged copy found on the way is still worth the log, even though nothing was confirmed replaced.
@@ -1531,21 +1565,26 @@ bool CloudSync::RemoveLocal(const GameSaveLocation& location, std::string* messa
   }
   const SavePaths paths(SaveMapping{index.rules, {}});
   const auto files = ScanLocal(location, paths, Paths(index.files));
-  const auto backup_root = location.state_root + "/" + kBackupFolder + "/" +
-                           std::to_string(hooks_.now ? hooks_.now() : std::chrono::duration_cast<std::chrono::seconds>(
-                                              std::chrono::system_clock::now().time_since_epoch()).count());
+  auto backup_root = location.state_root + "/" + kBackupFolder + "/" +
+                     std::to_string(hooks_.now ? hooks_.now() : std::chrono::duration_cast<std::chrono::seconds>(
+                                        std::chrono::system_clock::now().time_since_epoch()).count());
   for (const auto& [key, entry] : files) {
     const auto source = Absolute(location, entry.first);
     if (!CopyFileAtomic(source, backup_root + "/" + (entry.first.root == SaveRoot::kGame ? "game/" : "prefix/") +
                                     entry.first.path, {})) {
       *message = "A save could not be backed up, so nothing was deleted.";
+      MakeRoutine(&backup_root);
+      PruneBackups(location.state_root);
       return false;
     }
   }
   std::size_t removed = 0;
   for (const auto& [key, entry] : files)
     if (std::remove(Absolute(location, entry.first).c_str()) == 0) ++removed;
-  if (!files.empty()) PruneBackups(location.state_root);
+  if (!files.empty()) {
+    if (removed == 0) MakeRoutine(&backup_root);
+    PruneBackups(location.state_root);
+  }
   *message = removed == 0 ? "No saves to delete on this console." : Plural(removed, "save deleted", "saves deleted");
   return removed == files.size();
 }
