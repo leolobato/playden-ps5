@@ -746,6 +746,47 @@ int main() {
     WritePe(root / "short.exe", short_raw);
     CHECK(!ProbeGame(root.string(), "short.exe").watcom);
   }
+  {  // Another compiler's program that loads a Watcom library from its folder (Jedi Knight's and GTA's smackw32.dll, #1162).
+    const auto root = fresh();
+    // smackw32.DLL's layout: BEGTEXT, with Watcom's banner at the entry.
+    PeSpec smacker{false, {"WINMM.dll", "KERNEL32.dll"}};
+    smacker.code_section = "BEGTEXT";
+    smacker.text = std::string(0x10, '\x90') + kWatcomEntry;
+    WritePe(root / "SMACKW32.DLL", smacker);
+    WritePe(root / "JediKnight.EXE", {false, {"DDRAW.dll", "smackw32.DLL", "KERNEL32.dll"}});
+    const auto jedi = ProbeGame(root.string(), "JediKnight.EXE");
+    CHECK(jedi.watcom && DefaultsFor(jedi).cpu == "translator");
+    CHECK(DefaultsFor(jedi).summary == "ddraw,watcom graphics=auto");
+    // A program that doesn't load it stays on Native, beside it or in another folder.
+    WritePe(root / "Setup.exe", {false, {"KERNEL32.dll"}});
+    WritePe(root / "bin/Other.exe", {false, {"smackw32.dll"}});
+    CHECK(!ProbeGame(root.string(), "Setup.exe").watcom && !ProbeGame(root.string(), "bin/Other.exe").watcom);
+    // Loaded when first called, or by another library of the folder; two libraries that load each other are read once.
+    PeSpec delayed{false, {"KERNEL32.dll"}};
+    delayed.delay_imports = {"smackw32.dll"};
+    WritePe(root / "Delayed.exe", delayed);
+    WritePe(root / "video.dll", {false, {"engine.dll", "SmackW32.dll"}});
+    WritePe(root / "engine.dll", {false, {"video.dll"}});
+    WritePe(root / "Engine.exe", {false, {"engine.dll"}});
+    CHECK(ProbeGame(root.string(), "Delayed.exe").watcom && ProbeGame(root.string(), "Engine.exe").watcom);
+    PeSpec player{false, {"KERNEL32.dll"}};
+    player.delay_imports = {"smackw32.dll"};
+    WritePe(root / "player.dll", player);
+    WritePe(root / "Player.exe", {false, {"player.dll"}});
+    CHECK(ProbeGame(root.string(), "Player.exe").watcom);
+    WritePe(root / "a/x.dll", {false, {"y.dll"}});
+    WritePe(root / "a/y.dll", {false, {"x.dll"}});
+    WritePe(root / "a/Loop.exe", {false, {"x.dll"}});
+    CHECK(!ProbeGame(root.string(), "a/Loop.exe").watcom);
+    // Not a 64-bit program, nor a 64-bit library, which a 32-bit program can't load.
+    WritePe(root / "x64.exe", {true, {"smackw32.dll"}});
+    CHECK(!ProbeGame(root.string(), "x64.exe").watcom);
+    PeSpec wide = smacker;
+    wide.pe64 = true;
+    WritePe(root / "b/smackw32.dll", wide);
+    WritePe(root / "b/Game.exe", {false, {"smackw32.dll"}});
+    CHECK(!ProbeGame(root.string(), "b/Game.exe").watcom);
+  }
   {  // Godot and Source.
     const auto root = fresh();
     WritePe(root / "win/garagerally.exe", {true, {"KERNEL32.dll"}, false, false, "vulkan-1.dll"});
@@ -1178,6 +1219,17 @@ int main() {
     // It takes "unknown"'s revision 5 once (no launcher in front of it, no Ren'Py, MonoGame, ScummVM or FNA), and nothing else.
     CHECK(RefreshRecipeDefaults(root.string(), kit, &plain) && !plain.defaults.count("cpu") && plain.defaults_revision == 5);
     CHECK(!RefreshRecipeDefaults(root.string(), kit, &plain));
+    // Grand Theft Auto as its reports have it: Microsoft's program in WINO, importing the Watcom library beside it (#1162).
+    PeSpec smacker{false, {"KERNEL32.dll"}};
+    smacker.code_section = "BEGTEXT";
+    WritePe(root / "WINO/smackw32.dll", smacker);
+    WritePe(root / "WINO/Grand Theft Auto.exe", {false, {"mss32.dll", "smackw32.DLL"}});
+    auto gta = plain;
+    gta.launch_entries.front().executable = "WINO/Grand Theft Auto.exe";
+    gta.detected = "unknown graphics=dxvk";
+    gta.graphics = "dxvk";
+    CHECK(RefreshRecipeDefaults(root.string(), kit, &gta) && gta.defaults.at("cpu") == "translator");
+    CHECK(gta.detected == "watcom graphics=dxvk" && !RefreshRecipeDefaults(root.string(), kit, &gta));
     auto x64 = plain;
     x64.launch_entries.front().executable = "falloutwHR.exe";
     x64.architecture = "pe64";

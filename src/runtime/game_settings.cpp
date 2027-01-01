@@ -4028,9 +4028,10 @@ std::optional<std::string> ProgramInsteadOfSteamDefault(const GameRecipe& recipe
 
 namespace {
 
-// A 32-bit program linked by Watcom gets Translator from DefaultsFor, but only recipes set up since then have it: one
-// set up before keeps Native and crashes at start (Fallout). Only "cpu" is added, so the engine's other defaults stay
-// as they were set up. The program's PE headers are read on each Play while the recipe has neither the default nor the fact.
+// A 32-bit program that runs Watcom's runtime gets Translator from DefaultsFor, but only recipes set up since then have
+// it: one set up before keeps Native and crashes at start (Fallout; Jedi Knight, whose smackw32.DLL is Watcom's, #1162).
+// Only "cpu" is added, so the engine's other defaults stay as they were set up. The PE headers of the program and of the
+// libraries it loads from its folder are read on each Play while the recipe has neither the default nor the fact.
 bool MayNeedWatcomTranslator(const GameRecipe& recipe) {
   return recipe.architecture == "pe32" && !recipe.defaults.count("cpu") && !SummaryHasFact(recipe.detected, "watcom");
 }

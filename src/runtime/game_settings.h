@@ -749,8 +749,8 @@ bool IsGeneratedRecipeId(std::string_view id);
 // program's files: arguments, graphics and what those imply. Its id, version and programs stay, and what the player
 // changed is kept apart from the recipe, so it still wins. False when nothing changed, also when the program can't be
 // read now (a drive not plugged in): the next Play tries again. A 32-bit recipe set up before Watcom programs got
-// Translator takes only that default when its program is one (WatcomProgram). A recipe whose first program is a Unity
-// bootstrap beside the player (UnityGameProgram) starts the player instead, and one whose first program is a Source
+// Translator takes only that default when its program is one or loads a Watcom library (WatcomProgram). A recipe whose
+// first program is a Unity bootstrap beside the player (UnityGameProgram) starts the player instead, and one whose first program is a Source
 // game's 32-bit program beside <stem>_win64.exe (SourceGameProgram) starts that one. One whose first program is Steam's
 // and now only starts the game is made again, as a new setup makes it, when that finds the game's own program. An
 // Unreal recipe set up before DefaultsRevision 1 is read again only when its program sat beside an "engine" folder that

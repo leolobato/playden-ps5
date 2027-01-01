@@ -73,7 +73,9 @@ struct GameProbe {
   // #1526), and one that does may leave Direct3D 11 out (Mark of the Deep plays on -dx12). The packages don't say which,
   // so the game picks. False when the packages can't tell.
   bool unreal_sm5_only = false;
-  bool watcom = false;   // a 32-bit program linked by Watcom, whose runtime reloads FS
+  // A 32-bit program linked by Watcom, or loading a library of its folder that is (smackw32.dll): Watcom's runtime
+  // reloads FS.
+  bool watcom = false;
   // The program imports a Qt web view (Qt5WebKit, QtWebEngine): with nothing it draws itself, a launcher showing a
   // web page in front of the game (Aspyr's, which starts the game as a child process).
   bool web_view = false;
@@ -224,7 +226,8 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
 // changes: their saved recipes then take the new defaults on the next Play or kit update, without a Recreate bottle.
 // An engine not listed is 0. `engine` may be a GameDefaults::summary, whose first word is the engine.
 int DefaultsRevision(std::string_view engine);
-// Whether the program at `path` is a 32-bit one linked by Watcom (as ProbeGame's watcom), from its PE headers, without the rest of ProbeGame.
+// Whether the program at `path` is a 32-bit one that runs Watcom's runtime (as ProbeGame's watcom), from its PE headers and
+// those of the libraries it loads from its folder, without the rest of ProbeGame.
 bool WatcomProgram(const std::string& path);
 // Whether the program at `executable` (relative to install_root) is a GoldSrc engine's (Half-Life and the games built
 // on it): it sits beside hw.dll and a valve folder, as ProbeGame's goldsrc.

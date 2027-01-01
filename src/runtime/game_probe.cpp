@@ -453,6 +453,36 @@ std::vector<std::string> SteamDrmLibraries(const fs::path& root, const std::stri
   return found;
 }
 
+// Whether a program is a 32-bit one that runs Watcom's runtime: linked by Watcom itself, or loading a library of its own
+// folder that is, directly or through another one there. Each library brings its own copy of the runtime, which reloads
+// FS for the whole thread: JediKnight.EXE is Microsoft's, but the smackw32.DLL it imports is Watcom's (#1162). Only
+// headers and import tables are read.
+bool RunsWatcomRuntime(const fs::path& folder, const PeFacts& program) {
+  if (!program.valid || program.pe64) return false;
+  if (program.watcom) return true;
+  std::map<std::string, std::string> libraries;  // lower case -> as spelled on disk; taken out once wanted
+  for (const auto& [name, directory] : Entries(folder))
+    if (!directory && EndsWith(Lower(name), ".dll")) libraries.emplace(Lower(name), name);
+  std::vector<std::string> wanted;
+  const auto want = [&](const PeFacts& facts) {
+    for (const auto* list : {&facts.imports, &facts.delay_imports})
+      for (const auto& name : *list)
+        if (const auto found = libraries.find(name); found != libraries.end()) {
+          wanted.push_back(std::move(found->second));
+          libraries.erase(found);
+        }
+  };
+  want(program);
+  while (!wanted.empty()) {
+    const auto library = ReadPe((folder / wanted.back()).string(), true);
+    wanted.pop_back();
+    if (!library.valid || library.pe64) continue;
+    if (library.watcom) return true;
+    want(library);
+  }
+  return false;
+}
+
 // Unreal's own tools beside the game in <Project>/Binaries/Win64: never the game. Its build tools neither (#934).
 constexpr const char* kUnrealToolWords[] = {"crashreport", "cefsubprocess", "epicwebhelper", "-cmd.exe",
                                             "unreallightmass", "swarmagent", "shadercompileworker"};
@@ -1174,7 +1204,7 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
   probe.shared_section = program.unaligned_shared;
   probe.x64 = program.pe64;
   probe.console_program = program.console_program;
-  probe.watcom = program.watcom && !program.pe64;
+  probe.watcom = !program.pe64 && RunsWatcomRuntime(root / folder, ReadPe((root / executable).string(), true));
   for (const auto* list : {&program.imports, &program.delay_imports})
     for (const auto& name : *list)
       if (name.rfind("qt5webkit", 0) == 0 || name.rfind("qt5webengine", 0) == 0 || name.rfind("qt6webengine", 0) == 0)
@@ -1303,8 +1333,7 @@ std::string GoldSrcControllerLayout() {
 }
 
 bool WatcomProgram(const std::string& path) {
-  const auto pe = ReadPe(path);
-  return pe.valid && pe.watcom && !pe.pe64;
+  return RunsWatcomRuntime(fs::path(path).parent_path(), ReadPe(path, true));
 }
 
 int DefaultsRevision(std::string_view engine) {
@@ -1440,8 +1469,8 @@ GameDefaults DefaultsFor(const GameProbe& probe, const RuntimeAbilities& runtime
     out.graphics = "dxvk";
   }
   // Watcom's runtime saves and reloads FS (push fs / pop fs around its allocator). On the native WoW64 CPU the
-  // reloaded selector's base is not the thread's TEB, and the next FS access faults (Fallout, at its start); the
-  // translator keeps FS on the TEB.
+  // reloaded selector's base is not the thread's TEB, and the next FS access faults (Fallout, at its start; Jedi Knight,
+  // at its smackw32.DLL's); the translator keeps FS on the TEB.
   if (probe.watcom) out.cpu = "translator";
   out.steam_ceg = probe.steam_ceg;
   if (out.refusal.empty() && !soft.empty()) {
