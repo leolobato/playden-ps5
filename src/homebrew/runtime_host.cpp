@@ -4818,9 +4818,36 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     const bool names_launcher = published.find("\\" + launcher + "\n") != std::string::npos;
     return names_launcher != EpicSignIn(c, record, {});
   }();
+  // A game under a settings-only community recipe that leaves Direct3D 12 or its video decoding to Playden, published
+  // before Playden changed those for the game (ApplyGameDefaults). The bottle's files follow at Play (Direct3D12Step), so the
+  // profile has to as well (#1560).
+  const bool video_candidate = [&] {
+    if (!usual || refresh_player_preset || !applied || !applied_is_community ||
+        !rt::DecodesVideoToSystemMemory(GameOf(record).steam_app().value_or(0)))
+      return false;
+    const auto inherits = [&](const char* id) { return !saved.overrides.count(id); };
+    const auto value = [&](const char* id) {
+      const auto row = applied->defaults.find(id);
+      return row == applied->defaults.end() ? std::string() : row->second;
+    };
+    const bool wants_video = inherits("environment") && value("environment") == rt::kSystemMemoryVideo;
+    const bool wants_wine = inherits("d3d12") && value("d3d12") != "vkd3d-proton";
+    if (!wants_video && !wants_wine) return false;
+    std::string published;
+    const auto path = HostPath(record.data_root) / "library/profiles" / (record.default_profile_id + ".profile");
+    if (const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC); fd >= 0) {
+      char chunk[4096];
+      for (ssize_t count; (count = ::read(fd, chunk, sizeof(chunk))) > 0;)
+        published.append(chunk, static_cast<std::size_t>(count));
+      close(fd);
+    }
+    if (published.empty()) return false;
+    return (wants_video && published.find(std::string("env = ") + rt::kSystemMemoryVideo + "\n") == std::string::npos) ||
+           (wants_wine && published.find("d3d12core=n") != std::string::npos);
+  }();
   const bool refresh_recipe = usual && !refresh_player_preset && c.kit && applied && saved.revision == record.settings_revision &&
                               ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate)) ||
-                               publisher_program_candidate || drm_candidate || epic_candidate);
+                               publisher_program_candidate || drm_candidate || epic_candidate || video_candidate);
   bool refresh_armed = false;
   bool refresh_steps_ran = false;
   // A refusal while switching is the switch not finishing: the game plays on with its applied recipe.
@@ -6459,7 +6486,7 @@ const rt::GameRecipe* RuntimeHost::GenerateRecipeForPrepare(Composition& c, cons
       if (GameOf(request).store != Store::kSteam) permissive.game = GameOf(request);
       permissive.name = request.title_name;
       permissive.defaults["steam_features"] = "emulate";
-      rt::ApplyGameSteamFeatures(&permissive);
+      rt::ApplyGameDefaults(&permissive);
     }
     draft = std::move(permissive);
     Log("prepare refused app=" + std::to_string(request.runtime_number) + " soft=" + std::to_string(soft) +
@@ -6499,7 +6526,7 @@ void RuntimeHost::RefreshGeneratedRecipeDefaults(Composition& c, const rt::Runti
     if (candidate.id != record.recipe_id || !rt::RecipeForGame(candidate, record)) continue;
     auto refreshed = candidate;
     bool changed = rt::RefreshRecipeDefaults(HostPath(record.install_path).string(), kit, &refreshed);
-    changed = rt::ApplyGameSteamFeatures(&refreshed) || changed;
+    changed = rt::ApplyGameDefaults(&refreshed) || changed;
     // A game whose shipped recipe keeps its SteamStub program (keep_steam_stub) starts only with Valve's client: an
     // install set up before that recipe shipped takes Online as its default once, as a new install does. A value the
     // player chose stays.
@@ -6572,7 +6599,7 @@ void RuntimeHost::LoadGeneratedRecipes(Composition& c) {
       continue;
     }
     // One kept beside a community recipe isn't refreshed at Play: a settings-only recipe takes its Steam features from it.
-    if (!applied) rt::ApplyGameSteamFeatures(&recipe);
+    if (!applied) rt::ApplyGameDefaults(&recipe);
     c.recipes.push_back(std::move(recipe));
   }
   // The registry values community recipes left in bottles, for the cache's garbage collection. A later build's game
@@ -6634,7 +6661,7 @@ void RuntimeHost::PublishRecipes(const Composition& c) {
     if (rt::IsGeneratedRecipeId(recipe.id)) {
       generated.push_back(recipe);
       // Game settings shows the value the next Play takes, so a player who picks the earlier one has it saved.
-      rt::ApplyGameSteamFeatures(&generated.back());
+      rt::ApplyGameDefaults(&generated.back());
     }
   Publish([&](RuntimeSnapshot& s) { s.generated_recipes = std::move(generated); });
 }

@@ -761,11 +761,16 @@ bool IsGeneratedRecipeId(std::string_view id);
 // #1232), MonoGame's when detected as MonoGame DesktopGL (Stardew Valley, #1224; Quaver, #1607), ScummVM's when it is
 // scummvm.exe (#440), or XNA's when it is a .NET program beside FNA.dll (Amorous, #1564).
 bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilities& kit, GameRecipe* recipe);
-// A generated recipe for a game that is known not to work right with Offline emulation takes the Steam features value it
-// needs as its default (Quantum Break, #1211). A new setup calls it, and so does each Play for a game set up before. It
-// replaces only Offline emulation, never Online (Steam CEG), and what the player chose is kept apart from the recipe, so
-// it still wins. Steam games only. False when nothing changed.
-bool ApplyGameSteamFeatures(GameRecipe* recipe);
+// A generated recipe for a game that is known not to work right with the defaults its files give takes the ones it needs.
+// A new setup calls it, and so does each Play for a game set up before. What the player chose is kept apart from the
+// recipe, so it still wins. Steam games only. False when nothing changed.
+// - Steam features (Quantum Break, #1211): replaces only Offline emulation, never Online (Steam CEG).
+// - Videos decoded to system memory (Drunken Goddess Reflux, #1560): an Unreal 5 game that draws with Direct3D 11.
+bool ApplyGameDefaults(GameRecipe* recipe);
+// The Environment variables entry that decodes videos to system memory (prospero-win 0486).
+inline constexpr const char* kSystemMemoryVideo = "PW_MEDIA_NO_D3D11=1";
+// The Steam games that take it from ApplyGameDefaults.
+bool DecodesVideoToSystemMemory(std::uint32_t steam_app);
 // Sets each launch entry's working folder to its spelling on disk under install_root. Windows ignores case, so Steam
 // and recipes made on it may name System/ as "system" (Unreal Tournament, #844); the console's disk doesn't. A folder
 // that isn't there is left as named. True when an entry changed.

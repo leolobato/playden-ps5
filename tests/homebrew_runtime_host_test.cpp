@@ -8137,6 +8137,98 @@ void HalfLife2MovesToEmulator() {
   }
 }
 
+// Drunken Goddess Reflux's videos were solid green on the defaults of an earlier Playden (#1560). A game set up with
+// those takes the new ones at its next Play, without a new setup or a revision bump; Environment variables the player
+// typed stay.
+void DrunkenGoddessVideosLeaveDirect3D12() {
+  std::string pe(0x80 + 26, '\0');
+  pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+  pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+  for (const bool player_chose : {false, true}) {
+    Fixture fixture;
+    auto config = fixture.Config();
+    config.steamworks_dir = (fs::path(g_runtime_dir) / "steamworks").string();
+    config.host_namespace_prefix = fixture.root;
+    config.session_data_root = fixture.root / "data";
+    config.package_paths.console_data_root = "/data";
+    config.package_paths.host_data_root = fixture.root / "data";
+    config.package_operations.hash_file = HashArtifactFile;
+    config.package_operations.hash_bytes = HashArtifactBytes;
+    config.package_operations.free_space_unverifiable = true;
+    config.package_operations.validate_bottle = [](const fs::path& bottle) {
+      return fs::is_regular_file(bottle / "system.reg") && fs::is_regular_file(bottle / "user.reg");
+    };
+    auto kit = SyntheticKit(fixture.root / "kit");
+    kit.capabilities.push_back(playden::runtime::kKitOpenGLZink);  // the profile's [debug] env lines
+    kit.capabilities.push_back(playden::runtime::kKitVkd3dProton);  // so a recipe asking for it would get it
+    std::sort(kit.capabilities.begin(), kit.capabilities.end());
+    config.admit_kit = [&kit](std::string*) { return std::optional<RuntimeKit>(kit); };
+    unsigned uuids = 0;
+    config.uuid = [&uuids]() -> std::optional<std::string> {
+      char id[37];
+      std::snprintf(id, sizeof(id), "00000000-0000-4000-8000-%012u", ++uuids);
+      return std::string(id);
+    };
+    config.unix_time = [] { return std::int64_t{1760000000}; };
+    config.launch_title = [](const std::string&, const std::vector<std::string>&) { return TitleResult{true, 0, "launch"}; };
+    GameSettingsRecord saved;
+    saved.revision = 1;
+    const std::map<std::string, std::string> player =
+        player_chose ? std::map<std::string, std::string>{{"environment", "DXVK_HUD=fps"}} : std::map<std::string, std::string>{};
+    // The profile of the earlier Playden: vkd3d-proton and no variable.
+    saved.overrides = {{"d3d12", "vkd3d-proton"}, {"environment", ""}};
+    config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+    const auto game = fixture.root / "data/homebrew/FAKE77031/games/4150720";
+    Write(game / "Goddess.exe", pe, 0644);
+    CHECK(chmod(game.c_str(), 0777) == 0);
+    RuntimePrepareRequest request{4150720, "/data/homebrew/FAKE77031/games/4150720", "internal", "Drunken Goddess Reflux"};
+    request.launches = {{"", "", "Goddess.exe", "", ""}};
+    const auto start = [&](RuntimeHost& host) {
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+    };
+    {
+      RuntimeHost host(config);
+      start(host);
+      host.Prepare(request);
+      const auto done = WaitFor(host, [](const RuntimeSnapshot& s) {
+        return !s.preparing_app && (s.refusals.count(4150720) || (!s.installs.empty() && s.installs[0].state == PreparationState::kReady));
+      }, 60);
+      if (done.refusals.count(4150720)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4150720).c_str());
+      CHECK(!done.refusals.count(4150720) && done.installs.size() == 1);
+      host.Shutdown();
+    }
+    const auto profile = fixture.root / "data/playden/games/steam-4150720/library/profiles/playden-steam-4150720.profile";
+    CHECK(Read(profile).find("PW_MEDIA_NO_D3D11") == std::string::npos && Read(profile).find("d3d12core=n") != std::string::npos);
+    saved.overrides = player;
+    // Its recipe as the earlier Playden left it, read from the real program's files.
+    const auto recipe_file = fixture.root / "data/runtime-state/recipe-steam-4150720-auto.json";
+    GameRecipe earlier;
+    std::string reason;
+    CHECK(ParseGameRecipe(Read(recipe_file), &earlier, &reason));
+    earlier.detected = "unreal5,dx11-12 graphics=dxvk";
+    earlier.defaults_revision = DefaultsRevision(earlier.detected);
+    earlier.defaults["d3d12"] = "vkd3d-proton";
+    Write(recipe_file, SerializeGameRecipe(earlier), 0600);
+    RuntimeHost host(config);
+    start(host);
+    // Game settings shows the new defaults before the first Play.
+    const auto shown = host.Snapshot().generated_recipes;
+    CHECK(shown.size() == 1 && shown[0].defaults.count("environment") &&
+          shown[0].defaults.at("environment") == "PW_MEDIA_NO_D3D11=1" && !shown[0].defaults.count("d3d12"));
+    host.Play(4150720);
+    const auto played = WaitFor(host, [](const RuntimeSnapshot& s) { return s.handoff_ready || s.play_refusals.count(4150720); }, 30);
+    if (played.play_refusals.count(4150720)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4150720).c_str());
+    CHECK(played.handoff_ready);
+    CHECK((Read(profile).find("\nenv = PW_MEDIA_NO_D3D11=1\n") != std::string::npos) == !player_chose);
+    CHECK(Read(profile).find("d3d12core") == std::string::npos);
+    const auto kept = Read(recipe_file);
+    CHECK(kept.find(R"("environment":"PW_MEDIA_NO_D3D11=1")") != std::string::npos && kept.find("vkd3d-proton") == std::string::npos);
+    CHECK(host.Snapshot().installs[0].settings_revision == 1);
+    host.Shutdown();
+  }
+}
+
 // Quantum Break starts on its own Steam library, answered by the emulator (#1211): a new setup, and a copy set up before, whose saved recipe says
 // Offline emulation, at its next Play or when Steam's update of it is set up. No Recreate bottle, and the saves stay. A
 // player who chose Offline emulation or Game's own files keeps it.
@@ -12189,6 +12281,85 @@ void QuantumBreakMovesUnderSettingsOnlyRecipe() {
     if (played.play_refusals.count(474960)) std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(474960).c_str());
     CHECK(!played.play_refusals.count(474960));
     CHECK(Read(game / "dx11/steam_api64.dll") == (names_features ? emulator : own_api));
+    host.Shutdown();
+  }
+}
+
+// Drunken Goddess Reflux under a settings-only community recipe that says nothing about its videos, published by an
+// earlier Playden: the profile follows Playden's new defaults at the next Play, as the bottle's Direct3D 12 files do
+// (#1560). Environment variables the recipe sets stay.
+void DrunkenGoddessVideosUnderSettingsOnlyRecipe() {
+  for (const bool names_environment : {false, true}) {
+    Fixture fixture;
+    auto kit = SyntheticKit(fixture.root / "kit", "native", "kit-1", 'a', "runtime", "f729534-kit-0.12");
+    kit.capabilities.push_back(playden::runtime::kKitOpenGLZink);
+    kit.capabilities.push_back(playden::runtime::kKitVkd3dProton);
+    std::sort(kit.capabilities.begin(), kit.capabilities.end());
+    unsigned uuids = 0;
+    std::int64_t now = 1760000000;
+    auto config = CommunityConfig(fixture, kit, &uuids, &now);
+    config.launch_title = [](const std::string&, const std::vector<std::string>&) { return TitleResult{true, 0, "launch"}; };
+    RecipeCache cache;
+    cache.Wire(config);
+    const auto revision = cache.Add(
+        std::string("{\"recipe_id\": \"community-steam-4150720-fast\", \"recipe_version\": 1,"
+                    " \"game\": {\"store\": \"steam\", \"key\": \"4150720\", \"name\": \"Drunken Goddess Reflux\"},"
+                    " \"name\": \"Drunken Goddess Reflux\", \"defaults\": {\"resolution\": \"1280x720\"") +
+        (names_environment ? ", \"environment\": \"RADV_DEBUG=nofastclears\"" : "") +
+        "}, \"community\": {\"format_version\": 2, \"title\": \"Fast\", \"status\": \"works\", \"author\": \"Ana\"}}");
+    GameSettingsRecord saved;
+    ChooseCommunityRecipe(&saved, "community-steam-4150720-fast", revision);
+    // The profile of the earlier Playden: vkd3d-proton, and no variable unless the recipe has one.
+    saved.overrides["d3d12"] = "vkd3d-proton";
+    if (!names_environment) saved.overrides["environment"] = "";
+    config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+    std::string pe(0x80 + 26, '\0');
+    pe[0] = 'M'; pe[1] = 'Z'; pe[0x3c] = 0x40; pe[0x40] = 'P'; pe[0x41] = 'E';
+    pe[0x44] = 0x64; pe[0x45] = static_cast<char>(0x86); pe[0x40 + 24] = 0x0b; pe[0x40 + 25] = 0x02;
+    const auto game = fixture.root / "data/homebrew/FAKE77031/games/4150720";
+    Write(game / "Goddess.exe", pe, 0644);
+    CHECK(chmod(game.c_str(), 0777) == 0);
+    RuntimePrepareRequest request{4150720, "/data/homebrew/FAKE77031/games/4150720", "internal", "Drunken Goddess Reflux"};
+    request.launches = {{"", "", "Goddess.exe", "", ""}};
+    const auto start = [&](RuntimeHost& host) {
+      CHECK(host.Start());
+      CHECK(WaitFor(host, Started).kit_available);
+    };
+    {
+      RuntimeHost host(config);
+      start(host);
+      host.Prepare(request);
+      const auto done = WaitFor(host, [](const RuntimeSnapshot& s) { return s.prepares_handled == 1 && !s.preparing_app; }, 60);
+      if (done.refusals.count(4150720)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(4150720).c_str());
+      CHECK(!done.refusals.count(4150720) && done.installs[0].recipe_id == "community-steam-4150720-fast");
+      host.Shutdown();
+    }
+    const auto profile = fixture.root / "data/playden/games/steam-4150720/library/profiles/playden-steam-4150720.profile";
+    CHECK(Read(profile).find("PW_MEDIA_NO_D3D11") == std::string::npos && Read(profile).find("d3d12core=n") != std::string::npos);
+    saved.overrides.erase("d3d12");
+    saved.overrides.erase("environment");
+    const auto recipe_file = fixture.root / "data/runtime-state/recipe-steam-4150720-auto.json";
+    GameRecipe earlier;
+    std::string reason;
+    CHECK(ParseGameRecipe(Read(recipe_file), &earlier, &reason));
+    earlier.detected = "unreal5,dx11-12 graphics=dxvk";
+    earlier.defaults_revision = DefaultsRevision(earlier.detected);
+    earlier.defaults["d3d12"] = "vkd3d-proton";
+    Write(recipe_file, SerializeGameRecipe(earlier), 0600);
+    RuntimeHost host(config);
+    start(host);
+    for (std::uint64_t play = 1; play <= 2; ++play) {
+      host.Play(4150720);
+      const auto played = WaitFor(host, [&](const RuntimeSnapshot& s) { return s.plays_handled == play; }, 30);
+      if (play == 1 && played.play_refusals.count(4150720))
+        std::fprintf(stderr, "Play refused: %s\n", played.play_refusals.at(4150720).c_str());
+      CHECK(play != 1 || !played.play_refusals.count(4150720));
+      const auto text = Read(profile);
+      CHECK((text.find("\nenv = PW_MEDIA_NO_D3D11=1\n") != std::string::npos) == !names_environment);
+      CHECK((text.find("\nenv = RADV_DEBUG=nofastclears\n") != std::string::npos) == names_environment);
+      CHECK(text.find("d3d12core") == std::string::npos);
+      CHECK(host.Snapshot().installs[0].recipe_id == "community-steam-4150720-fast");
+    }
     host.Shutdown();
   }
 }
@@ -16764,8 +16935,10 @@ int main(int argc, char** argv) {
   ShippedRecipeEditReachesPreparedGame();
   HalfLife2MovesToEmulator();
   QuantumBreakMovesToItsOwnSteamLibrary();
+  DrunkenGoddessVideosLeaveDirect3D12();
   QuantumBreakMoveInterrupted();
   QuantumBreakMovesUnderSettingsOnlyRecipe();
+  DrunkenGoddessVideosUnderSettingsOnlyRecipe();
   UnchartedSavedGpuIdFollowsRuntime(true);
   UnchartedSavedGpuIdFollowsRuntime(false);
   UnchartedSavedGpuIdFollowsPublishedConfig();

@@ -4557,10 +4557,10 @@ int main(int argc, char** argv) {
     CHECK(generated.id == GeneratedRecipeId(4242) && IsGeneratedRecipeId(generated.id) && !IsGeneratedRecipeId(hl2.id));
     {  // Quantum Break shows a pirate's eye patch with Offline emulation (#1211): it starts on its own Steam library,
        // still answered by the emulator, and the player can choose another value. Any other game keeps the emulator's.
-      CHECK(generated.defaults.at("steam_features") == "emulate" && !ApplyGameSteamFeatures(&generated));
+      CHECK(generated.defaults.at("steam_features") == "emulate" && !ApplyGameDefaults(&generated));
       GameRecipe quantum;
       CHECK(GenerateGameRecipe(474960, "Quantum Break", launches, game_root.string(), &quantum, &reason));
-      CHECK(quantum.defaults.at("steam_features") == "steamclient" && !ApplyGameSteamFeatures(&quantum));
+      CHECK(quantum.defaults.at("steam_features") == "steamclient" && !ApplyGameDefaults(&quantum));
       EffectiveSettings untouched, chosen;
       SettingsError why;
       CHECK(BuildEffectiveSettings(quantum, nullptr, {}, KitCapabilities{}, &untouched, &why));
@@ -4575,9 +4575,9 @@ int main(int argc, char** argv) {
       // One set up before takes it once; Online stays, and so does the same number in another store.
       auto earlier = quantum;
       earlier.defaults["steam_features"] = "emulate";
-      CHECK(ApplyGameSteamFeatures(&earlier) && earlier.defaults == quantum.defaults);
+      CHECK(ApplyGameDefaults(&earlier) && earlier.defaults == quantum.defaults);
       earlier.defaults["steam_features"] = "online";
-      CHECK(!ApplyGameSteamFeatures(&earlier) && earlier.defaults.at("steam_features") == "online");
+      CHECK(!ApplyGameDefaults(&earlier) && earlier.defaults.at("steam_features") == "online");
       GameRecipe other_store;
       CHECK(GenerateGameRecipe(playden::GameId::Gog(474960), 0xF0000001u, "Example", launches, game_root.string(), &other_store, &reason));
       CHECK(other_store.defaults.at("steam_features") == "emulate");

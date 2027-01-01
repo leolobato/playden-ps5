@@ -4010,7 +4010,7 @@ bool GenerateGameRecipe(const GameId& game, std::uint32_t runtime_number, const 
                                       : "The game's program " + first_missing + " is missing; verify the download.",
                 true);
   }
-  ApplyGameSteamFeatures(&out);
+  ApplyGameDefaults(&out);
   // Round trip so a generated recipe obeys the same rules as a shipped one.
   GameRecipe checked;
   std::string why;
@@ -4149,16 +4149,48 @@ std::string MoveToSourceWin64(const std::string& install_root, const KitCapabili
 }
 }  // namespace
 
-bool ApplyGameSteamFeatures(GameRecipe* recipe) {
+namespace {
+bool ApplyGameSteamFeatures(std::uint32_t steam_app, GameRecipe* recipe) {
   // Quantum Break puts a pirate's eye patch on its hero when steam_api64.dll isn't the one it shipped with. Not Game's own
   // files: with no Steam account to name its save folder, the game saves elsewhere and doesn't find earlier saves.
   static const std::map<std::uint32_t, const char*> games = {{474960, "steamclient"}};
-  if (!IsGeneratedRecipeId(recipe->id)) return false;
-  const auto found = games.find(RecipeGame(*recipe).steam_app().value_or(0));
+  const auto found = games.find(steam_app);
   const auto features = recipe->defaults.find("steam_features");
   if (found == games.end() || features == recipe->defaults.end() || features->second != "emulate") return false;
   features->second = found->second;
   return true;
+}
+
+bool ApplyGameVideoDecoding(std::uint32_t steam_app, GameRecipe* recipe) {
+  // Drunken Goddess Reflux draws with Direct3D 11, and Unreal's video player then shares the decoder's textures between
+  // two Direct3D 11 devices. DXVK can't share textures on the PS5, so every video was solid green. With the variable
+  // the decoder hands out frames in system memory (prospero-win 0486). It is ignored once vkd3d-proton's d3d12core.dll
+  // is loaded, which Unreal does while it looks for a renderer, so Direct3D 12 stays Wine's. Not for every Unreal 5
+  // game cooked with Shader Model 5 only: one whose project leaves Direct3D 11 out needs vkd3d-proton.
+  // One an update moved to Direct3D 12 (Shader Model 6) needs the decoder's textures.
+  if (!DecodesVideoToSystemMemory(steam_app) || recipe->detected.rfind("unreal5", 0) != 0 || SummaryHasFact(recipe->detected, "dx12"))
+    return false;
+  bool changed = recipe->defaults.emplace("environment", kSystemMemoryVideo).second;
+  if (const auto d3d12 = recipe->defaults.find("d3d12"); d3d12 != recipe->defaults.end() && d3d12->second == "vkd3d-proton") {
+    recipe->defaults.erase(d3d12);
+    changed = true;
+  }
+  // The summary says which renderer the game starts on (DefaultsFor).
+  if (SummaryHasFact(recipe->detected, "dx11-12")) {
+    recipe->detected.replace(recipe->detected.find(",dx11-12"), 8, ",dx11");
+    changed = true;
+  }
+  return changed;
+}
+}  // namespace
+
+bool DecodesVideoToSystemMemory(std::uint32_t steam_app) { return steam_app == 4150720; }
+
+bool ApplyGameDefaults(GameRecipe* recipe) {
+  if (!IsGeneratedRecipeId(recipe->id)) return false;
+  const auto steam_app = RecipeGame(*recipe).steam_app().value_or(0);
+  const bool features = ApplyGameSteamFeatures(steam_app, recipe);
+  return ApplyGameVideoDecoding(steam_app, recipe) || features;
 }
 
 bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilities& kit, GameRecipe* recipe) {
