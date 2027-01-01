@@ -639,6 +639,48 @@ void TestMissingBaseDepots() {
   CHECK(MissingBaseDepots(split, split_license, selected).empty());
 }
 
+// 140 (issue #1452): the license grants the Windows, macOS and Linux depots, and Steam lists the soundtrack's depot
+// 662290 under the game with no oslist and no DLC mark, larger than the game. Its own app says what it is.
+void TestSoundtrackDepot() {
+  const auto game = ParseAppInfo(242820, R"("appinfo" { "common" { "name" "140" "type" "Game" } "depots" {
+    "242822" { "config" { "oslist" "windows" } "manifests" { "public" { "gid" "7957190820807887385" "size" "87429644" } } }
+    "242823" { "config" { "oslist" "macos" } "manifests" { "public" { "gid" "7657556678256796626" "size" "100216980" } } }
+    "242824" { "config" { "oslist" "linux" } "manifests" { "public" { "gid" "7291867874929495131" "size" "124871641" } } }
+    "662290" { "manifests" { "public" { "gid" "2796270282193369964" "size" "553282508" } } }
+  } })");
+  CHECK(game && game->soundtrack_of_app_id == 0);
+  const std::set<std::uint32_t> license{242822, 242823, 242824};
+  std::vector<DepotInfo> selected;
+  std::string reason;
+  CHECK(Select(*game, {242820}, license, "english", &selected, &reason));
+  CHECK((Ids(selected) == U32s{242822}));
+  const auto described = [](std::uint32_t id, const std::string& type, const std::string& parent) {
+    const auto parsed = ParseAppInfo(id, "\"appinfo\" { \"common\" { \"name\" \"140 Soundtrack\" \"type\" \"" + type +
+                                             "\" \"parent\" \"" + parent + "\" } }");
+    CHECK(parsed);
+    return *parsed;
+  };
+  const auto missing = [&](const std::vector<AppInfo>& depot_apps) {
+    return MissingBaseDepots(*game, license, selected, SoundtrackDepots(*game, depot_apps));
+  };
+  CHECK((SoundtrackDepots(*game, {described(662290, "Music", "242820")}) == std::set<std::uint32_t>{662290}));
+  CHECK(missing({described(662290, "Music", "242820")}).empty());
+  // Anything less than this game's own soundtrack is still missing content: no such app, another game's soundtrack,
+  // another kind of app, or a soundtrack with another ID.
+  CHECK((missing({}) == U32s{662290}));
+  CHECK((missing({described(662290, "Music", "400")}) == U32s{662290}));
+  CHECK((missing({described(662290, "Music", "")}) == U32s{662290}));
+  CHECK((missing({described(662290, "Game", "242820")}) == U32s{662290}));
+  CHECK((missing({described(662291, "Music", "242820")}) == U32s{662290}));
+  // A soundtrack does not excuse content that is missing beside it.
+  AppInfo partial = *game;
+  DepotInfo content = partial.depots.back();
+  content.id = 242821;
+  partial.depots.push_back(content);
+  CHECK((MissingBaseDepots(partial, license, selected, SoundtrackDepots(partial, {described(662290, "Music", "242820")})) ==
+         U32s{242821}));
+}
+
 std::string g_fixtures;
 
 AppInfo Fixture(std::uint32_t id, const char* name) {
@@ -1471,6 +1513,7 @@ int main(int argc, char** argv) {
   TestSelect();
   TestDepotLanguage();
   TestMissingBaseDepots();
+  TestSoundtrackDepot();
   TestDlcAppDepotDoesNotHideMissingContent();
   TestRejectionReasons();
   TestSteamChinaDepot();

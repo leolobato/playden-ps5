@@ -395,6 +395,8 @@ std::optional<AppInfo> ParseAppInfo(std::uint32_t app_id, std::string_view buffe
   }
   if (LowerString(app.type) == "demo")
     if (const auto game = ChildU32(common, "parent"); game && *game != 0 && *game != app_id) app.demo_of_app_id = *game;
+  if (LowerString(app.type) == "music")
+    if (const auto game = ChildU32(common, "parent"); game && *game != 0 && *game != app_id) app.soundtrack_of_app_id = *game;
   app.cloud = ParseCloudSaves(root->Find("ufs"));
 
   if (config != nullptr) {
@@ -864,9 +866,18 @@ std::vector<BranchOffer> OfferedBranches(const AppInfo& app, const std::vector<A
   return offers;
 }
 
+std::set<std::uint32_t> SoundtrackDepots(const AppInfo& app, const std::vector<AppInfo>& depot_apps) {
+  std::set<std::uint32_t> depots;
+  for (const DepotInfo& depot : app.depots)
+    for (const AppInfo& other : depot_apps)
+      if (other.app_id == depot.id && other.soundtrack_of_app_id == app.app_id) depots.insert(depot.id);
+  return depots;
+}
+
 std::vector<std::uint32_t> MissingBaseDepots(const AppInfo& app,
                                              const std::optional<std::set<std::uint32_t>>& owned_depots,
-                                             const std::vector<DepotInfo>& selected) {
+                                             const std::vector<DepotInfo>& selected,
+                                             const std::set<std::uint32_t>& soundtracks) {
   if (!owned_depots) return {};
   const auto base_content = [](const DepotInfo& depot) {
     return !depot.depot_from_app && !depot.shared_install && !depot.is_dlc && depot.os_list.empty() &&
@@ -875,7 +886,7 @@ std::vector<std::uint32_t> MissingBaseDepots(const AppInfo& app,
   std::vector<std::uint32_t> missing;
   std::uint64_t missing_size = 0, largest_missing = 0;
   for (const DepotInfo& depot : app.depots) {
-    if (owned_depots->count(depot.id) != 0 || !base_content(depot)) continue;
+    if (owned_depots->count(depot.id) != 0 || soundtracks.count(depot.id) != 0 || !base_content(depot)) continue;
     missing.push_back(depot.id);
     missing_size += depot.size;
     largest_missing = std::max(largest_missing, depot.size);

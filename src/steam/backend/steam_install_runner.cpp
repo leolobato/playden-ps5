@@ -678,11 +678,41 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
        " memory_ms=" + std::to_string(memory_ms) + " select_ms=" + std::to_string(MsSince(select_start)) +
        " total_ms=" + std::to_string(MsSince(licenses_start)))
           .c_str());
+  auto missing = MissingBaseDepots(*app, entitlements.owned_depots, selected.depots);
+  if (!missing.empty()) {
+    // A game's soundtrack, sold separately, can be listed like its content. Only the app with the depot's ID tells
+    // them apart, so it is read when an install would otherwise be refused.
+    std::vector<AppInfo> depot_apps;
+    for (std::size_t start = 0; start < missing.size(); start += kMaxAppInfoBatch) {
+      const std::vector<std::uint32_t> batch(
+          missing.begin() + static_cast<std::ptrdiff_t>(start),
+          missing.begin() + static_cast<std::ptrdiff_t>(std::min(start + kMaxAppInfoBatch, missing.size())));
+      const auto fetched = cm_.FetchAppInfo(session, batch, cancel);
+      if (cancel.load()) {
+        result.canceled = true;
+        return result;
+      }
+      // Left in `hashed`: Steam has the appinfo, but its download failed. Any other app without a buffer doesn't exist
+      // or isn't shown to this account, and its depot stays missing.
+      const bool dropped = !fetched.hashed.empty();
+      if (!fetched.ok() || dropped) {
+        log("depot_app_info", fetched.ok() ? "http" : CmErrorName(fetched.error), ("apps=" + IdText(batch)).c_str());
+        result.failure = "Could not reach Steam. Resume to try again.";
+        result.retry_later = dropped || fetched.error == CmError::kNetwork || fetched.error == CmError::kTimeout;
+        return result;
+      }
+      for (const auto& [depot_app, text] : fetched.buffers)
+        if (auto parsed = ParseAppInfo(depot_app, text)) depot_apps.push_back(std::move(*parsed));
+    }
+    if (const auto soundtracks = SoundtrackDepots(*app, depot_apps); !soundtracks.empty()) {
+      log("depots", "soundtrack", ("unowned=" + IdText({soundtracks.begin(), soundtracks.end()})).c_str());
+      missing = MissingBaseDepots(*app, entitlements.owned_depots, selected.depots, soundtracks);
+    }
+  }
   if (!any) {
     log("depots", "none", selected.reason.c_str());
     // Only DLC selected: when the licenses leave the game's content out, that is what the player is told.
-    result.failure = !MissingBaseDepots(*app, entitlements.owned_depots, selected.depots).empty()
-                         ? "Steam didn't grant access to part of this game."
+    result.failure = !missing.empty() ? "Steam didn't grant access to part of this game."
                      : selected.depots.empty() ? "No Windows content to install."
                                                : "This version has no content of the game itself.";
     return result;
@@ -692,7 +722,7 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
   const std::string effective_language = selected.effective_language;
   target.branch = selection.branch;
   target.language = effective_language;
-  if (const auto missing = MissingBaseDepots(*app, entitlements.owned_depots, target.depots); !missing.empty()) {
+  if (!missing.empty()) {
     std::string ids;
     for (const auto depot : missing) ids += (ids.empty() ? "" : " ") + std::to_string(depot);
     log("depots", "partial", ("unowned=" + ids).c_str());

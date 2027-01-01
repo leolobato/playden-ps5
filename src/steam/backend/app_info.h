@@ -112,6 +112,8 @@ struct AppInfo {
   std::uint32_t dlc_for_app_id = 0;
   // A demo's game: common/parent when the type is demo. 0 for anything else.
   std::uint32_t demo_of_app_id = 0;
+  // A soundtrack's game: common/parent when the type is music. 0 for anything else.
+  std::uint32_t soundtrack_of_app_id = 0;
   bool free_app = false;  // extended/isfreeapp: anyone who owns the game can claim this DLC for free
   std::vector<AppLaunch> launches;  // sorted by id
   std::string controller_support;
@@ -263,16 +265,23 @@ void SortDlcOffers(std::vector<DlcOffer>* offers);
 // install (FINAL FANTASY XIII, issue #5); compressed chunks never are, so the download is capped.
 void DepotBytes(const std::vector<DepotInfo>& depots, std::uint64_t* install, std::uint64_t* download);
 
+// The depots `app` lists that are its soundtrack, sold as an app of its own: that app has the depot's ID, and
+// its appinfo says it is music whose parent is this game (140 lists its soundtrack's depot 662290 with nothing
+// that tells it from game content). `depot_apps`: the appinfo of the apps with those depots' IDs, where Steam has one;
+// a depot without one (Team Fortress 2's content depot 441) is never a soundtrack.
+std::set<std::uint32_t> SoundtrackDepots(const AppInfo& app, const std::vector<AppInfo>& depot_apps);
+
 // Depots that look like the game itself but the account's licenses do not grant: no oslist, no
 // language, not DLC, with a public manifest, and together larger than the selected base (not DLC)
 // depots. A selected base content depot of at least half the largest missing one holds the game, and
 // so does selected base content that together is at least a quarter of it and at least the rest of the
 // game's own selection. Empty
 // when nothing is missing or the licenses are unknown. Installing the rest would look complete
-// but not start (issue #58).
+// but not start (issue #58). `soundtracks` (SoundtrackDepots) are never missing.
 std::vector<std::uint32_t> MissingBaseDepots(const AppInfo& app,
                                              const std::optional<std::set<std::uint32_t>>& owned_depots,
-                                             const std::vector<DepotInfo>& selected);
+                                             const std::vector<DepotInfo>& selected,
+                                             const std::set<std::uint32_t>& soundtracks = {});
 
 // Steam `betakey`: empty, or a comma list that names "public" or "default".
 bool BetaKeyMatchesPublic(std::string_view beta_key);
