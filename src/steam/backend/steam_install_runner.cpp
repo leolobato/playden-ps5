@@ -624,8 +624,10 @@ InstallRunner::Result SteamInstallRunner::Run(const StoredSession& session, std:
     result.retry_later = entitlements.error == CmError::kNetwork || entitlements.error == CmError::kTimeout;
     return result;
   }
-  if (entitlements.skipped_packages)
-    log("entitlements", "partial", ("skipped_packages=" + std::to_string(entitlements.skipped_packages)).c_str());
+  // Logged at 0 too: a refusal below then shows whether Steam described every package. "none" is no error, which
+  // tools/download_speed_report.py doesn't count as a failed install.
+  log("entitlements", entitlements.skipped_packages ? "partial" : CmErrorName(CmError::kNone),
+      ("skipped_packages=" + std::to_string(entitlements.skipped_packages)).c_str());
   // A game a Steam family member shares: which borrowed packages carry it. steam-cm.log names each
   // package's owner (family step=license).
   const bool family_shared = entitlements.shared_apps.count(id) > 0;
