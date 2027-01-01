@@ -511,6 +511,31 @@ bool DecodeManifestRequestCodeResponse(const std::vector<std::uint8_t>& body, st
   return true;
 }
 
+std::vector<std::uint8_t> EncodeCdnAuthTokenRequest(std::uint32_t depot_id, std::string_view host_name,
+                                                    std::uint32_t app_id) {
+  proto::Writer body;
+  body.AddVarint(1, depot_id);
+  body.AddString(2, std::string(host_name));
+  body.AddVarint(3, app_id);
+  return body.bytes();
+}
+
+bool DecodeCdnAuthTokenResponse(const std::vector<std::uint8_t>& body, CdnAuthTokenResponse* response) {
+  proto::Reader reader(body, kLimits);
+  proto::Field field;
+  CdnAuthTokenResponse decoded;
+  while (reader.Next(&field)) {
+    if (field.number == 1 && IsBytes(field)) {
+      decoded.token = field.AsString();
+    } else if (field.number == 2 && IsVarint(field)) {
+      decoded.expiration_time = static_cast<std::uint32_t>(field.value);
+    }
+  }
+  if (!reader.ok()) return false;
+  *response = std::move(decoded);
+  return true;
+}
+
 std::vector<std::uint8_t> EncodeFreeLicenseRequest(const std::vector<std::uint32_t>& app_ids) {
   proto::Writer body;
   for (const auto id : app_ids) body.AddVarint(2, id);

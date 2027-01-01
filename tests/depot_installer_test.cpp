@@ -3245,6 +3245,10 @@ void FastestTuningFile(const std::filesystem::path& root) {
   CHECK(tuning.slots == 6 && tuning.fastest && tuning.preferred_server.empty());
   std::ofstream(path) << "server=fastest\nserver=fastest\n";
   CHECK(!ReadDownloadTuning(path).fastest);
+  std::ofstream(path) << "china_cdn=1\n";
+  CHECK(ReadDownloadTuning(path).china_cdn);
+  std::ofstream(path) << "china_cdn=2\n";
+  CHECK(!ReadDownloadTuning(path).china_cdn);
 }
 
 int main(int argc, char** argv) {

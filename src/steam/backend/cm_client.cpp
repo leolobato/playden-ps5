@@ -1444,6 +1444,42 @@ void CmClient::KeepServiceSession(std::uint32_t deadline_ms) {
   if (service_session_) service_session_->KeepAlive(Clock::now() + std::chrono::milliseconds(deadline_ms));
 }
 
+CdnAuthTokenResult CmClient::FetchCdnAuthToken(const StoredSession& stored, std::uint32_t app_id,
+                                               std::uint32_t depot_id, const std::string& host_name,
+                                               const std::atomic<bool>& cancel) {
+  CdnAuthTokenResult result;
+  if (depot_id == 0 || host_name.empty() || host_name.size() > 253) return result;  // kProtocol
+  const auto deadline = Clock::now() + std::chrono::milliseconds(hooks_.deadline_ms);
+  Lease lease;
+  auto finish = [&](CmError error) {
+    Release(&lease, error);
+    result.error = error;
+    if (error != CmError::kNone) result.token.clear();
+    return result;
+  };
+  if (const auto open = Acquire(stored, cancel, deadline, &lease); open != CmError::kNone)
+    return finish(open);
+  auto& session = lease.session;
+  std::vector<std::uint8_t> reply;
+  const auto call = session->ServiceMethod("ContentServerDirectory.GetCDNAuthToken#1",
+                                           cm::EncodeCdnAuthTokenRequest(depot_id, host_name, app_id), &reply);
+  cm::CdnAuthTokenResponse decoded;
+  if (call != CmError::kNone) {
+    Log("step=cdn_token depot=" + std::to_string(depot_id) + " host=" + host_name +
+        " error=" + std::to_string(static_cast<int>(call)));
+    return finish(call);
+  }
+  if (!cm::DecodeCdnAuthTokenResponse(reply, &decoded) || decoded.token.empty() || decoded.expiration_time == 0) {
+    Log("step=cdn_token depot=" + std::to_string(depot_id) + " host=" + host_name + " error=protocol");
+    return finish(CmError::kProtocol);
+  }
+  Log("step=cdn_token depot=" + std::to_string(depot_id) + " host=" + host_name + " result=ok expires=" +
+      std::to_string(decoded.expiration_time) + " len=" + std::to_string(decoded.token.size()));
+  result.token = std::move(decoded.token);
+  result.expiration_time = decoded.expiration_time;
+  return finish(CmError::kNone);
+}
+
 AppInfoBuffers CmClient::FetchAppInfo(const StoredSession& stored,
                                      const std::vector<std::uint32_t>& app_ids,
                                      const std::atomic<bool>& cancel) {
