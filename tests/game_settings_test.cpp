@@ -3728,7 +3728,7 @@ int main(int argc, char** argv) {
     if (!named) std::fprintf(stderr, "%s has graphics dxvk without %s\n", recipe.id.c_str(), entry.c_str());
     CHECK(named);
   }
-  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 17 && loaded_recipes.front().app_id == 220 &&
+  CHECK(loaded_presets.size() == 4 && loaded_recipes.size() == 18 && loaded_recipes.front().app_id == 220 &&
         loaded_recipes.back().id == "steam-362890-blackmesa-v1");
   CHECK(!LoadSettingsData((source / "missing").string(), &loaded_presets, &loaded_recipes, &reason));
   // Black Mesa's default menu doesn't draw. Its -oldgameui is one of the arguments the game needs, so a share carries it
@@ -3942,6 +3942,26 @@ int main(int argc, char** argv) {
           BuildEffectiveSettings(*youngblood, nullptr, {{"launch_option", "launch-1"}, {"amd_gpu_services", "game"}},
                                  ags_kit, &youngblood_settings, &error));
     CHECK(Value(youngblood_settings, "amd_gpu_services") == "runtime");
+    // Rocket League's Steam default starts Easy Anti-Cheat's launcher, which can't run here (#1640): Steam's own
+    // "Anti-Cheat Disabled" option starts instead. Both keep the ids of the generated recipe, so a saved Program is
+    // still found, and the other one stays a choice.
+    const auto* rocket = shipped(252950);
+    CHECK(rocket && rocket->launch_entries.size() == 2 && rocket->launch_entries[0].id == "launch-2" &&
+          rocket->launch_entries[1].id == "launch-1" &&
+          rocket->launch_entries[1].executable == "Binaries/Win64/RocketLeague_EAC.exe" && rocket->locked.empty());
+    EffectiveSettings rocket_settings;
+    CHECK(rocket && BuildEffectiveSettings(*rocket, nullptr, {}, rdr2_kit, &rocket_settings, &error));
+    CHECK(rocket_settings.launch && rocket_settings.launch->executable == "Binaries/Win64/RocketLeague.exe" &&
+          rocket_settings.launch->working_directory == "Binaries/Win64" && rocket_settings.arguments.empty() &&
+          rocket_settings.architecture == "pe64" && rocket_settings.graphics == "dxvk" &&
+          rocket_settings.dll_overrides == kDxvkOverrides && Value(rocket_settings, "steam_features") == "emulate");
+    ProsperoProfile rocket_profile;
+    CHECK(rocket && RenderProsperoProfile(*rocket, rocket_settings, {"playden-steam-252950", "/data/playden-games/252950"},
+                                          &rocket_profile, &rdr2_reason));
+    CHECK(rocket_profile.text.find("RocketLeague.exe") != std::string::npos &&
+          rocket_profile.text.find("RocketLeague_EAC") == std::string::npos && TitleTakes(rocket_profile.text));
+    CHECK(rocket && BuildEffectiveSettings(*rocket, nullptr, {{"launch_option", "launch-1"}}, rdr2_kit, &rocket_settings, &error));
+    CHECK(rocket_settings.launch && rocket_settings.launch->executable == "Binaries/Win64/RocketLeague_EAC.exe");
   }
 
   // ApplyGameSettings writes the profile and a Playden dxvk.conf, removes it when nothing is

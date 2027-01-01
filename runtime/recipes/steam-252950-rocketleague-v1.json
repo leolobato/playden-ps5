@@ -1,0 +1,23 @@
+{
+  "recipe_id": "steam-252950-rocketleague-v1",
+  "recipe_version": 1,
+  "app_id": 252950,
+  "name": "Rocket League",
+  "launch_entries": [
+    {"id": "launch-2", "label": "Rocket League with Anti-Cheat Disabled (Mods and Limited Online Play)",
+     "executable": "Binaries/Win64/RocketLeague.exe", "working_directory": "Binaries/Win64"},
+    {"id": "launch-1", "label": "Rocket League with Easy Anti-Cheat (can't start on the PS5)",
+     "executable": "Binaries/Win64/RocketLeague_EAC.exe", "working_directory": "Binaries/Win64"}
+  ],
+  "arguments": "",
+  "dll_overrides": "d3d8,d3d9,d3d10core,d3d11,dxgi=n",
+  "architecture": "pe64",
+  "runtime": "wine-wow64",
+  "prefix": "game",
+  "graphics": "dxvk",
+  "detected": "d3d11,dxgi,easy-anti-cheat graphics=dxvk",
+  "defaults": {
+    "steam_features": "emulate"
+  },
+  "locked": []
+}
