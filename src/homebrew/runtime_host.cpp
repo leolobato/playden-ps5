@@ -4818,21 +4818,14 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
     const bool names_launcher = published.find("\\" + launcher + "\n") != std::string::npos;
     return names_launcher != EpicSignIn(c, record, {});
   }();
-  // A game under a settings-only community recipe that leaves Direct3D 12 or its video decoding to Playden, published
-  // before Playden changed those for the game (ApplyGameDefaults). The bottle's files follow at Play (Direct3D12Step), so the
-  // profile has to as well (#1560).
+  // A game under a settings-only community recipe that leaves Video decoding to Playden, published before Playden set it
+  // for the game (ApplyGameDefaults). The bottle's Direct3D 12 files follow at Play (Direct3D12Step), so the profile has
+  // to as well (#1560).
   const bool video_candidate = [&] {
-    if (!usual || refresh_player_preset || !applied || !applied_is_community ||
-        !rt::DecodesVideoToSystemMemory(GameOf(record).steam_app().value_or(0)))
+    if (!usual || refresh_player_preset || !applied || !applied_is_community || saved.overrides.count("video_decoding"))
       return false;
-    const auto inherits = [&](const char* id) { return !saved.overrides.count(id); };
-    const auto value = [&](const char* id) {
-      const auto row = applied->defaults.find(id);
-      return row == applied->defaults.end() ? std::string() : row->second;
-    };
-    const bool wants_video = inherits("environment") && value("environment") == rt::kSystemMemoryVideo;
-    const bool wants_wine = inherits("d3d12") && value("d3d12") != "vkd3d-proton";
-    if (!wants_video && !wants_wine) return false;
+    const auto row = applied->defaults.find("video_decoding");
+    if (row == applied->defaults.end() || row->second != "memory") return false;
     std::string published;
     const auto path = HostPath(record.data_root) / "library/profiles" / (record.default_profile_id + ".profile");
     if (const int fd = open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC); fd >= 0) {
@@ -4841,9 +4834,7 @@ std::string RuntimeHost::PublishSavedSettings(Composition& c, const rt::RuntimeI
         published.append(chunk, static_cast<std::size_t>(count));
       close(fd);
     }
-    if (published.empty()) return false;
-    return (wants_video && published.find(std::string("env = ") + rt::kSystemMemoryVideo + "\n") == std::string::npos) ||
-           (wants_wine && published.find("d3d12core=n") != std::string::npos);
+    return !published.empty() && published.find("env = PW_MEDIA_NO_D3D11=") == std::string::npos;
   }();
   const bool refresh_recipe = usual && !refresh_player_preset && c.kit && applied && saved.revision == record.settings_revision &&
                               ((!applied_is_community && (!rt::IsGeneratedRecipeId(applied->id) || publisher_candidate)) ||

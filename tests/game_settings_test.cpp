@@ -199,7 +199,7 @@ int main(int argc, char** argv) {
         "pointer_stick", "pointer_speed", "rumble",
         "volume", "microphone",
         "start_check", "syscall_dispatch",
-        "graphics", "d3d12", "d3d12_feature_level", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
+        "graphics", "d3d12", "d3d12_feature_level", "video_decoding", "pixel_shader_waves", "frame_latency", "reported_gpu", "amd_gpu_services",
         "reported_vram",
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",
         "locale", "system_locale", "cpu_topology", "thread_scheduling", "address_space", "cpu", "network_adapters",
@@ -2028,6 +2028,64 @@ int main(int argc, char** argv) {
         CHECK(profile.text.find("PW_SUBPAGE_FIXES") == std::string::npos);
         CHECK(!KitForTitleRuntime(fixes, false, KitVersion{0, 32}).subpage_fixes);
         CHECK(KitForTitleRuntime(fixes, false, KitVersion{0, 33}).subpage_fixes);
+      }
+      // Video decoding = System memory (#1560): PW_MEDIA_NO_D3D11=1, which works only with Wine's Direct3D 12.
+      {
+        auto d3d = pe64;
+        d3d.graphics = "dxvk";
+        d3d.defaults["d3d12"] = "vkd3d-proton";
+        const auto video = KitCapabilitiesFromManifest({kKitEnvironment, kKitOpenGLZink, kKitUsbHid, kKitVkd3dProton}, true);
+        CHECK(video.system_memory_video);
+        CHECK(!KitCapabilitiesFromManifest({kKitEnvironment, kKitOpenGLZink}, true).system_memory_video);
+        CHECK(BuildEffectiveSettings(d3d, nullptr, {}, video, &settings, &error));
+        CHECK(settings.values.at("video_decoding").value == "kit" && settings.vkd3d_proton);
+        CHECK(RenderProsperoProfile(d3d, settings, target, &profile, &reason));
+        CHECK(profile.text.find("PW_MEDIA_NO_D3D11") == std::string::npos);
+        // It wins over a Direct3D 12 choice, whose row says so, and the rows that follow Direct3D 12 see Wine.
+        for (const auto& chosen : {std::map<std::string, std::string>{{"video_decoding", "memory"}},
+                                   {{"video_decoding", "memory"}, {"d3d12", "vkd3d-proton"}}}) {
+          CHECK(BuildEffectiveSettings(d3d, nullptr, chosen, video, &settings, &error));
+          CHECK(settings.values.at("video_decoding").available && !settings.vkd3d_proton);
+          CHECK(!settings.values.at("d3d12").available && settings.values.at("d3d12").value == "wine" &&
+                settings.values.at("d3d12").reason == "Video decoding = System memory uses Wine's Direct3D 12.");
+          CHECK(!settings.values.at("d3d12_feature_level").available);
+          CHECK(RenderProsperoProfile(d3d, settings, target, &profile, &reason));
+          CHECK(profile.text.find("\n[debug]\nenv = PW_MEDIA_NO_D3D11=1\n") != std::string::npos &&
+                profile.text.find("d3d12core") == std::string::npos);
+          CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
+        }
+        // Typed in Environment variables (the community recipe for Drunken Goddess Reflux does), the variable goes as
+        // typed, the row shows it, and Direct3D 12 stays as chosen.
+        for (const bool on : {true, false}) {
+          CHECK(BuildEffectiveSettings(d3d, nullptr,
+                                       {{"video_decoding", "memory"},
+                                        {"environment", on ? "PW_MEDIA_NO_D3D11=1" : "PW_MEDIA_NO_D3D11=0"}},
+                                       video, &settings, &error));
+          const auto& row = settings.values.at("video_decoding");
+          CHECK(!row.available && row.shown == (on ? "memory" : "kit") && row.reason == "Environment variables set PW_MEDIA_NO_D3D11.");
+          CHECK(settings.vkd3d_proton && settings.values.at("d3d12").available);
+          CHECK(RenderProsperoProfile(d3d, settings, target, &profile, &reason));
+          CHECK(profile.text.find("PW_MEDIA_NO_D3D11") == profile.text.rfind("PW_MEDIA_NO_D3D11") &&
+                profile.text.find(on ? "env = PW_MEDIA_NO_D3D11=1\n" : "env = PW_MEDIA_NO_D3D11=0\n") != std::string::npos);
+        }
+        // A recipe that locks vkd3d-proton (FINAL FANTASY VII REBIRTH) keeps it, until the player unlocks the row.
+        auto locked = d3d;
+        locked.locked.insert("d3d12");
+        CHECK(BuildEffectiveSettings(locked, nullptr, {{"video_decoding", "memory"}}, video, &settings, &error));
+        CHECK(settings.vkd3d_proton && settings.values.at("d3d12").available && !settings.values.at("video_decoding").available &&
+              settings.values.at("video_decoding").reason == "The recipe needs vkd3d-proton for Direct3D 12.");
+        // Only DXVK has the problem. A title from before kit 0.45 keeps the choice for its update, and Direct3D 12 with it.
+        auto gdi = d3d;
+        gdi.graphics = "gdi";
+        CHECK(BuildEffectiveSettings(gdi, nullptr, {{"video_decoding", "memory"}}, video, &settings, &error));
+        CHECK(!settings.values.at("video_decoding").available);
+        CHECK(BuildEffectiveSettings(d3d, nullptr, {{"video_decoding", "memory"}}, KitForTitleRuntime(video, false),
+                                     &settings, &error));
+        CHECK(settings.values.at("video_decoding").waits_for_update &&
+              settings.values.at("video_decoding").after_update == "memory");
+        CHECK(settings.values.at("d3d12").reason != "Video decoding = System memory uses Wine's Direct3D 12.");
+        CHECK(!KitForTitleRuntime(video, false, KitVersion{0, 44}).system_memory_video);
+        CHECK(KitForTitleRuntime(video, false, KitVersion{0, 45}).system_memory_video);
       }
       {
         const auto usb = KitCapabilitiesFromManifest({kKitEnvironment, kKitOpenGLZink, "usb-hid"}, true);

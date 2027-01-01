@@ -384,6 +384,21 @@ std::vector<SettingDefinition> BuildCatalogue() {
     level.since = "0.12.0";
     list.push_back(std::move(level));
   }
+  // The PS5's driver can't share Direct3D 11 textures (no VK_KHR_external_memory_win32). A player that takes decoded
+  // frames from another device's textures, as Unreal's does on Direct3D 11, then shows green or nothing (Drunken Goddess
+  // Reflux, #1560). In system memory the decoder hands out plain frames (PW_MEDIA_NO_D3D11=1, prospero-win 0486). Wine
+  // ignores the variable once vkd3d-proton's d3d12core.dll is loaded, and Unreal loads it while it looks for a renderer,
+  // so the row takes Direct3D 12 to Wine with it.
+  {
+    auto video = Choice("video_decoding", "Video decoding", "Where the game gets the pictures of its videos. System memory leaves Direct3D 12 to Wine.",
+                        "", G::kGraphics,
+                        {{"kit", "Runtime default", ""},
+                         {"memory", "System memory",
+                          "For Direct3D 11 games with green or missing videos."}},
+                        "kit");
+    video.since = "0.15.0";
+    list.push_back(std::move(video));
+  }
   // RADV runs pixel shaders in wave64 on the PS5's GPU by default; some never finish there and the console freezes
   // (Stray). Wave32 ran the same as wave64 in every game tested, so it is the default. A saved "auto" (the earlier
   // Automatic choice) is dropped when the record loads (RecordFromValue).
@@ -764,6 +779,23 @@ bool FramegenOn(const std::string& graphics, const KitCapabilities& kit,
          framegen->second.value != "off";
 }
 
+// Whether the recipe locks Direct3D 12 to vkd3d-proton (a Direct3D 12 game) and the player didn't unlock it.
+bool RecipeNeedsVkd3dProton(const std::map<std::string, EffectiveValue>& values) {
+  const auto d3d12 = values.find("d3d12");
+  return d3d12 != values.end() && d3d12->second.locked && !d3d12->second.unlocked && d3d12->second.value == "vkd3d-proton";
+}
+
+// Whether Video decoding = System memory applies. Environment variables that name its variable win, and then leave
+// Direct3D 12 alone. Direct3D 12 comes before the row in the catalogue, so this reads the value as chosen.
+bool SystemMemoryVideo(const std::string& graphics, const KitCapabilities& kit,
+                       const std::map<std::string, EffectiveValue>& values) {
+  const auto video = values.find("video_decoding");
+  const auto environment = values.find("environment");
+  if (RecipeNeedsVkd3dProton(values)) return false;
+  return kit.system_memory_video && graphics == "dxvk" && video != values.end() && video->second.value == "memory" &&
+         (environment == values.end() || !EnvironmentSetsName(environment->second.value, "PW_MEDIA_NO_D3D11"));
+}
+
 std::string Unavailable(const SettingDefinition& definition, const std::string& graphics, const KitCapabilities& kit,
                         const std::map<std::string, EffectiveValue>& values) {
   const auto& id = definition.id;
@@ -894,7 +926,8 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
   // the driver's counter, which is only the frame rate, from a runtime that has it. The Direct3D 12 row comes
   // later in the catalogue, so its value here is not checked yet: the same test it gets below.
   const auto d3d12 = values.find("d3d12");
-  const bool vkd3d_proton = kit.vkd3d_proton && dxvk && d3d12 != values.end() && d3d12->second.value == "vkd3d-proton";
+  const bool vkd3d_proton = kit.vkd3d_proton && dxvk && d3d12 != values.end() && d3d12->second.value == "vkd3d-proton" &&
+                            !SystemMemoryVideo(graphics, kit, values);
   // The runtime kit's overlay draws on every game that presents with Vulkan (DXVK, vkd3d-proton, Zink), at every level
   // and with frame generation; without it, a game whose title waits for the update gets it then.
   const bool kit_hud = kit.display_hud && display_graphics;
@@ -924,6 +957,13 @@ std::string Unavailable(const SettingDefinition& definition, const std::string& 
   if (id == "d3d12") {
     if (!kit.vkd3d_proton) return "Needs a runtime kit with vkd3d-proton.";
     if (!dxvk) return "Only available with DXVK.";
+    if (SystemMemoryVideo(graphics, kit, values)) return "Video decoding = System memory uses Wine's Direct3D 12.";
+  }
+  if (id == "video_decoding") {
+    if (!dxvk) return "Only available with DXVK.";
+    if (RecipeNeedsVkd3dProton(values)) return "The recipe needs vkd3d-proton for Direct3D 12.";
+    if (!kit.system_memory_video)
+      return kit.system_memory_video_needs_update ? kAppliesAfterKitUpdate : "Needs a newer runtime kit.";
   }
   if (id == "d3d12_feature_level" && !vkd3d_proton) return "Needs Direct3D 12 = vkd3d-proton.";
   if (id == "refresh") {
@@ -1527,6 +1567,10 @@ static bool ProfileEnvironment(const EffectiveSettings& settings, bool denuvo, b
   const auto& subpage_fixes = OptionalValue(settings, "subpage_fixes");
   if (subpage_fixes.available && subpage_fixes.value == "on" && settings.debug_env_lines)
     environment_entries = "PW_SUBPAGE_FIXES=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
+  // Video decoding = System memory the same way.
+  const auto& video = OptionalValue(settings, "video_decoding");
+  if (video.available && video.value == "memory" && settings.debug_env_lines)
+    environment_entries = "PW_MEDIA_NO_D3D11=1" + (environment_entries.empty() ? std::string() : ";" + environment_entries);
   // DRM system calls On, or Automatic for a game known to use Denuvo (ProfileTarget::denuvo): PW_SYSCALL_DISPATCH=1 first in [debug]
   // env the same way.
   const auto& syscall_dispatch = OptionalValue(settings, "syscall_dispatch");
@@ -2056,6 +2100,15 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
       fixes->second.available = false;
       fixes->second.reason = "Environment variables set PW_SUBPAGE_FIXES.";
       fixes->second.shown = EnvironmentValueOf(environment.value, "PW_SUBPAGE_FIXES") == "1" ? "on" : "off";
+    }
+  }
+  // Video decoding the same way, with PW_MEDIA_NO_D3D11.
+  if (auto video = out.values.find("video_decoding"); video != out.values.end() && video->second.available) {
+    const auto& environment = out.values["environment"];
+    if (environment.available && EnvironmentSetsName(environment.value, "PW_MEDIA_NO_D3D11")) {
+      video->second.available = false;
+      video->second.reason = "Environment variables set PW_MEDIA_NO_D3D11.";
+      video->second.shown = EnvironmentValueOf(environment.value, "PW_MEDIA_NO_D3D11") == "1" ? "memory" : "kit";
     }
   }
   // DRM system calls the same way, with PW_SYSCALL_DISPATCH.
@@ -4162,29 +4215,15 @@ bool ApplyGameSteamFeatures(std::uint32_t steam_app, GameRecipe* recipe) {
 }
 
 bool ApplyGameVideoDecoding(std::uint32_t steam_app, GameRecipe* recipe) {
-  // Drunken Goddess Reflux draws with Direct3D 11, and Unreal's video player then shares the decoder's textures between
-  // two Direct3D 11 devices. DXVK can't share textures on the PS5, so every video was solid green. With the variable
-  // the decoder hands out frames in system memory (prospero-win 0486). It is ignored once vkd3d-proton's d3d12core.dll
-  // is loaded, which Unreal does while it looks for a renderer, so Direct3D 12 stays Wine's. Not for every Unreal 5
-  // game cooked with Shader Model 5 only: one whose project leaves Direct3D 11 out needs vkd3d-proton.
-  // One an update moved to Direct3D 12 (Shader Model 6) needs the decoder's textures.
-  if (!DecodesVideoToSystemMemory(steam_app) || recipe->detected.rfind("unreal5", 0) != 0 || SummaryHasFact(recipe->detected, "dx12"))
+  // Drunken Goddess Reflux draws with Direct3D 11 and every video was solid green (Video decoding, above). Not for every
+  // Unreal 5 game cooked with Shader Model 5 only: one whose project leaves Direct3D 11 out needs vkd3d-proton, and the
+  // files don't say. Nor for this one once an update moves it to Direct3D 12 (Shader Model 6).
+  if (steam_app != 4150720 || recipe->detected.rfind("unreal5", 0) != 0 || SummaryHasFact(recipe->detected, "dx12"))
     return false;
-  bool changed = recipe->defaults.emplace("environment", kSystemMemoryVideo).second;
-  if (const auto d3d12 = recipe->defaults.find("d3d12"); d3d12 != recipe->defaults.end() && d3d12->second == "vkd3d-proton") {
-    recipe->defaults.erase(d3d12);
-    changed = true;
-  }
-  // The summary says which renderer the game starts on (DefaultsFor).
-  if (SummaryHasFact(recipe->detected, "dx11-12")) {
-    recipe->detected.replace(recipe->detected.find(",dx11-12"), 8, ",dx11");
-    changed = true;
-  }
-  return changed;
+  return recipe->defaults.emplace("video_decoding", "memory").second;
 }
-}  // namespace
 
-bool DecodesVideoToSystemMemory(std::uint32_t steam_app) { return steam_app == 4150720; }
+}  // namespace
 
 bool ApplyGameDefaults(GameRecipe* recipe) {
   if (!IsGeneratedRecipeId(recipe->id)) return false;
@@ -5825,6 +5864,9 @@ KitCapabilities KitCapabilitiesFromManifest(const std::vector<std::string>& capa
   kit.large_address_aware = has(kKitLargeAddressAware);
   kit.nsiproxy_switch = has(kKitNsiproxySwitch);
   kit.usb_hid = has(kKitUsbHid);
+  // PW_MEDIA_NO_D3D11 (prospero-win 8abc3111) has no capability of its own: it came in kit 0.45, and usb-hid in 0.46. The
+  // title reads it from [debug] env, like PW_SUBPAGE_FIXES.
+  kit.system_memory_video = kit.usb_hid && kit.opengl_zink;
   kit.syscall_dispatch = has(kKitSyscallDispatch);
   kit.environment_file_budgets = has(kKitEnvironmentFileBudgets);
   kit.registry = bottle_access;
@@ -5934,6 +5976,10 @@ KitCapabilities KitForTitleRuntime(KitCapabilities kit, bool title_runtime_curre
   if (lacks({0, 33}) && kit.subpage_fixes) {
     kit.subpage_fixes = false;
     kit.subpage_fixes_needs_update = true;
+  }
+  if (lacks({0, 45}) && kit.system_memory_video) {
+    kit.system_memory_video = false;
+    kit.system_memory_video_needs_update = true;
   }
   if (lacks({0, 46}) && kit.usb_hid) {
     kit.usb_hid = false;

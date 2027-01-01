@@ -1437,6 +1437,7 @@ int main() {
     KitCapabilities vkd3d_kit;
     vkd3d_kit.vkd3d_proton = true;
     vkd3d_kit.opengl_zink = true;  // the profile's [debug] env lines
+    vkd3d_kit.system_memory_video = true;
     GameRecipe recipe;
     std::string reason;
     CHECK(GenerateGameRecipe(4242, "Example", {{"", "", "Goddess.exe", "", ""}}, root.string(),
@@ -1447,14 +1448,14 @@ int main() {
     CHECK(BuildEffectiveSettings(recipe, nullptr, {}, vkd3d_kit, &settings, &error));
     CHECK(settings.vkd3d_proton && settings.values.at("arguments").value.empty());
 
-    CHECK(!recipe.defaults.count("environment") && !ApplyGameDefaults(&recipe));  // only for a game known to need it
+    CHECK(!recipe.defaults.count("video_decoding") && !ApplyGameDefaults(&recipe));  // only for a game known to need it
     {  // Drunken Goddess Reflux draws with Direct3D 11, where the decoder's shared textures came out green (#1560): its
        // videos are decoded to system memory, which needs vkd3d-proton out of the way.
       GameRecipe goddess;
       CHECK(GenerateGameRecipe(4150720, "Drunken Goddess Reflux", {{"", "", "Goddess.exe", "", ""}}, root.string(),
                                &goddess, &reason, vkd3d_kit));
-      CHECK(!goddess.defaults.count("d3d12") && goddess.defaults.at("environment") == "PW_MEDIA_NO_D3D11=1");
-      CHECK(goddess.arguments.empty() && goddess.graphics == "dxvk" && goddess.detected == "unreal5,dx11 graphics=dxvk");
+      CHECK(goddess.defaults.count("video_decoding") && goddess.defaults.at("video_decoding") == "memory");
+      CHECK(goddess.arguments.empty() && goddess.graphics == "dxvk" && goddess.detected == recipe.detected);
       CHECK(!ApplyGameDefaults(&goddess));
       CHECK(BuildEffectiveSettings(goddess, nullptr, {}, vkd3d_kit, &settings, &error));
       CHECK(!settings.vkd3d_proton && settings.dll_overrides == kDxvkOverrides && settings.values.at("arguments").value.empty());
@@ -1462,8 +1463,8 @@ int main() {
       CHECK(RenderProsperoProfile(goddess, settings, {"playden-steam-4150720", "/data/playden-games/4150720"}, &profile, &reason));
       CHECK(profile.text.find("env = PW_MEDIA_NO_D3D11=1\n") != std::string::npos);
       // The player's own choice wins.
-      CHECK(BuildEffectiveSettings(goddess, nullptr, {{"d3d12", "vkd3d-proton"}, {"environment", ""}}, vkd3d_kit, &settings, &error));
-      CHECK(settings.vkd3d_proton && settings.values.at("environment").value.empty());
+      CHECK(BuildEffectiveSettings(goddess, nullptr, {{"video_decoding", "kit"}}, vkd3d_kit, &settings, &error));
+      CHECK(settings.vkd3d_proton);
       // Set up before, on either of the earlier defaults: it takes them once.
       auto second = recipe;
       second.app_id = 4150720;

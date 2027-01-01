@@ -171,6 +171,10 @@ struct KitCapabilities {
   // variable, so the row waits for its update like subpage_fixes.
   bool syscall_dispatch = false;
   bool syscall_dispatch_needs_update = false;
+  // [debug] env PW_MEDIA_NO_D3D11=1 decodes videos to system memory (prospero-win patch 0486, first in kit 0.45): the
+  // Video decoding row. An older title's Wine ignores the variable, so the row waits for its update like subpage_fixes.
+  bool system_memory_video = false;
+  bool system_memory_video_needs_update = false;
   // Input-only USB controllers through Winebus.
   bool usb_hid = false;
   bool usb_hid_needs_update = false;
@@ -767,10 +771,6 @@ bool RefreshRecipeDefaults(const std::string& install_root, const KitCapabilitie
 // - Steam features (Quantum Break, #1211): replaces only Offline emulation, never Online (Steam CEG).
 // - Videos decoded to system memory (Drunken Goddess Reflux, #1560): an Unreal 5 game that draws with Direct3D 11.
 bool ApplyGameDefaults(GameRecipe* recipe);
-// The Environment variables entry that decodes videos to system memory (prospero-win 0486).
-inline constexpr const char* kSystemMemoryVideo = "PW_MEDIA_NO_D3D11=1";
-// The Steam games that take it from ApplyGameDefaults.
-bool DecodesVideoToSystemMemory(std::uint32_t steam_app);
 // Sets each launch entry's working folder to its spelling on disk under install_root. Windows ignores case, so Steam
 // and recipes made on it may name System/ as "system" (Unreal Tournament, #844); the console's disk doesn't. A folder
 // that isn't there is left as named. True when an entry changed.
