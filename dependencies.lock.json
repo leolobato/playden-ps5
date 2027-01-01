@@ -181,7 +181,7 @@
     }
   },
   "prospero_win": {
-    "revision": "140f6f782b8b926104483dee594fa4d37c513540",
+    "revision": "e7b08e6f54d43da204cb3592ee8dbb670e27bf1d",
     "url": "https://github.com/leolobato/prospero-win.git",
     "default_source": "third_party/prospero-win",
     "published": false,
@@ -189,7 +189,7 @@
     "retained_runtime_artifact_revision": "bceed2d-kit-h-r1",
     "upstream_url": "https://github.com/mpereiraesaa/prospero-win.git",
     "branch": "main",
-    "note": "Up to a0d6d7e2: see this file's git history; those are in runtime kit 0.53. Playden doesn't set [runtime] fast_clock (Wine 1080). 140f6f78 keeps an XACT track's properties after its wave ends (Wine 1084), against the division by zero in Saints Row 2 and Resident Evil 4 2005 (#1005); it needs a kit after 0.53 with every xactengine* module rebuilt."
+    "note": "Up to a0d6d7e2: see this file's git history; those are in runtime kit 0.53. Playden doesn't set [runtime] fast_clock (Wine 1080). 140f6f78 keeps an XACT track's properties after its wave ends (Wine 1084), against the division by zero in Saints Row 2 and Resident Evil 4 2005 (#1005); it needs a kit after 0.53 with every xactengine* module rebuilt. e7b08e6f takes the late alert of a timed out address wait (Wine 1087), against the 5 second stalls and the driver fault in DOOM 64 (#1591); it needs a kit after 0.53 with ntdll.dll rebuilt for both architectures."
   },
   "prospero_bottle_preparation": {
     "hl2-fresh-v16": {
