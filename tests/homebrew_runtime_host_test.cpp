@@ -16498,6 +16498,90 @@ void WriteGamePe(const fs::path& path) {
   std::ofstream(path, std::ios::binary) << bytes;
 }
 
+// A game whose last run's log shows shared video textures is offered Video decoding once (#1649); a game whose
+// player chose a value isn't.
+void LogOffersASetting() {
+  Fixture fixture;
+  auto kit = SyntheticKit(fixture.root / "kit", "native", "kit-1", 'a', "runtime", "f729534-kit-0.12");
+  for (const char* capability : {playden::runtime::kKitUsbHid, playden::runtime::kKitOpenGLZink, playden::runtime::kKitVkd3dProton})
+    kit.capabilities.push_back(capability);
+  std::sort(kit.capabilities.begin(), kit.capabilities.end());
+  unsigned uuids = 0;
+  std::int64_t now = 1760000000;
+  auto config = CommunityConfig(fixture, kit, &uuids, &now);
+  config.now_ms = [&now] { return now * 1000; };
+  GameSettingsRecord saved;
+  config.settings_record = [&](const playden::GameId&) -> std::optional<GameSettingsRecord> { return saved; };
+  const auto game = fixture.root / "data/homebrew/FAKE77031/games/10";
+  WriteGamePe(game / "Game.exe");
+  CHECK(chmod(game.c_str(), 0777) == 0);
+  RuntimePrepareRequest request{10, "/data/homebrew/FAKE77031/games/10", "internal", "Example"};
+  request.launches = {{"", "", "Game.exe", "", ""}};
+  {
+    RuntimeHost host(config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, Started).kit_available);
+    host.Prepare(request);
+    const auto done = WaitFor(host, [](const RuntimeSnapshot& s) { return s.prepares_handled == 1 && !s.preparing_app; }, 60);
+    if (done.refusals.count(10)) std::fprintf(stderr, "Prepare refused: %s\n", done.refusals.at(10).c_str());
+    CHECK(!done.refusals.count(10));
+    host.Shutdown();
+  }
+  const auto logs = fixture.root / "data/playden/games/steam-10/library/logs";
+  const auto ran = [&](int session, std::int64_t when, bool problem = true) {
+    fs::create_directories(logs);
+    const auto path = logs / ("session-" + std::to_string(session) + ".log");
+    Write(path, std::string("WINE Loaded winegstreamer.dll\n") +
+                    (problem ? "WINE err:   D3D11DXGIKeyedMutex::AcquireSync: Not supported\n" : ""), 0644);
+    const struct timeval times[2] = {{static_cast<time_t>(when), 0}, {static_cast<time_t>(when), 0}};
+    CHECK(utimes(path.c_str(), times) == 0);
+  };
+  // The logs are read after startup.
+  std::atomic<int> checks{0};
+  config.log = [&checks](const std::string& line) { checks += line.rfind("log suggestions checked", 0) == 0; };
+  const auto offered = [&](bool shown = true) {
+    checks = 0;
+    RuntimeHost host(config);
+    CHECK(host.Start());
+    CHECK(WaitFor(host, [&](const RuntimeSnapshot& s) { return Started(s) && checks == 1; }).kit_available);
+    const auto found = host.Snapshot().setting_suggestions;
+    if (shown && !found.empty()) host.SettingSuggestionShown();
+    host.Shutdown();
+    return found.count(10) && found.at(10) == "shared-video-textures";
+  };
+  CHECK(!offered());  // never ran
+  ran(0, now - 100, false);
+  CHECK(!offered());
+  ran(1, now - 30 * 24 * 60 * 60);  // not the newest, and a month old
+  CHECK(!offered());
+  // Chosen already, by either value.
+  for (const char* value : {"memory", "kit"}) {
+    saved.overrides = {{"video_decoding", value}};
+    ran(2, now - (value[0] == 'm' ? 90 : 80));
+    CHECK(!offered());
+  }
+  saved.overrides.clear();
+  CHECK(!offered());  // that report was looked at
+  ran(3, now - 70);
+  CHECK(offered(false));  // Playden closed before the dialog came up: offered again
+  CHECK(offered());
+  CHECK(!offered());  // once
+  ran(4, now - 60);
+  CHECK(!offered());  // once per game, whatever it logs later
+  const auto state = fixture.root / "data/runtime-state/log-suggestions.txt";
+  CHECK(Read(state) == "playden-log-suggestions 1\nsteam-10 " + std::to_string(now - 60) + " shared-video-textures\n");
+  fs::remove(state);
+  // A report that can't be read now is looked at next time.
+  const auto newest = logs / "session-4.log";
+  CHECK(chmod(newest.c_str(), 0) == 0);
+  CHECK(!offered());
+  CHECK(chmod(newest.c_str(), 0644) == 0);
+  CHECK(offered());
+  fs::remove(state);
+  now += 8 * 24 * 60 * 60;
+  CHECK(!offered());  // old news
+}
+
 // #1252: a Rockstar game that starts without its sign-in asks for Rockstar's launcher installer, which the title
 // refuses and notes. The pack covers that installer, so Playden doesn't offer "Start through a launcher" with it
 // (started through it, the game only runs the installer and ends); another program the game asked for still is, and
@@ -17022,6 +17106,7 @@ int main(int argc, char** argv) {
   PublisherGameStartsWithAnEarlierPack();
   PlacesPublisherCredentialForAStartFromHome();
   PublisherCoveredInstallerIsNoLauncherHint();
+  LogOffersASetting();
   NotifiesAtQuitWhenAHomeStartLacksTheSignIn();
   NotifiesAboutTheStatusOfAStartFromHome();
   StatusOfAPendingSessionIsNotAHomeStart();

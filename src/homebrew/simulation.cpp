@@ -8,6 +8,7 @@
 #include "platform/random_id.h"
 #include "platform/usb_mount.h"
 #include "runtime/game_probe.h"
+#include "runtime/log_suggestions.h"
 #include "runtime/publisher_pack.h"
 
 #include "app/diagnostic_log.h"
@@ -996,7 +997,7 @@ std::string action_label(const std::string& key) {
         {"cancel", "Cancel"}, {"confirm-destructive", "Confirm"}, {"layout-template-confirm", "Use this layout"}, {"mytemplate-delete-confirm", "Delete"}, {"runtime-batch-free", "Free up space"}, {"ready-later", "Later"}, {"update-ready-later", "Not now"}, {"update-ready-play", "Play"}, {"alert-ok", "OK"}, {"not-activated-ok", "OK"}, {"alert-settings", "Game settings"}, {"start-failed-settings", "Change settings"},
         {"start-failed-report", "Report the problem"}, {"start-failed-logs", "Open logs"}, {"runtime-cleanup-confirm", "Clean up"}, {"share-runtime-confirm", "Share files"}, {"kit-reinstall-confirm", "Reinstall"}, {"quit-to-home", "Play"}, {"favorite", "Favorite"},
         {"collection", "Collections"}, {"compatibility", "Compatibility"}, {"note", "Note"}, {"verify", "Verify files"},
-        {"uninstall", "Uninstall…"}, {"import-remove", "Remove from library…"}, {"uninstall-delete-saves", "Delete saves too"}, {"remove-playden-delete-saves", "Delete saves too"}, {"remove-playden-confirm", "Uninstall Playden"}, {"run-once-dont-show", "Don't show again"}, {"launcher-help-dont-show", "Don't show again"}, {"launcher-help-on", "Turn on"}, {"launcher-hint-later", "Not now"}, {"launcher-hint-on", "Turn on and play"}, {"drm-restore-later", "Not now"}, {"drm-restore-run", "Download again"}, {"folder-recipe-skip", "Don't use it"}, {"folder-recipe-use", "Use the recipe"}, {"logs", "Open logs"}, {"logs-back", "Back"},
+        {"uninstall", "Uninstall…"}, {"import-remove", "Remove from library…"}, {"uninstall-delete-saves", "Delete saves too"}, {"remove-playden-delete-saves", "Delete saves too"}, {"remove-playden-confirm", "Uninstall Playden"}, {"run-once-dont-show", "Don't show again"}, {"launcher-help-dont-show", "Don't show again"}, {"launcher-help-on", "Turn on"}, {"launcher-hint-later", "Not now"}, {"launcher-hint-on", "Turn on and play"}, {"setting-suggestion-later", "Not now"}, {"setting-suggestion-on", "Change and play"}, {"drm-restore-later", "Not now"}, {"drm-restore-run", "Download again"}, {"folder-recipe-skip", "Don't use it"}, {"folder-recipe-use", "Use the recipe"}, {"logs", "Open logs"}, {"logs-back", "Back"},
         {"logs-pick", "Logs"}, {"log-install", "Install log"}, {"log-auth", "Sign-in log"},
         {"log-launch", "Launch log"}, {"log-cloud", "Cloud saves log"}, {"logs-refresh", "Refresh"},
         {"cloud-sync", "Cloud saves"}, {"cloud-choose", "Cloud saves"}, {"cloud-use-cloud", "Use Cloud saves"},
@@ -3980,6 +3981,9 @@ void Simulation::close_game_modals() {
         // About the game played: "Activate <game> first" stays until OK.
         if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "not-activated-ok") != modal.action_keys.end())
             return false;
+        // About the game played last. It comes up while the stores' libraries still load, and only once.
+        if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "setting-suggestion-on") != modal.action_keys.end())
+            return false;
         // Not about the game on screen: the folder recipe question waits for its answer.
         if (std::find(modal.action_keys.begin(), modal.action_keys.end(), "folder-recipe-use") != modal.action_keys.end())
             return false;
@@ -4238,6 +4242,43 @@ bool Simulation::NotifyLauncherHint(GameId id, const std::string& program) {
     return true;
 }
 
+bool Simulation::NotifySettingSuggestion(GameId id, const std::string& suggestion) {
+    const auto* game = find_game(state_, id);
+    if (!game) return false;
+    const auto* offer = rt::FindLogSuggestion(suggestion);
+    const auto* row = offer ? rt::FindSetting(offer->setting) : nullptr;
+    if (!live() || !row) return true;
+    const auto choice = std::find_if(row->choices.begin(), row->choices.end(),
+                                     [&](const auto& each) { return each.value == offer->value; });
+    if (choice == row->choices.end()) return true;
+    AlertPrompt alert;
+    alert.title = offer->title;
+    alert.body = game->title + offer->problem + "\n\nSet " + row->label + " to " + choice->label + " for this game?";
+    alert.settings_game = id;
+    alert.suggestion = offer->id;
+    alert_prompts_.push_back(std::move(alert));
+    show_alert_prompt();
+    rebuild_view();
+    return true;
+}
+
+void Simulation::change_setting_and_play(GameId game, const std::string& setting, const std::string& value,
+                                         const std::string& failed) {
+    if (!game.valid() || !find_game(state_, game)) return;
+    state_.navigation.selected_game_id = game;
+    const auto had = state_.game_settings.find(game);
+    const std::optional<rt::GameSettingsRecord> before = had == state_.game_settings.end() ? std::nullopt : std::make_optional(had->second);
+    // Play reads the settings from disk: without them it would fail the same way.
+    if (set_game_setting(setting, value) && save_profile()) {
+        pending_runtime_play_requests_.push_back(game);
+        return;
+    }
+    // As it was, so the sheet doesn't show the new value and a later save doesn't keep it unasked.
+    if (before) state_.game_settings[game] = *before;
+    else state_.game_settings.erase(game);
+    show_alert("The setting could not be saved", failed);
+}
+
 void Simulation::show_alert(std::string title, std::string body, GameId settings_game) {
     const bool queued = std::any_of(alert_prompts_.begin(), alert_prompts_.end(), [&](const AlertPrompt& alert) {
         return alert.title == title && alert.body == body;
@@ -4278,6 +4319,8 @@ void Simulation::show_alert_prompt() {
     auto alert = std::move(*next);
     alert_prompts_.erase(next);
     alert_settings_game_ = alert.settings_game;
+    alert_suggestion_ = alert.suggestion;
+    if (!alert.suggestion.empty()) suggestion_shown_ = true;
     if (!alert.folder_recipe.empty()) {
         const auto* game = find_game(state_, alert.settings_game);
         const auto name = game ? game->title : std::string("The game");
@@ -4322,7 +4365,9 @@ void Simulation::show_alert_prompt() {
     std::vector<std::string> actions = {"alert-ok"};
     if (alert.settings_game.valid()) actions = {"alert-ok", "alert-settings"};
     if (alert.launcher_hint) actions = {"launcher-hint-later", "launcher-hint-on"};
-    ModalEntry prompt{"confirmation", std::move(alert.title), state_.navigation.focus_key, std::move(actions), alert.launcher_hint ? 1 : 0, false};
+    const bool offers = alert.launcher_hint || !alert.suggestion.empty();
+    if (!alert.suggestion.empty()) actions = {"setting-suggestion-later", "setting-suggestion-on"};
+    ModalEntry prompt{"confirmation", std::move(alert.title), state_.navigation.focus_key, std::move(actions), offers ? 1 : 0, false};
     prompt.body = alert.body.empty() ? std::string(" ") : std::move(alert.body);
     open_modal(std::move(prompt));
 }
@@ -14732,6 +14777,7 @@ void Simulation::activate() {
             pending_runtime_play_requests_.push_back(game);
         }
     } else if (action_name == "ready-later" || action_name == "alert-ok" || action_name == "launcher-hint-later" ||
+               action_name == "setting-suggestion-later" ||
                action_name == "update-ready-later" || action_name == "drm-restore-later" ||
                action_name == "not-activated-ok") {
         close_modal();
@@ -14754,21 +14800,14 @@ void Simulation::activate() {
     } else if (action_name == "launcher-hint-on") {
         const auto game = alert_settings_game_;
         close_modal();
-        if (game.valid() && find_game(state_, game)) {
-            state_.navigation.selected_game_id = game;
-            const auto had = state_.game_settings.find(game);
-            const std::optional<rt::GameSettingsRecord> before = had == state_.game_settings.end() ? std::nullopt : std::make_optional(had->second);
-            set_game_setting("start_through_launcher", "on");
-            // Play reads the settings from disk: without them it would fail the same way.
-            if (save_profile()) {
-                pending_runtime_play_requests_.push_back(game);
-            } else {
-                // As it was, so the sheet doesn't say On and a later save doesn't turn it on unasked.
-                if (before) state_.game_settings[game] = *before;
-                else state_.game_settings.erase(game);
-                show_alert("The setting could not be saved", "Start through a launcher is not on yet. Try again from Game settings.");
-            }
-        }
+        change_setting_and_play(game, "start_through_launcher", "on",
+                                "Start through a launcher is not on yet. Try again from Game settings.");
+    } else if (action_name == "setting-suggestion-on") {
+        const auto game = alert_settings_game_;
+        const auto* offer = rt::FindLogSuggestion(std::exchange(alert_suggestion_, std::string()));
+        const auto* row = offer ? rt::FindSetting(offer->setting) : nullptr;
+        close_modal();
+        if (row) change_setting_and_play(game, offer->setting, offer->value, row->label + " is not changed yet. Try again from Game settings.");
     } else if (action_name == "start-failed-settings" || action_name == "start-failed-report") {
         const auto game = alert_settings_game_;
         // Change settings leaves the dialog; the report opens over it, so Circle comes back to it.

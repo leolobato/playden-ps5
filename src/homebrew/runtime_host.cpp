@@ -208,6 +208,7 @@ bool CommunityRecipeNamesGame(const rt::RuntimeInstall& record) {
 // Private runtime state files, one per game or install.
 std::string GeneratedRecipeFile(const std::string& recipe_id) { return "recipe-" + recipe_id + ".json"; }
 std::string RecipeRegistryFile(const std::string& install_id) { return "recipe-registry-" + install_id + ".json"; }
+constexpr const char* kLogSuggestionsFile = "log-suggestions.txt";
 
 // Staged, its registration submitted, and only waiting for the mounter's next scan (with Playden open on
 // ShadowMountPlus 1.7beta6 and later, once Playden quits on older ones): the game is ready to play from Home. A
@@ -1393,6 +1394,104 @@ std::string RuntimeHost::SteamStubStep(const GameFiles& files) {
     log(rt::UnpackSteamStubPrograms(files.root.string(), {path}), " launcher");
   }
   return {};
+}
+
+bool RuntimeHost::SuggestionApplies(Composition& c, const rt::RuntimeInstall& record, const rt::LogSuggestion& suggestion) {
+  const auto* applied = RecipeOf(c, record);
+  if (!applied) return false;
+  // What the next Play takes: an earlier Playden's recipe may not have the game's defaults yet.
+  auto recipe = *applied;
+  rt::ApplyGameDefaults(&recipe);
+  // Set by the recipe is set on purpose, like the player's own choice.
+  auto saved = config_.settings_record ? config_.settings_record(GameOf(record)) : std::nullopt;
+  if (recipe.defaults.count(suggestion.setting) || (saved && saved->overrides.count(suggestion.setting))) return false;
+  const auto resolved = saved ? RecordPreset(c, &*saved) : std::nullopt;
+  if (resolved && resolved->settings.count(suggestion.setting)) return false;
+  // With the change, as the player would save it: a value the profile has no room for isn't offered.
+  auto overrides = saved ? saved->overrides : std::map<std::string, std::string>{};
+  overrides[suggestion.setting] = suggestion.value;
+  rt::EffectiveSettings settings;
+  rt::SettingsError error;
+  if (!rt::BuildEffectiveSettings(recipe, resolved ? &*resolved : nullptr, overrides, TitleKit(c, record), &settings, &error))
+    return false;
+  const auto& row = settings.values.at(suggestion.setting);
+  return row.available && !row.locked && row.value == suggestion.value;
+}
+
+void RuntimeHost::SuggestFromLogs(Composition& c) {
+  // Once per Playden start: the worker starts its services again when the runtime kit changes.
+  if (std::exchange(logs_checked_, true)) return;
+  // A problem from weeks ago isn't news, and a first look doesn't have to read every game's log.
+  constexpr std::int64_t kRecentSeconds = 7 * 24 * 60 * 60;
+  const auto began = std::chrono::steady_clock::now();
+  const auto now = config_.now_ms() / 1000;
+  const auto before = ReadLogSuggestionState(c);
+  rt::LogSuggestionState state;  // games that are gone drop out
+  std::vector<std::pair<rt::SessionReport, rt::RuntimeInstall>> reports;
+  for (const auto& record : c.repository.Snapshot()) {
+    const auto known = before.find(record.install_id);
+    if (known != before.end()) state[record.install_id] = known->second;
+    if (record.state != rt::PreparationState::kReady) continue;
+    auto report = rt::NewestSessionReport((HostPath(record.data_root) / "library/logs").string());
+    if (report.path.empty() || report.changed + kRecentSeconds < now ||
+        (known != before.end() && known->second.report == report.changed))
+      continue;
+    reports.emplace_back(std::move(report), record);
+  }
+  // The game played last first. Once there is something to offer, the other reports wait for the next start.
+  std::stable_sort(reports.begin(), reports.end(),
+                   [](const auto& a, const auto& b) { return a.first.changed > b.first.changed; });
+  std::size_t read = 0;
+  for (const auto& [report, record] : reports) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (stopping_) break;
+    }
+    const auto text = rt::ReadSessionReport(report);
+    if (text.empty()) continue;  // not readable now: looked at again next time
+    ++read;
+    const rt::LogSuggestion* offer = nullptr;
+    const auto known = state.find(record.install_id);
+    for (const auto* found : rt::MatchLogSuggestions(text)) {
+      const bool offered = known != state.end() && known->second.offered.count(found->id) != 0;
+      const bool applies = !offered && SuggestionApplies(c, record, *found);
+      Log("log suggestion app=" + std::to_string(record.runtime_number) + " id=" + found->id + " setting=" + found->setting +
+          "=" + found->value + (applies ? " offered" : offered ? " not offered: offered before" : " not offered: doesn't apply"));
+      if (applies && !offer) offer = found;
+    }
+    if (offer) {
+      // Recorded once its dialog was shown (RecordShownSuggestion): it may wait for the library, or behind another one.
+      offered_suggestion_ = OfferedSuggestion{record.install_id, report.changed, offer->id};
+      Publish([&, number = record.runtime_number](RuntimeSnapshot& s) { s.setting_suggestions[number] = offer->id; });
+      break;
+    }
+    state[record.install_id].report = report.changed;
+  }
+  if (rt::SerializeLogSuggestionState(state) != rt::SerializeLogSuggestionState(before)) WriteLogSuggestionState(c, state);
+  Log("log suggestions checked reports=" + std::to_string(read) + " ms=" +
+      std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
+}
+
+void RuntimeHost::RecordShownSuggestion(Composition& c) {
+  if (!offered_suggestion_) return;
+  auto state = ReadLogSuggestionState(c);
+  auto& seen = state[offered_suggestion_->install_id];
+  seen.report = offered_suggestion_->report;
+  seen.offered.insert(offered_suggestion_->id);
+  offered_suggestion_.reset();
+  WriteLogSuggestionState(c, state);
+}
+
+rt::LogSuggestionState RuntimeHost::ReadLogSuggestionState(Composition& c) {
+  const auto bytes = c.storage.Read(kLogSuggestionsFile, 256 * 1024);
+  return bytes.ok() ? rt::ParseLogSuggestionState(std::string(bytes.value().begin(), bytes.value().end()))
+                    : rt::LogSuggestionState{};
+}
+
+void RuntimeHost::WriteLogSuggestionState(Composition& c, const rt::LogSuggestionState& state) {
+  const auto text = rt::SerializeLogSuggestionState(state);
+  if (const auto written = c.storage.WriteAtomic(kLogSuggestionsFile, Bytes(text.begin(), text.end())); !written.ok())
+    Log("log suggestions not saved: " + written.message());
 }
 
 void RuntimeHost::LogPlaySettings(Composition& c, const rt::RuntimeInstall& record) {
@@ -3756,6 +3855,14 @@ bool RuntimeHost::FilesChanged(const rt::RuntimeInstall& record) const {
   if (record.install_path.empty()) return false;
   struct stat info{};
   return lstat((HostPath(record.install_path) / installs::kFilesChangedName).c_str(), &info) == 0 && S_ISREG(info.st_mode);
+}
+
+void RuntimeHost::SettingSuggestionShown() {
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    suggestion_shown_ = true;
+  }
+  wake_.notify_all();
 }
 
 void RuntimeHost::CheckActivity(std::uint32_t app_id) {
@@ -10823,6 +10930,11 @@ bool RuntimeHost::RunServices() {
       Log("startup bottles opened=" + std::to_string(settled) + " ms=" +
           std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - began).count()));
   }
+  // After the first frame too: the logs of the games played since the last look.
+  if (composition && composition->repository.Loaded()) {
+    const auto suggest_hold = hold();
+    SuggestFromLogs(*composition);
+  }
   bool reload = false;
   ScheduleRegistrationCheck(composition.get());
   for (;;) {
@@ -10851,6 +10963,7 @@ bool RuntimeHost::RunServices() {
     bool renew_check = false;
     bool registration_check = false;
     bool share_runtime = false;
+    bool suggestion_shown = false;
     {
       std::unique_lock<std::mutex> lock(mutex_);
       // Preparation changes install records that Handoff reads on the
@@ -10860,7 +10973,7 @@ bool RuntimeHost::RunServices() {
                !play_requests_.empty() ||
                cleanup_requested_ || measure_requested_ || (share_runtime_requested_ && !snapshot_.handoff_ready) || play_scan_requested_ || !activity_requests_.empty() ||
                title_names_changed_ || store_publishers_changed_ || store_drm_changed_ ||
-               gone_installs_changed_ ||
+               gone_installs_changed_ || suggestion_shown_ ||
                installs_recheck_requested_ ||
                steam_account_changed_ ||
                (steam_catch_up_due_ && steam_id_ != 0 && !snapshot_.handoff_ready) ||
@@ -10891,7 +11004,13 @@ bool RuntimeHost::RunServices() {
       else if (config_.publisher_refresh) wake_.wait_until(lock, deadline(renew_check_at_), [&] { return ready() || launch_poll_; });
       else if (registration_check_at_) wake_.wait_until(lock, *registration_check_at_, [&] { return ready() || launch_poll_; });
       else wake_.wait(lock, [&] { return ready() || launch_poll_; });
+      suggestion_shown = std::exchange(suggestion_shown_, false);
       if (stopping_) {
+        if (suggestion_shown && composition) {
+          lock.unlock();
+          RecordShownSuggestion(*composition);
+          lock.lock();
+        }
         // A sign-out not acted on yet still takes the kept sessions with it.
         if (steam_account_changed_ && !steam_id_ && composition) {
           steam_account_changed_ = false;
@@ -10961,6 +11080,7 @@ bool RuntimeHost::RunServices() {
         registration_check_at_.reset();
       }
     }
+    if (suggestion_shown && composition) RecordShownSuggestion(*composition);
     // Work that may hand a game the Steam session (OnlineSessionStep) reads it now, before the hold: the session
     // store takes the hold under its own lock, and a sign-in in progress holds that lock. Wiped after the batch.
     struct ForgetOnlineSession {

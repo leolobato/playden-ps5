@@ -2017,6 +2017,25 @@ void live_names_program_found_instead_of_steam_default(const std::filesystem::pa
 
 // Run launcher or setup (Game actions): a program from the game folder, its settings launcher, starts once through
 // Play's own request, which carries the program; Game settings and the next Play stay the game's.
+// The suggestion comes up at start-up, and the stores' libraries that arrive after it can change the selected game.
+void live_setting_suggestion_outlives_the_library(const std::filesystem::path& base) {
+    std::filesystem::create_directories(base);
+    auto model = make_live(base);
+    model.UpdateAccount({AuthState::SignedIn, "account", "Owner", {}, {}, false});
+    playden::GameSummary first, second;
+    first.id = SteamId(220);
+    first.title = "First";
+    second.id = SteamId(35140);
+    second.title = "Second";
+    check(model.UpdateLibrary({{first, second}, false, {}, false, true, 100}), "setting suggestion: library delivered");
+    check(model.state().navigation.selected_game_id == SteamId(220), "setting suggestion: another game is selected");
+    model.NotifySettingSuggestion(SteamId(35140), "shared-video-textures");
+    check(model.UpdateLibrary({{second}, false, {}, false, true, 101}), "setting suggestion: library delivered again");
+    check(model.state().navigation.selected_game_id == SteamId(35140) && !model.state().navigation.modals.empty() &&
+              model.state().navigation.modals.back().title == "Videos may not show",
+          "setting suggestion: the dialog stays when the library changes the selected game");
+}
+
 void live_runs_setup_program_once(const std::filesystem::path& base) {
     using playden::homebrew::GameId;
     using playden::homebrew::TitleActivity;
@@ -2158,6 +2177,44 @@ void live_runs_setup_program_once(const std::filesystem::path& base) {
           "launcher hint: it turns the setting on and plays");
     model.NotifyLauncherHint(SteamId(35140), "Binaries/BatmanAC.exe");
     check(model.state().navigation.modals.empty(), "launcher hint: not offered with the setting on");
+
+    // A log that shows a problem offers the setting that fixes it, in the words of the list's entry and the row.
+    check(!model.NotifySettingSuggestion(SteamId(99999999), "shared-video-textures") && model.NotifySettingSuggestion(SteamId(35140), "unknown") &&
+              model.state().navigation.modals.empty(),
+          "setting suggestion: a game not listed yet is told later, and an unknown one never");
+    check(model.NotifySettingSuggestion(SteamId(35140), "shared-video-textures") &&
+              model.state().navigation.modals.back().title == "Videos may not show" &&
+              model.state().navigation.modals.back().body.find(
+                  " had trouble showing its videos. They may be green, black or missing.\n\n"
+                  "Set Video decoding to System memory for this game?") != std::string::npos,
+          "setting suggestion: the dialog says what was wrong and what it changes");
+    check(model.TakeSettingSuggestionShown() && !model.TakeSettingSuggestionShown(), "setting suggestion: told once it is on screen");
+    activate(model, "setting-suggestion-later");
+    check(model.state().navigation.modals.empty() && model.TakeRuntimePlayRequests().empty() &&
+              !model.state().game_settings.at(SteamId(35140)).overrides.count("video_decoding"),
+          "setting suggestion: Not now changes nothing");
+    model.NotifySettingSuggestion(SteamId(35140), "shared-video-textures");
+    activate(model, "setting-suggestion-on");
+    check(model.TakeRuntimePlayRequests() == std::vector<playden::GameId>{SteamId(35140)} &&
+              model.state().game_settings.at(SteamId(35140)).overrides.at("video_decoding") == "memory",
+          "setting suggestion: it changes the setting and plays");
+    // No room in the profile for its environment line: nothing changes, and the game doesn't start as it was.
+    model.SetKitCapabilities(playden::runtime::KitCapabilitiesFromManifest(
+        {"launcher-mode", "dxvk", playden::runtime::kKitEnvironment, playden::runtime::kKitOpenGLZink, playden::runtime::kKitUsbHid}, true));
+    playden::runtime::GameSettingsRecord full;
+    full.revision = 9;
+    full.overrides = {{"graphics", "dxvk"}, {"usb_controllers", "on"}, {"syscall_dispatch", "off"}, {"environment", "PW_A=1;PW_B=1;PW_C=1;PW_D=1"}};
+    const auto full_file = base / "full-settings.json";
+    std::string full_reason;
+    check(playden::runtime::SaveGameSettingsFile(full_file.string(), {{SteamId(35140), full}}, &full_reason), "setting suggestion: seed");
+    model.SetGameSettingsFile(full_file);
+    model.NotifySettingSuggestion(SteamId(35140), "shared-video-textures");
+    activate(model, "setting-suggestion-on");
+    check(model.TakeRuntimePlayRequests().empty() && !model.state().navigation.modals.empty() &&
+              model.state().navigation.modals.back().title == "The setting could not be saved" &&
+              model.state().game_settings.at(SteamId(35140)) == full,
+          "setting suggestion: a change that is refused starts nothing");
+    activate(model, "alert-ok");
 
     // Up from a side menu's top row goes round to its last row, and carries on from there; Down from the last row
     // goes round to the top. A held direction stops at the end first.
@@ -5582,6 +5639,7 @@ int main() {
     live_names_program_found_instead_of_epic_default(base / "epic-swap");
     live_ea_size_estimate(base / "ea-size");
     live_runs_setup_program_once(base);
+    live_setting_suggestion_outlives_the_library(base / "setting-suggestion");
     live_imported_game_steam_app_id(base);
     live_linked_long_recipe_id(base / "linked");
     live_imported_program_seeds_once(base);

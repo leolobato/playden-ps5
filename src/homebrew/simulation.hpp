@@ -1592,6 +1592,11 @@ public:
     // The game's last run tried to start this program and couldn't: offers launcher mode.
     // False until the game is known, so the caller tells it again.
     bool NotifyLauncherHint(GameId id, const std::string& program);
+    // The log of the game's last run shows a problem one of its settings fixes (a runtime::LogSuggestion id): offers to
+    // change it and play. False until the game is known, so the caller tells it again.
+    bool NotifySettingSuggestion(GameId id, const std::string& suggestion);
+    // Whether that dialog came on screen since the last call: it may wait behind another one.
+    bool TakeSettingSuggestionShown() { return std::exchange(suggestion_shown_, false); }
     // A preparation the player started left the game waiting for the PS5: ask, when
     // nothing else is open, whether to quit to the PS5 Home screen to play it.
     void NotifyReadyToPlay(GameId id);
@@ -2458,6 +2463,7 @@ private:
         // the library names the game.
         std::string folder_recipe;
         bool folder_recipe_replaces = false;  // the game had settings when it was added
+        std::string suggestion;  // a runtime::LogSuggestion id: offers its setting
     };
     // The folder recipe question open now, until the player answers it (Circle is Don't use it). Dialogs closed without
     // an answer (a page that clears them) put it back in the queue.
@@ -2477,6 +2483,10 @@ private:
     // A game Playden handed off didn't start: its "Did it start?" is answered, and the runtime's notice for it is quiet.
     void settle_start_failure(GameId id);
     GameId alert_settings_game_;  // the game the open failure dialog's "Game settings" opens
+    std::string alert_suggestion_;  // the open dialog's AlertPrompt::suggestion
+    bool suggestion_shown_ = false;
+    // Saves one setting of the game and starts it. A setting that can't be saved is put back and told (`failed`).
+    void change_setting_and_play(GameId game, const std::string& setting, const std::string& value, const std::string& failed);
     // Games refused at Prepare whose program or "Try anyway" the player changed since: their page
     // no longer shows the old refusal.
     std::set<GameId> rechosen_after_refusal_;

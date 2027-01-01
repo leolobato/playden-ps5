@@ -73,6 +73,7 @@ add_library(playden_steam_cm_codec STATIC
     "${CMAKE_SOURCE_DIR}/src/runtime/my_presets.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/my_templates.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_ini.cpp"
+    "${CMAKE_SOURCE_DIR}/src/runtime/log_suggestions.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/recipe_files.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/game_migrations.cpp"
     "${CMAKE_SOURCE_DIR}/src/runtime/kit_version.cpp"
@@ -854,6 +855,9 @@ if(BUILD_TESTING)
     add_executable(runtime_recipe_ini_test tests/runtime_recipe_ini_test.cpp)
     target_link_libraries(runtime_recipe_ini_test PRIVATE playden_steam_cm_codec)
     add_test(NAME runtime_recipe_ini COMMAND runtime_recipe_ini_test)
+    add_executable(runtime_log_suggestions_test tests/runtime_log_suggestions_test.cpp)
+    target_link_libraries(runtime_log_suggestions_test PRIVATE playden_steam_cm_codec)
+    add_test(NAME runtime_log_suggestions COMMAND runtime_log_suggestions_test)
     add_executable(runtime_recipe_files_test tests/runtime_recipe_files_test.cpp)
     target_link_libraries(runtime_recipe_files_test PRIVATE playden_steam_cm_codec)
     add_test(NAME runtime_recipe_files COMMAND runtime_recipe_files_test)

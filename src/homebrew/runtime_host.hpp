@@ -9,6 +9,7 @@
 #include "runtime/game_settings.h"
 #include "runtime/install_service.h"
 #include "runtime/launch_service.h"
+#include "runtime/log_suggestions.h"
 #include "runtime/my_presets.h"
 #include "runtime/my_templates.h"
 #include "runtime/leftover_titles.h"
@@ -674,6 +675,9 @@ struct RuntimeSnapshot {
   std::map<std::uint32_t, std::string> play_notices;
   // Games whose last run couldn't start a program in their folder: a launcher, without launcher mode. Told once.
   std::map<std::uint32_t, std::string> launcher_hints;
+  // A game whose last run's log shows a problem one of its settings fixes (runtime::LogSuggestion ids, #1649), by runtime
+  // number. Offered once per game, at most one each time Playden starts.
+  std::map<std::uint32_t, std::string> setting_suggestions;
   // Steam games with Ubisoft Connect's loader, by runtime number, served or not: Game settings shows their Ubisoft
   // Connect row (Simulation::game_settings_row_shown).
   std::set<std::uint32_t> publisher_choice_games;
@@ -840,6 +844,8 @@ class RuntimeHost {
   // Asks the console whether a game's PS5 title runs (from any origin, Home
   // included). A game with no prepared title reports stopped.
   void CheckActivity(std::uint32_t runtime_number);
+  // The dialog for the snapshot's setting_suggestions entry was on screen.
+  void SettingSuggestionShown();
   // CheckActivity, waiting up to `timeout` for the answer (kUnknown without one). For other
   // threads, such as the Cloud worker checking a game just before moving its saves.
   runtime::NativeActivity ActivityNow(std::uint32_t runtime_number, std::chrono::milliseconds timeout);
@@ -1465,6 +1471,21 @@ class RuntimeHost {
   // an installer the pack covers (its runtime's installers and covered_installers) for a game it lists. Without the
   // pack they keep waiting.
   void OfferPublisherHints(Composition& composition, runtime::Publisher publisher);
+  // Looks at the session reports written since the last look and publishes a setting to offer (setting_suggestions), once
+  // per Playden start.
+  void SuggestFromLogs(Composition& composition);
+  // Whether the game can take the suggested value and nobody chose another one.
+  bool SuggestionApplies(Composition& composition, const runtime::RuntimeInstall& record,
+                         const runtime::LogSuggestion& suggestion);
+  // The suggestion was on screen: it isn't made again.
+  void RecordShownSuggestion(Composition& composition);
+  runtime::LogSuggestionState ReadLogSuggestionState(Composition& composition);
+  void WriteLogSuggestionState(Composition& composition, const runtime::LogSuggestionState& state);
+  // The one published, until its dialog was shown. Worker only.
+  struct OfferedSuggestion { std::string install_id; std::int64_t report = 0; std::string id; };
+  std::optional<OfferedSuggestion> offered_suggestion_;
+  bool logs_checked_ = false;
+  bool suggestion_shown_ = false;  // under mutex_
   // Empty when the publisher's pack release and manifest are loaded, otherwise why not.
   std::string LoadPublisher(Composition& composition, runtime::Publisher publisher);
   std::string StagePublisher(Composition& composition, const runtime::RuntimeInstall& record);

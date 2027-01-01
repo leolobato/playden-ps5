@@ -1509,6 +1509,7 @@ void Controller::TickRuntime() {
       }
     }
   }
+  if (model_.TakeSettingSuggestionShown()) runtime_->SettingSuggestionShown();
   auto plays = model_.TakeRuntimePlayRequests();
   {
     auto programs = model_.TakeRuntimeSetupPrograms();
@@ -2083,6 +2084,11 @@ void Controller::TickRuntime() {
         hint != snapshot.launcher_hints.end() && !launcher_hints_told_.count(hint->first) &&
         model_.NotifyLauncherHint(id, hint->second))
       launcher_hints_told_.insert(hint->first);
+    // A setting that fixes what its last run's log shows.
+    if (const auto offer = snapshot.setting_suggestions.find(NumberIn(snapshot, id));
+        offer != snapshot.setting_suggestions.end() && !setting_suggestions_told_.count(offer->first) &&
+        model_.NotifySettingSuggestion(id, offer->second))
+      setting_suggestions_told_.insert(offer->first);
     // What the latest Play went ahead without (Microsoft's MFC), unless something newer is said.
     if (const auto notice = snapshot.play_notices.find(NumberIn(snapshot, id));
         notice != snapshot.play_notices.end() && game.play_detail.empty())
