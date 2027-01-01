@@ -189,7 +189,7 @@
     "retained_runtime_artifact_revision": "bceed2d-kit-h-r1",
     "upstream_url": "https://github.com/mpereiraesaa/prospero-win.git",
     "branch": "main",
-    "note": "Up to a0d6d7e2: see this file's git history; those are in runtime kit 0.53. Playden doesn't set [runtime] fast_clock (Wine 1080). 140f6f78 keeps an XACT track's properties after its wave ends (Wine 1084), against the division by zero in Saints Row 2 and Resident Evil 4 2005 (#1005); it needs a kit after 0.53 with every xactengine* module rebuilt. e7b08e6f takes the late alert of a timed out address wait (Wine 1087), against the 5 second stalls and the driver fault in DOOM 64 (#1591); it needs a kit after 0.53 with ntdll.dll rebuilt for both architectures. 715d8084 runs an XAudio2 source without sends at its own rate (Wine 1086), so the voices in Metro 2033 are heard (#1641); it needs a kit after 0.53 with every xaudio2_* and xactengine* module rebuilt."
+    "note": "Up to 715d8084: see this file's git history; those are in runtime kit 0.54. Playden doesn't set [runtime] fast_clock (Wine 1080)."
   },
   "prospero_bottle_preparation": {
     "hl2-fresh-v16": {
@@ -238,9 +238,9 @@
   "prospero_kit": {
     "kit_id": "playden-kit",
     "published": false,
-    "status": "Kit 0.53, installed as playden-kit. Kit 0.52 with Wine and the any-title shell of prospero-win a0d6d7e (Wine 1080 and 1083, pictures drawn without Vulkan above 1920x1200, a USB mouse's side buttons, both USB keyboard ports) and RADV from PS5_Mesa cd027cb6 (swapchains above the mode). The root helper, Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
-    "manifest_sha256": "a1b55048a8c6006538003044d100c16b7c848efa6d6c829a767a5145d602faff",
-    "files_sha256": "86ea6359b86c407c14c90072308132da6cf35724d73654e1ca4cb9b87e04d9cb",
+    "status": "Kit 0.54, installed as playden-kit. Kit 0.53 with Wine and the any-title shell of prospero-win 715d808 (Wine 1084, 1086 and 1087: an XACT track's properties after its wave ends, an XAudio2 source without sends, the late alert of a timed out address wait). RADV from PS5_Mesa cd027cb6, the root helper, Zink from PS5_Mesa 542a959c and DXVK v2.6.2-fence-fix.2 are unchanged. Denuvo games still need kstuff-ng's Syscall User Dispatch (kekcall 8) and DRM system calls on. Bottles need no Recreate.",
+    "manifest_sha256": "6cb7bf2391caa2594e8d20e336c1903f90be83424cc160fd93cd151e6dc7fe12",
+    "files_sha256": "821809c07b67aaa6cbf5304105deb47d9c0f33924fed41694805d18859f9d939",
     "console_root": "/data/playden/kits/playden-kit",
     "firmware": [
       "13.60"
@@ -289,9 +289,9 @@
       "wine-shared-sections",
       "wow64_i386"
     ],
-    "wrapper_revision": "a0d6d7e2e7ad62b504899a4caf82f154bce5829b",
-    "runtime_artifact_revision": "a0d6d7e-kit-0.53",
-    "runtime_inventory_source": "Kit 0.53: staged by kits/kit-0.53/stage.py in the kit archive: kit 0.52 with ntdll and libvulkan from a cross build of prospero-win a0d6d7e with RADV from PS5_Mesa cd027cb6 (no other built module differs), and the shell of a0d6d7e with kit 0.52's lapy.elf and lapy-manifest.json. Packaged with prospero-win a0d6d7e's tools/package_playden_kit.py.",
+    "wrapper_revision": "715d808470b9e200f0777e50831d41f1e5330011",
+    "runtime_artifact_revision": "715d808-kit-0.54",
+    "runtime_inventory_source": "Kit 0.54: staged by kits/kit-0.54/stage.py in the kit archive: kit 0.53 with ntdll.dll and every xaudio2_* and xactengine* DLL, for both architectures, from a cross build of prospero-win 715d808 with RADV from PS5_Mesa cd027cb6 (no other built module differs), and the shell of 715d808 with kit 0.53's lapy.elf and lapy-manifest.json. Packaged with prospero-win 715d808's tools/package_playden_kit.py.",
     "wine_mono": {
       "version": "11.3.0",
       "url": "https://dl.winehq.org/wine/wine-mono/11.3.0/wine-mono-11.3.0-x86.tar.xz",
