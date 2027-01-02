@@ -623,6 +623,20 @@ int main() {
     CHECK(FindSteamCegExecutables(dnf_root.string()) == std::vector<std::string>{"System/Engine.dll"});
     CHECK(!ProbeGame(dnf_root.string(), "Tools/Viewer.exe").steam_ceg);
 
+    // The libraries beside each program, for the Game's own libraries row: lower case, without .dll, in name order;
+    // a folder two programs share is theirs both, and other files and folders are not libraries.
+    std::ofstream(dnf_root / "System/D3DCompiler_43.DLL") << "x";
+    std::ofstream(dnf_root / "System/readme.txt") << "x";
+    fs::create_directories(dnf_root / "System/plugins.dll");
+    const auto beside = LibrariesBesidePrograms(
+        dnf_root.string(), {"System\\DukeForever.exe", "System/DukeForeverServer.exe", "Tools/Viewer.exe", "Setup.exe",
+                            "../outside.exe", "Missing/Game.exe"});
+    const std::vector<std::string> system_libraries = {"d3dcompiler_43", "dncommon", "editor", "engine"};
+    CHECK(beside.size() == 5);
+    CHECK(beside.at("system/dukeforever.exe") == system_libraries);
+    CHECK(beside.at(ProgramLibrariesKey("System\\DukeForeverServer.exe")) == system_libraries);
+    CHECK(beside.at("tools/viewer.exe").empty() && beside.at("setup.exe").empty() && beside.at("missing/game.exe").empty());
+
     // Denuvo's protector renames and shuffles a program's sections (Maneater's game program below, read from the Epic
     // copy) and moves its entry point out of ".text". FindDenuvoExecutables finds that program under the game's folders
     // and not the launcher beside it.

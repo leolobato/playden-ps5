@@ -9741,6 +9741,12 @@ std::string RuntimeHost::PublisherProgram(Composition& c, std::uint32_t app_id, 
 void RuntimeHost::PublisherHelperTarget(Composition& c, const rt::RuntimeInstall& record, rt::ProfileTarget* target) {
   target->steam_ceg = !rt::FindSteamCegExecutables(HostPath(record.install_path).string()).empty();
   target->denuvo = record.store_drm == "denuvo";
+  // The libraries beside the programs the game may start with, for the Game's own libraries row.
+  std::vector<std::string> programs;
+  if (!record.launch_path.empty()) programs.push_back(record.launch_path);
+  if (const auto* recipe = RecipeOf(c, record))
+    for (const auto& entry : recipe->launch_entries) programs.push_back(entry.executable);
+  target->program_libraries = rt::LibrariesBesidePrograms(HostPath(record.install_path).string(), programs);
   const auto* game = PublisherOf(c, record);
   if (!game || !LoadPublisher(c, game->publisher).empty()) return;
   // A game the player turned Ubisoft Connect on for starts its own program: the default title's program_args

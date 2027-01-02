@@ -111,6 +111,14 @@ GameProbe ProbeGame(const std::string& install_root, const std::string& executab
 // relative to install_root with '/' separators: in walk order, each program's libraries after it, each file once.
 // Bounded walk; skips symlinks and redistributable folders.
 std::vector<std::string> FindSteamCegExecutables(const std::string& install_root);
+// A program's path relative to the install root as LibrariesBesidePrograms keys it: lower case, '/' separators.
+std::string ProgramLibrariesKey(std::string_view program);
+// The libraries in each program's own folder, for programs relative to install_root ('/' or '\\' separated, folders
+// as spelled on disk): ProgramLibrariesKey of the program -> the names of the .dll files beside it, lower case,
+// without the extension. A program outside the game folder is left out, and a folder that can't be read gives none.
+// Reads folder listings only.
+std::map<std::string, std::vector<std::string>> LibrariesBesidePrograms(const std::string& install_root,
+                                                                        const std::vector<std::string>& programs);
 // Whether a Windows program is laid out the way Denuvo's protector leaves it: at least 4 of the section names it draws
 // from and an entry point outside ".text", or sections without names that the program starts in, after the compiler's
 // own, with its import and exception tables moved to new ones. Reads only the program's headers. path is a host path.

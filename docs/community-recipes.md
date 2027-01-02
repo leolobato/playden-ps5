@@ -430,6 +430,10 @@ Playden checks them again on the console:
   same rules as a launch entry's program and folder. Its `arguments`, `extra_arguments`, `dll_overrides`,
   `architecture` and `graphics` defaults are refused (see [Settings-only recipes](#settings-only-recipes-format_version-2)).
 - **Library overrides:** named libraries only, no wildcards (`*`).
+- **Game's own libraries:** `game_libraries` lists the libraries a game loads from its program's folder in place of
+  Wine's, without `.dll`: `d3dcompiler_47`, or `d3dx9_*` for every name that starts so. `off` names none. Without the
+  row, a game uses its own `d3dcompiler_*`, `d3dx9_*`, `d3dx10_*` and `d3dx11_*`. Only files that are there count, and
+  a library `dll_overrides` names keeps that choice. Allowed and flagged.
 - **Environment:** the `environment` row may set any variable the Environment variables row takes, since one may be
   what makes a game work. Names starting with `DXVK_`, `MESA_`, `RADV_`, `SDL_`, `VK_`, `ZINK_`, `GALLIUM_` or `PW_`,
   and `WINE_CPU_TOPOLOGY`, `WINE_PS5_PARK_FILES` and `WINE_PS5_CACHED_FILES`, reach Wine and the drivers through the

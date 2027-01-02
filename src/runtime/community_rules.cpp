@@ -352,6 +352,7 @@ std::vector<std::string> CommunityRecipeFlags(const CommunityRecipe& community) 
   if (const auto* extra = Default(recipe, "extra_arguments")) flags.push_back("extra arguments: " + *extra);
   if (!settings_only && !recipe.dll_overrides.empty()) flags.push_back("library overrides: " + recipe.dll_overrides);
   if (const auto* added = Default(recipe, "library_overrides")) flags.push_back("added library overrides: " + *added);
+  if (const auto* own = Default(recipe, "game_libraries")) flags.push_back("game's own libraries: " + *own);
   if (const auto* registry = Default(recipe, "registry_dll_overrides"))
     flags.push_back("library load order in the registry: " + *registry);
   if (const auto* environment = Default(recipe, "environment")) flags.push_back("environment: " + *environment);

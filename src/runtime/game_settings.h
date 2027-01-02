@@ -671,6 +671,10 @@ struct ProfileTarget {
   // turned the publisher on for: -upc_session_id for Ubisoft Connect). Empty: none.
   std::string publisher_arguments;
   std::string publisher_dll_overrides;
+  // The libraries in the folder of each program the game may start with (LibrariesBesidePrograms): ProgramLibrariesKey
+  // of the program -> their names without .dll. The Game's own libraries row picks from the started program's
+  // (GameLibraryOverrides). Empty: nothing was looked up, and the profile names none.
+  std::map<std::string, std::vector<std::string>> program_libraries;
   // Relative path of Playden's staged Epic launcher inside install_root (".playden-epic/epic-launch.exe") when an Epic
   // game's primary launch option starts through the [launcher] exec chain; empty for other stores and user-picked exes.
   std::string epic_launcher_executable;
@@ -682,6 +686,16 @@ struct ProfileTarget {
 // unless the list names amd_ags_x64 itself. Steam features = Online with the Steam host adds kSteamOverlayOffOverrides
 // last, unless the list names an overlay library itself or has no room left for it.
 std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSettings& settings);
+// The Game's own libraries row. Its default: the shader compiler and D3DX, which Wine has its own builds of but games
+// are tested with Microsoft's.
+inline constexpr const char* kGameLibrariesDefault = "d3dcompiler_*,d3dx9_*,d3dx10_*,d3dx11_*";
+// Whether value is the row's "off" or a ','-separated list of library names without .dll, each alone or ending in
+// one '*' for every name that starts so.
+bool IsGameLibraryPatterns(std::string_view value);
+// The entry the profile's dll_overrides line gets for the row: the libraries (names without .dll) that one of the
+// row's names matches and list doesn't name already, as "a,b=n,b", as many as fit the line after list. Empty: none.
+std::string GameLibraryOverrides(std::string_view patterns, const std::vector<std::string>& libraries,
+                                 const std::string& list);
 bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& settings, const ProfileTarget& target,
                            ProsperoProfile* profile, std::string* reason);
 
