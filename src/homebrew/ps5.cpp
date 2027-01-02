@@ -956,13 +956,14 @@ int main() {
                 for (const auto& problem : art.problems)
                     playden::app::AppendLogLine(log_root, "runtime.log", "folder art app=" + playden::ToKey(game) +
                                                 " not used: " + problem);
-                if (!art.icon_png && !art.background_dds) return std::nullopt;
+                if (!art.icon_png && !art.background_dds && !art.snd0_at9) return std::nullopt;
                 playden::runtime::TitleArtSeed seed;
                 seed.icon_png = std::move(art.icon_png);
                 if (art.background_dds) {
                     seed.sce_sys_files.emplace_back("pic0.dds", *art.background_dds);
                     seed.sce_sys_files.emplace_back("pic1.dds", std::move(*art.background_dds));
                 }
+                if (art.snd0_at9) seed.sce_sys_files.emplace_back("snd0.at9", *art.snd0_at9);
                 playden::app::AppendLogLine(log_root, "runtime.log", "folder art app=" + playden::ToKey(game) +
                                             " icon=" + (seed.icon_png ? "1" : "0") +
                                             " background=" + (seed.sce_sys_files.empty() ? "0" : "1"));

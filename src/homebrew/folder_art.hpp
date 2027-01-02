@@ -19,6 +19,7 @@ inline constexpr const char* kFolderArtDirectory = "playden";
 // (any size, scaled and cropped to fill 16:9).
 inline constexpr const char* kFolderIconName = "icon.png";
 inline constexpr const char* kFolderBackgroundName = "background.png";
+inline constexpr const char* kFolderSoundName = "snd0.at9";
 // The PS5 title background: pic0.dds and pic1.dds, the size and format of Playden's own (DXT1).
 inline constexpr std::uint32_t kTitleBackgroundWidth = 3840;
 inline constexpr std::uint32_t kTitleBackgroundHeight = 2160;
@@ -26,9 +27,11 @@ inline constexpr std::uint32_t kTitleBackgroundHeight = 2160;
 // The art made from a game folder's pictures. A picture that is missing gives nothing; one that can't be used
 // gives nothing and a sentence in `problems`.
 struct FolderArt {
-  std::optional<std::string> icon_png;        // icon0.png, 512x512
-  std::optional<std::string> background_dds;  // pic0.dds and pic1.dds
-  std::vector<std::string> problems;
+    std::optional<std::string> icon_png;        // icon0.png, 512x512
+    std::optional<std::string> background_dds;  // pic0.dds and pic1.dds
+    std::optional<std::string> snd0_at9;
+    
+    std::vector<std::string> problems;
 };
 
 // Reads and converts `<game_folder>/playden/icon.png` and `background.png` (host paths). Links are never followed.
