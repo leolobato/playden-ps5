@@ -5,6 +5,7 @@ EXPORTS
   DeleteFileW
   ExitProcess
   GetCurrentProcessId
+  GetFileType
   GetLastError
   GetModuleFileNameW
   GetProcAddress

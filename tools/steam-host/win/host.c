@@ -51,6 +51,7 @@ IMPORT HANDLE WINAPI CreateFileW(const WCHAR*, DWORD, DWORD, void*, DWORD, DWORD
 IMPORT BOOL WINAPI DeleteFileW(const WCHAR*);
 IMPORT void WINAPI ExitProcess(unsigned);
 IMPORT DWORD WINAPI GetCurrentProcessId(void);
+IMPORT DWORD WINAPI GetFileType(HANDLE);
 IMPORT DWORD WINAPI GetLastError(void);
 IMPORT DWORD WINAPI GetModuleFileNameW(HANDLE, WCHAR*, DWORD);
 IMPORT void* WINAPI GetProcAddress(HANDLE, const char*);
@@ -601,12 +602,41 @@ static void Pump(void) {
   }
 }
 
+/* Closes the client's own HTTPS connections, both directions; the client still owns the sockets and sees them end.
+ * Winsock has no list of a process's sockets, so this asks every handle the process can have: Wine gives out the lowest
+ * free one, and a socket is a pipe to GetFileType. */
+static void CloseWebConnections(void) {
+  enum { kFileTypePipe = 3, kShutdownBoth = 2, kHandlesEnd = 0x4000 };
+  const HANDLE winsock = LoadLibraryW(L"ws2_32.dll");
+  int(WINAPI * peer_name)(uintptr_t, uint8_t*, int*) = 0;
+  int(WINAPI * shut_down)(uintptr_t, int) = 0;
+  uint64_t closed = 0;
+  if (winsock) {
+    peer_name = (int(WINAPI*)(uintptr_t, uint8_t*, int*))GetProcAddress(winsock, "getpeername");
+    shut_down = (int(WINAPI*)(uintptr_t, int))GetProcAddress(winsock, "shutdown");
+  }
+  if (!peer_name || !shut_down) {
+    Log("logon: Steam does not answer, and Winsock's functions were not found");
+    return;
+  }
+  for (uintptr_t handle = 4; handle < kHandlesEnd; handle += 4) {
+    uint8_t address[128]; /* SOCKADDR_STORAGE */
+    int size = sizeof address;
+    if (GetFileType((HANDLE)handle) != kFileTypePipe || peer_name(handle, address, &size) != 0) continue;
+    if (ShcIsHttpsAddress(address, (size_t)size) && shut_down(handle, kShutdownBoth) == 0) ++closed;
+  }
+  LogValue("logon: Steam does not answer, the client's web connections closed=", closed);
+}
+
+static ShcWebWait g_web_wait; /* from the first LogOn */
+
 /* Waits for the sign-in until `deadline` (GetTickCount64); the sleeps are alertable so this thread also takes what the
  * server queues for it. */
 static int WaitLoggedOn(uint64_t deadline) {
   while (GetTickCount64() < deadline) {
     Pump();
     if ((int)(intptr_t)CALL0(g_user, kUserLoggedOn)) return 1;
+    if (ShcWebWaitDue(&g_web_wait, GetTickCount64())) CloseWebConnections();
     SleepEx(50, 1);
   }
   return 0;
@@ -1398,6 +1428,7 @@ void WINAPI Entry(void) {
   Log(cached ? "logon: with the client's saved sign-in" : "logon: with the session's token");
   Step("Steam: signing in");
   CALL1(g_user, kUserLogOn, (uintptr_t)g_session.steam_id);
+  ShcWebWaitInit(&g_web_wait, GetTickCount64());
   logged_on = WaitLoggedOn(started + (cached ? kCachedSignInDeadlineMs : kSignInDeadlineMs));
   if (!logged_on && cached) {
     Log("logon: the saved sign-in did not work, trying the token");

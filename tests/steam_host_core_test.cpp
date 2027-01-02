@@ -533,6 +533,27 @@ void TestConnectWait() {
   assert(ShcConnectWaitDone(&wait, 5000) == -1 && !ShcConnectWaitDue(&wait, 5000));
 }
 
+void TestWebWait() {
+  ShcWebWait wait;
+  ShcWebWaitInit(&wait, 1000);
+  assert(!ShcWebWaitDue(&wait, 1000) && !ShcWebWaitDue(&wait, 1000 + SHC_WEB_ANSWER_WAIT_MS - 1));
+  assert(ShcWebWaitDue(&wait, 1000 + SHC_WEB_ANSWER_WAIT_MS));
+  assert(!ShcWebWaitDue(&wait, 99999));  // once: the next connection may be a healthy one
+
+  std::uint8_t address[28] = {2, 0, 0x01, 0xbb};  // AF_INET, port 443
+  assert(ShcIsHttpsAddress(address, 16) && !ShcIsHttpsAddress(address, 15));
+  address[3] = 80;
+  assert(!ShcIsHttpsAddress(address, 16));  // port 336
+  address[2] = 0;
+  assert(!ShcIsHttpsAddress(address, 16));  // port 80
+  address[0] = 23;                          // AF_INET6
+  address[2] = 0x01;
+  address[3] = 0xbb;
+  assert(ShcIsHttpsAddress(address, 28) && !ShcIsHttpsAddress(address, 16));
+  address[0] = 1;  // AF_UNIX
+  assert(!ShcIsHttpsAddress(address, 28));
+}
+
 }  // namespace
 
 int main() {
@@ -550,5 +571,6 @@ int main() {
   TestStatsReceivedUser();
   TestNextProgram();
   TestConnectWait();
+  TestWebWait();
   return 0;
 }

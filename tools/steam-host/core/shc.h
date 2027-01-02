@@ -254,6 +254,20 @@ void ShcConnectWaitRecord(ShcConnectWait* wait, uint64_t now, int taken);
 /* 1 once enough tries in a row were taken, -1 at the deadline without that, 0 while still waiting. */
 int ShcConnectWaitDone(const ShcConnectWait* wait, uint64_t now);
 
+/* A sign-in that waits on a web request Steam never answers. Valve's client asks Steam's web API for its server list
+ * once, on a connection of its own, and then waits for as long as that connection stays open: a second sign-in only
+ * joins the wait. With the connection closed it goes on at once, with a server it knows. */
+enum { SHC_WEB_ANSWER_WAIT_MS = 10000 };
+typedef struct {
+  uint64_t due;
+  int done;
+} ShcWebWait;
+void ShcWebWaitInit(ShcWebWait* wait, uint64_t now);
+/* 1 once, when the sign-in has waited so long that its web connections are to be closed. */
+int ShcWebWaitDue(ShcWebWait* wait, uint64_t now);
+/* 1 when a Windows socket address (sockaddr, `n` bytes) is an HTTPS server's: IPv4 or IPv6, port 443. */
+int ShcIsHttpsAddress(const uint8_t* address, size_t n);
+
 #ifdef __cplusplus
 }
 #endif
