@@ -332,6 +332,11 @@ void Rules(const std::string& fixtures) {
   community = good;
   community.recipe.defaults["library_overrides"] = "dinput8=n;xinput*=n,b";
   CHECK(Mentions(CommunityRecipeRefusals(community), "names xinput*"));
+  // The game's own libraries only name files of the game's own folder: a start of a name may be shared, and is flagged.
+  community = good;
+  community.recipe.defaults["game_libraries"] = "d3dcompiler_*";
+  CHECK(CommunityRecipeRefusals(community).empty() &&
+        Mentions(CommunityRecipeFlags(community), "game's own libraries: d3dcompiler_*"));
   community = good;
   community.recipe.defaults["environment"] = "VKD3D_CONFIG=dxr;PW_MEDIA_DISABLE=1;MESA_GL_VERSION_OVERRIDE=4.5";
   CHECK(CommunityRecipeRefusals(community).empty());

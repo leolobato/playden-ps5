@@ -588,6 +588,20 @@ std::vector<SettingDefinition> BuildCatalogue() {
   // list above starts from them, and changing it replaces them.
   list.push_back(Text("library_overrides", "Added library overrides", "Library overrides added after the recipe's.",
                       "", G::kAdvanced));
+  // Wine loads its own d3dcompiler and D3DX even when the game brings Microsoft's in its program's folder. Wine's
+  // compiler is another implementation: its bytecode declares a pixel shader's outputs before its inputs, which DXVK
+  // 2.6.2 mishandles with dual-source blending (Unigine Heaven's sky is bars), and it refuses compute shaders
+  // (GravityMark on Direct3D 11). The libraries a game ships are the ones it was tested with, so the profile names the
+  // ones found beside the program as native (GameLibraryOverrides).
+  {
+    auto libraries = Text("game_libraries", "Game's own libraries",
+                          "Libraries from the program's folder that the game loads in place of Wine's, like "
+                          "d3dcompiler_*,d3dx9_*. off: none.",
+                          "", G::kAdvanced);
+    libraries.playden_default = kGameLibrariesDefault;
+    libraries.since = "0.15.0";
+    list.push_back(std::move(libraries));
+  }
   {
     auto registry = Text("registry_dll_overrides", "Library load order in the registry",
                          "Library overrides kept in the game's Windows registry, like name=n,b.",
@@ -1458,6 +1472,8 @@ bool ValidateSettingValue(const GameRecipe& recipe, std::string_view id, std::st
     if (value.empty()) return true;
     return IsProsperoDllOverrides(value) ? true : fail("not a list like name=n;other=n,b");
   }
+  if (id == "game_libraries")
+    return IsGameLibraryPatterns(value) ? true : fail("not off or a list of library names like d3dcompiler_*,d3dx9_43");
   if (id.substr(0, 7) == "button.") return IsProsperoBinding(value) ? true : fail("not a key, mouse button or none");
   if (id == "controller_layout" || id == "touchpad_hold_layout") return ParseControllerLayout(value, nullptr, reason);
   return fail("unknown setting");
@@ -2167,6 +2183,73 @@ bool BuildEffectiveSettings(const GameRecipe& recipe, const SettingsPreset* pres
   return true;
 }
 
+namespace {
+// One name of the Game's own libraries row against a library's: the same, or with a last '*' its start.
+bool GameLibraryMatches(std::string_view pattern, std::string_view library) {
+  if (!pattern.empty() && pattern.back() == '*') {
+    pattern.remove_suffix(1);
+    return library.size() >= pattern.size() && library.substr(0, pattern.size()) == pattern;
+  }
+  return pattern == library;
+}
+
+std::vector<std::string> SplitGameLibraryPatterns(std::string_view value) {
+  std::vector<std::string> patterns;
+  std::size_t start = 0;
+  while (start <= value.size()) {
+    const auto end = std::min(value.find(',', start), value.size());
+    std::string pattern(value.substr(start, end - start));
+    for (auto& letter : pattern) letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+    patterns.push_back(std::move(pattern));
+    start = end + 1;
+  }
+  return patterns;
+}
+}  // namespace
+
+bool IsGameLibraryPatterns(std::string_view value) {
+  if (value == "off") return true;
+  if (value.empty() || value.size() > kProsperoMaxDllOverrideBytes) return false;
+  for (const auto& pattern : SplitGameLibraryPatterns(value)) {
+    const std::string_view name = !pattern.empty() && pattern.back() == '*'
+                                      ? std::string_view(pattern).substr(0, pattern.size() - 1)
+                                      : std::string_view(pattern);
+    // A name alone, as WINEDLLOVERRIDES takes it: no folder, no .dll, and not every library there is.
+    if (name.empty() || name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") != std::string_view::npos ||
+        (name.size() > 4 && name.substr(name.size() - 4) == ".dll"))
+      return false;
+  }
+  return true;
+}
+
+std::string GameLibraryOverrides(std::string_view patterns, const std::vector<std::string>& libraries,
+                                 const std::string& list) {
+  if (patterns == "off" || !IsGameLibraryPatterns(patterns)) return {};
+  const auto wanted = SplitGameLibraryPatterns(patterns);
+  std::set<std::string> names;
+  for (const auto& library : libraries) {
+    std::string lower = library;
+    for (auto& letter : lower) letter = static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+    // A name the line can't carry is left to Wine. A list that names the library already keeps its own choice.
+    if (lower.empty() || lower.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789._-") != std::string::npos ||
+        DllOverridesName(list, lower))
+      continue;
+    for (const auto& pattern : wanted)
+      if (GameLibraryMatches(pattern, lower)) {
+        names.insert(lower);
+        break;
+      }
+  }
+  // As many as the line has room for, in name order.
+  std::string entry;
+  for (const auto& name : names) {
+    const auto with = entry.empty() ? name : entry + "," + name;
+    if ((list.empty() ? 0 : list.size() + 1) + with.size() + sizeof("=n,b") - 1 > kProsperoMaxDllOverrideBytes) break;
+    entry = with;
+  }
+  return entry.empty() ? entry : entry + "=n,b";
+}
+
 std::string ProfileDllOverrides(const GameRecipe& recipe, const EffectiveSettings& settings) {
   std::string list = settings.dll_overrides;
   // Wine Mono's FNA3D tries Direct3D 11 before OpenGL. With Graphics = OpenGL there's no DXVK, so that is Wine's own
@@ -2265,6 +2348,14 @@ bool RenderProsperoProfile(const GameRecipe& recipe, const EffectiveSettings& se
     auto with = overrides.empty() ? target.publisher_dll_overrides : overrides + ";" + target.publisher_dll_overrides;
     if (!IsProsperoDllOverrides(with)) return fail("library overrides with the publisher's are invalid or too long");
     overrides = std::move(with);
+  }
+  // Game's own libraries: the ones beside the program the profile starts, native before Wine's. Like the entries
+  // ProfileDllOverrides adds they are the profile's only, and go last so they never take another entry's room.
+  if (const auto beside = target.program_libraries.find(ProgramLibrariesKey(*executable));
+      beside != target.program_libraries.end()) {
+    const auto& row = OptionalValue(settings, "game_libraries");
+    const auto own = row.available ? GameLibraryOverrides(row.value, beside->second, overrides) : std::string();
+    if (!own.empty()) overrides = overrides.empty() ? own : overrides + ";" + own;
   }
   if (!overrides.empty()) text += "dll_overrides = " + overrides + "\n";
   text += "prefix = " + recipe.prefix + "\n";

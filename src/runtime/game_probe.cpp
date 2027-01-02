@@ -1625,6 +1625,41 @@ std::vector<std::string> FindSteamCegExecutables(const std::string& install_root
   return found;
 }
 
+std::string ProgramLibrariesKey(std::string_view program) {
+  std::string key(program);
+  for (auto& letter : key) letter = letter == '\\' ? '/' : static_cast<char>(std::tolower(static_cast<unsigned char>(letter)));
+  return key;
+}
+
+std::map<std::string, std::vector<std::string>> LibrariesBesidePrograms(const std::string& install_root,
+                                                                        const std::vector<std::string>& programs) {
+  const fs::path root(install_root);
+  std::map<std::string, std::vector<std::string>> found;
+  std::map<std::string, std::vector<std::string>> folders;  // a folder two programs share is listed once
+  for (const auto& program : programs) {
+    std::string relative = program;
+    std::replace(relative.begin(), relative.end(), '\\', '/');
+    const auto key = ProgramLibrariesKey(relative);
+    if (relative.empty() || relative.front() == '/' || ("/" + relative + "/").find("/../") != std::string::npos ||
+        found.count(key))
+      continue;
+    const auto slash = relative.rfind('/');
+    const auto folder = slash == std::string::npos ? std::string() : relative.substr(0, slash);
+    auto listed = folders.find(folder);
+    if (listed == folders.end()) {
+      std::vector<std::string> libraries;
+      for (const auto& [name, directory] : Entries(folder.empty() ? root : root / folder)) {
+        const auto lower = Lower(name);
+        if (!directory && EndsWith(lower, ".dll")) libraries.push_back(lower.substr(0, lower.size() - 4));
+      }
+      std::sort(libraries.begin(), libraries.end());
+      listed = folders.emplace(folder, std::move(libraries)).first;
+    }
+    found.emplace(key, listed->second);
+  }
+  return found;
+}
+
 bool HasDenuvoLayout(const std::string& path) {
   // Section names Denuvo's protector draws from when it rebuilds a program, and that compilers and linkers don't use.
   // It shuffles them, so each program has its own set; read from 10 Denuvo programs (Maneater, Yakuza: Like a Dragon,

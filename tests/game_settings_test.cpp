@@ -204,7 +204,7 @@ int main(int argc, char** argv) {
         "steam_library_path", "steam_network", "steam_input", "windows_version", "text_scale",
         "locale", "system_locale", "cpu_topology", "thread_scheduling", "address_space", "cpu", "network_adapters",
         "subpage_fixes", "logging", "environment", "program_folder", "program_arguments", "arguments", "architecture", "dll_overrides",
-        "library_overrides", "registry_dll_overrides"};
+        "library_overrides", "game_libraries", "registry_dll_overrides"};
     CHECK(ids == expected);
     for (std::size_t index = 1; index < SettingsCatalogue().size(); ++index)
       CHECK(SettingsCatalogue()[index - 1].group <= SettingsCatalogue()[index].group);
@@ -2185,6 +2185,43 @@ int main(int argc, char** argv) {
         ProfileTarget bad_pub = target;
         bad_pub.publisher_dll_overrides = "wintrust=bad";
         CHECK(!RenderProsperoProfile(pe64, settings, bad_pub, &profile, &reason));
+        // Game's own libraries: the shader compiler and D3DX found beside the program are named native, after every
+        // other entry; other libraries there are not, and a target that looked nothing up names none.
+        CHECK(settings.values.at("game_libraries").value == kGameLibrariesDefault);
+        const auto beside = ProgramLibrariesKey(settings.launch->executable);
+        ProfileTarget with_own = with_pub;
+        with_own.program_libraries[beside] = {"d3dcompiler_43", "d3dx11_43", "d3d11", "steam_api64", "xinput1_3"};
+        CHECK(RenderProsperoProfile(pe64, settings, with_own, &profile, &reason));
+        CHECK(profile.text.find(";wintrust=n,b;d3dcompiler_43,d3dx11_43=n,b\n") != std::string::npos);
+        CHECK(CheckProsperoProfile(profile.text, &reason, {.environment_section = true, .debug_env = true}));
+        CHECK(RenderProsperoProfile(pe64, settings, with_pub, &profile, &reason));
+        CHECK(profile.text.find("d3dcompiler") == std::string::npos);
+        // The libraries of another program's folder don't count.
+        ProfileTarget elsewhere = target;
+        elsewhere.program_libraries["tools/editor.exe"] = {"d3dcompiler_43"};
+        CHECK(RenderProsperoProfile(pe64, settings, elsewhere, &profile, &reason));
+        CHECK(profile.text.find("d3dcompiler") == std::string::npos);
+        // off names none; a list of the player's own names only those, a name alone or every name that starts so.
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"game_libraries", "off"}}, dispatch, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, with_own, &profile, &reason));
+        CHECK(profile.text.find("d3dcompiler") == std::string::npos && profile.text.find("d3dx11") == std::string::npos);
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {{"game_libraries", "XInput1_3,d3dx11_*"}}, dispatch, &settings, &error));
+        CHECK(RenderProsperoProfile(pe64, settings, with_own, &profile, &reason));
+        CHECK(profile.text.find(";wintrust=n,b;d3dx11_43,xinput1_3=n,b\n") != std::string::npos);
+        // A library the list names already keeps that choice, whatever its spelling.
+        CHECK(GameLibraryOverrides(kGameLibrariesDefault, {"d3dcompiler_47", "d3dx9_43"}, "D3DCompiler_47.dll=b") ==
+              "d3dx9_43=n,b");
+        CHECK(GameLibraryOverrides(kGameLibrariesDefault, {"d3dcompiler_47"}, "*d3dcompiler_47=n").empty());
+        // A name the line can't carry is left out, and so is what no longer fits it.
+        CHECK(GameLibraryOverrides("d3dx9_*", {"d3dx9_43 copy", "d3dx9_43"}, "") == "d3dx9_43=n,b");
+        CHECK(GameLibraryOverrides("d3dx9_*", {"d3dx9_42", "d3dx9_43"}, std::string(kProsperoMaxDllOverrideBytes - 16, 'a') + "=n") ==
+              "d3dx9_42=n,b");
+        CHECK(GameLibraryOverrides("d3dx9_*", {"d3dx9_42"}, std::string(kProsperoMaxDllOverrideBytes - 4, 'a') + "=n").empty());
+        CHECK(ValidateSettingValue(pe64, "game_libraries", "off", &reason));
+        CHECK(ValidateSettingValue(pe64, "game_libraries", "d3dcompiler_*,D3DX9_43,msvcr120", &reason));
+        for (const char* bad : {"", "*", "d3dx9_*,", "d3d*9", "bin/d3dx9_43", "d3dx9_43.dll", "d3dx9_43=n", "d3dx9 43"})
+          CHECK(!ValidateSettingValue(pe64, "game_libraries", bad, &reason));
+        CHECK(BuildEffectiveSettings(pe64, nullptr, {}, dispatch, &settings, &error));
         // A kit without the switch has the row closed and writes nothing: kits 0.38 to 0.40 dispatch for every game.
         auto older = dispatch;
         older.syscall_dispatch = false;
