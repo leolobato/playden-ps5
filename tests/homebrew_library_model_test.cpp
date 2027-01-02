@@ -2114,6 +2114,9 @@ void live_filters_sheet_sections() {
     for(int step=0;step<20;++step) model.action("down",true);
     check(model.state().navigation.focus_key=="cancel","held down stops on the last action");
     check(model.action("down") && model.state().navigation.focus_key=="sort-name","down from the last action goes to the first sort");
+    const auto& wrapped=model.state().navigation.modals.back();
+    check(wrapped.focused_action>=0 && wrapped.action_keys.at(static_cast<std::size_t>(wrapped.focused_action))=="sort-name",
+          "down from the last action focuses a row of the sheet");
     check(model.action("up",true) && model.state().navigation.focus_key=="sort-name","held up stops on the first sort");
     check(model.action("down",true) && model.action("focus:cancel"),"back on the last action");
 
