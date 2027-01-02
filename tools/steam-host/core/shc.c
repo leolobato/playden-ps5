@@ -561,3 +561,22 @@ int ShcConnectWaitDone(const ShcConnectWait* wait, uint64_t now) {
   if (wait->in_a_row >= SHC_CONNECT_ACCEPTS_NEEDED) return 1;
   return now >= wait->deadline ? -1 : 0;
 }
+
+void ShcWebWaitInit(ShcWebWait* wait, uint64_t now) {
+  wait->due = now + SHC_WEB_ANSWER_WAIT_MS;
+  wait->done = 0;
+}
+
+int ShcWebWaitDue(ShcWebWait* wait, uint64_t now) {
+  if (wait->done || now < wait->due) return 0;
+  wait->done = 1;
+  return 1;
+}
+
+int ShcIsHttpsAddress(const uint8_t* address, size_t n) {
+  enum { kInet = 2, kInet6 = 23 }; /* AF_INET and AF_INET6 on Windows */
+  unsigned family;
+  if (n < 16) return 0;
+  family = address[0] | (unsigned)address[1] << 8;
+  return (family == kInet || (family == kInet6 && n >= 28)) && address[2] == 443 >> 8 && address[3] == (443 & 0xff);
+}
