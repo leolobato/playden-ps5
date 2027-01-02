@@ -381,8 +381,8 @@ if(PLAYDEN_PLATFORM_PS5)
     return()
 endif()
 
-if(NOT APPLE)
-    message(FATAL_ERROR "The direct ps5-homebrew-ui host currently supports macOS only")
+if(NOT APPLE AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "The direct ps5-homebrew-ui host supports macOS and Linux only")
 endif()
 
 find_package(OpenGL REQUIRED)
@@ -390,7 +390,12 @@ find_package(PkgConfig REQUIRED)
 pkg_check_modules(SDL2 REQUIRED IMPORTED_TARGET "sdl2>=2.0")
 target_sources(playden_hui PRIVATE
     "${PLAYDEN_HUI_SOURCE_DIR}/host/platform_host.cpp")
-target_compile_definitions(playden_hui PUBLIC GL_SILENCE_DEPRECATION=1)
+if(APPLE)
+    target_compile_definitions(playden_hui PUBLIC GL_SILENCE_DEPRECATION=1)
+else()
+    # <GL/glcorearb.h> declares the entry points only when GL_GLEXT_PROTOTYPES is set.
+    target_compile_definitions(playden_hui PUBLIC GL_GLEXT_PROTOTYPES=1)
+endif()
 target_link_libraries(playden_hui PUBLIC OpenGL::GL)
 target_compile_options(playden_homebrew_ui PRIVATE -Wno-deprecated-declarations)
 
@@ -898,6 +903,9 @@ if(BUILD_TESTING)
         PLAYDEN_PLATFORM_PS5=1 openat=playden_test_openat
         fsync=playden_test_fsync rename=playden_test_rename unlink=playden_test_unlink
         renameat=playden_test_renameat unlinkat=playden_test_unlinkat)
+    if(NOT APPLE)
+        target_compile_options(game_settings_io_test PRIVATE -include "${CMAKE_SOURCE_DIR}/tests/glibc_file_calls.h")
+    endif()
     add_test(NAME game_settings_io COMMAND game_settings_io_test "${CMAKE_SOURCE_DIR}")
     add_executable(my_presets_test tests/my_presets_test.cpp)
     target_link_libraries(my_presets_test PRIVATE playden_steam_cm_codec)

@@ -38,8 +38,8 @@ mode_t Mode(const fs::path& path) {
 }  // namespace
 
 int main() {
-  char pattern[] = "/private/tmp/playden-recipe-files-XXXXXX";
-  const fs::path base = ::mkdtemp(pattern);
+  auto pattern = (fs::canonical("/tmp") / "playden-recipe-files-XXXXXX").string();
+  const fs::path base = ::mkdtemp(pattern.data());
   const auto source = base / "source";
   const std::string relative = "zombie/DebugFileWatcher.class";
   Write(source / relative, "ours");

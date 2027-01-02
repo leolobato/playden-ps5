@@ -31,8 +31,8 @@ std::string Read(const fs::path& path) {
 bool Has(const std::string& text, const std::string& part) { return text.find(part) != std::string::npos; }
 
 fs::path Fresh() {
-  char base[] = "/private/tmp/playden-steam-library-XXXXXX";
-  char* made = mkdtemp(base);
+  auto base = (fs::canonical("/tmp") / "playden-steam-library-XXXXXX").string();
+  char* made = mkdtemp(base.data());
   CHECK(made != nullptr);
   return fs::canonical(made);
 }

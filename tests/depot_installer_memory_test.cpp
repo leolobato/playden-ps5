@@ -108,8 +108,14 @@ std::vector<std::uint8_t> Encrypt(std::vector<std::uint8_t> plain) {
 
 // Before #667's fix: 104 MiB peak and a 20 MiB block (DCS), 80 MiB and 11.5 MiB (resumed Solo Leveling).
 // After it: about 40 and 45 MiB, mostly the manifests themselves, with no block over 4.25 MiB.
+#if defined(__GLIBCXX__)
+// libstdc++'s strings are 32 bytes, the console's libc++'s 24: 58 and 7 MiB.
+constexpr std::size_t kPeakBudget = 62u << 20;
+constexpr std::size_t kLargestBudget = 8u << 20;
+#else
 constexpr std::size_t kPeakBudget = 56u << 20;
 constexpr std::size_t kLargestBudget = 6u << 20;
+#endif
 
 void Measure(const char* name, const std::filesystem::path& root, std::size_t files, std::size_t chunks, bool resume,
              bool budget = true) {

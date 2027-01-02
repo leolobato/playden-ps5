@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Moves and renames in the Files tab: FileStore::Move.
 #include "web/file_store.h"
+#include "platform/stat_time.h"
 
 #include <cstdio>
 #include <fcntl.h>
@@ -363,8 +364,9 @@ int main() {
         struct stat before{};
         CHECK(::stat((src / "b.sav").c_str(), &before) == 0);
         Put(src / "b.sav", "cccc");
-        struct timespec times[2] = {before.st_atimespec, before.st_mtimespec};
-        times[1].tv_nsec = before.st_mtimespec.tv_nsec == 0 ? 1 : before.st_mtimespec.tv_nsec - 1;
+        struct timespec times[2] = {playden::platform::AccessedTime(before),
+                                    playden::platform::ModifiedTime(before)};
+        times[1].tv_nsec = times[1].tv_nsec == 0 ? 1 : times[1].tv_nsec - 1;
         CHECK(::utimensat(AT_FDCWD, (src / "b.sav").c_str(), times, 0) == 0);
         return true;
       };

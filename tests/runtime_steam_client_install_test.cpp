@@ -85,8 +85,8 @@ void TestManifest() {
 
 int main() {
   TestManifest();
-  char pattern[] = "/private/tmp/playden-steam-client-XXXXXX";
-  const fs::path root = ::mkdtemp(pattern);
+  auto pattern = (fs::canonical("/tmp") / "playden-steam-client-XXXXXX").string();
+  const fs::path root = ::mkdtemp(pattern.data());
   const auto folder = root / "steam-client" / "client";
   const auto host = root / "steam.exe";
   Write(host, "MZ playden steam host");

@@ -396,7 +396,8 @@ void PlanCoversTheTree() {
 
   // Limits: files and bytes.
   const auto few = BuildCopyPlan(fixture.source.string(), 3);
-  CHECK(!few.ok && Has(few.failure, "more than 3 files"));
+  // Files or folders, whichever the drive lists first.
+  CHECK(!few.ok && Has(few.failure, "more than 3 f"));
   const auto small = BuildCopyPlan(fixture.source.string(), kMaxCopyFiles, 1024);
   CHECK(!small.ok && Has(small.failure, "larger than"));
   const auto missing = BuildCopyPlan((fixture.root / "mnt/usb0/playden/import/None").string());

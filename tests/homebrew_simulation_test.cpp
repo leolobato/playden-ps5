@@ -28,10 +28,12 @@ void check(bool condition, const char* message) {
 }
 
 std::filesystem::path temp_profile() {
-    auto path = std::filesystem::canonical(std::filesystem::temp_directory_path()) / ("playden-homebrew-simulation-test-" + std::to_string(getpid()) + ".json");
-    std::error_code error;
-    std::filesystem::remove(path, error);
-    return path;
+    // A folder of its own: Playden refuses to save in one that everyone can write, as Linux's /tmp is.
+    const auto folder = std::filesystem::canonical(std::filesystem::temp_directory_path()) /
+                        ("playden-homebrew-simulation-test-" + std::to_string(getpid()));
+    std::filesystem::remove_all(folder);
+    std::filesystem::create_directories(folder);
+    return folder / "profile.json";
 }
 
 void t01_authentication_ignores_late_approval(const std::filesystem::path& fixtures,
@@ -6422,6 +6424,6 @@ int main(int argc, char** argv) {
     store_collections_rail(fixtures, profile);
     store_collection_row_follows_the_library();
     std::error_code error;
-    std::filesystem::remove(profile, error);
+    std::filesystem::remove_all(profile.parent_path(), error);
     std::cout << "homebrew_simulation_test passed\n";
 }

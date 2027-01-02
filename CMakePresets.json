@@ -8,7 +8,7 @@
   "configurePresets": [
     {
       "name": "homebrew-host",
-      "displayName": "macOS host",
+      "displayName": "Host (macOS or Linux)",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/homebrew-host",
       "cacheVariables": {

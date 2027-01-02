@@ -98,7 +98,7 @@ A merged pull request ships in the next release.
 ## Before you open a pull request
 
 ```sh
-ctest --preset homebrew-host --output-on-failure   # host tests (macOS)
+ctest --preset homebrew-host --output-on-failure   # host tests (macOS or Linux)
 scripts/build-homebrew-ps5.sh                      # PS5 package, for code that runs on the console
 ```
 

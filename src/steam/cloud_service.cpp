@@ -124,7 +124,8 @@ std::optional<CloudReport> LoadStatus(const std::string& state_root) {
         report.deleted_in_cloud = parts[2];
         choices |= 1;
       } else if (valid && key != "reasons" && parts.size() == 4) {
-        (key == "use_local" ? report.use_local : report.use_cloud) = {parts[0], parts[1], parts[2], parts[3]};
+        (key == "use_local" ? report.use_local : report.use_cloud) =
+            CloudChoice{parts[0], parts[1], parts[2], parts[3]};
         choices |= key == "use_local" ? 2 : 4;
       } else {
         choices |= 8;  // a malformed line: nothing about the choices is trusted

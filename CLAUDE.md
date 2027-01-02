@@ -6,11 +6,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Playden is a controller-first launcher that runs as a native PS5 app (title `FAKE77031`, reserved for Playden) on a
 jailbroken console. It signs in to Steam, downloads games and registers each one as its own PS5 title. The same C++
-code also builds as a macOS desktop app (`playden-homebrew`) for development and tests.
+code also builds as a macOS or Linux desktop app (`playden-homebrew`) for development and tests.
 
 ## Commands
 
-Host (macOS, Apple Silicon):
+Host (macOS on Apple Silicon, or Linux):
 
 ```sh
 git submodule update --init --recursive

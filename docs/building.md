@@ -5,7 +5,7 @@ pull requests, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 - [Requirements](#requirements)
 - [Get the source](#get-the-source)
-- [Build and test on macOS](#build-and-test-on-macos)
+- [Build and test on macOS or Linux](#build-and-test-on-macos-or-linux)
 - [Build the PS5 package](#build-the-ps5-package)
 - [Run on a console](#run-on-a-console)
 - [Build the kit](#build-the-kit)
@@ -13,10 +13,14 @@ pull requests, see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Requirements
 
-- macOS on Apple Silicon (the only host the build supports today).
-- Xcode command line tools.
-- Homebrew packages: `brew install cmake ninja pkgconf sdl2-compat llvm@18 python`.
+- macOS on Apple Silicon, or Linux for the host app and its tests. The steps for the PS5 package are written for
+  macOS.
+- On macOS, the Xcode command line tools and these Homebrew packages:
+  `brew install cmake ninja pkgconf sdl2-compat llvm@18 python`.
   LLVM 18 builds the PS5 code. Apple clang builds the macOS host.
+- On Linux, a C++20 compiler, CMake 3.24 or newer, Ninja, SDL2 and OpenGL. On Ubuntu 24.04:
+  `sudo apt install git curl python3 perl build-essential clang cmake ninja-build pkg-config libsdl2-dev libgl-dev`.
+  The font step runs `clang++`; `HOST_CXX=g++` uses another compiler.
 - About 2 GB of free space for `deps/` and `build/`.
 - A checkout path without symbolic links. Playden refuses symlinked paths when it reads its data, so two tests fail
   in a link such as macOS `/tmp` (use `/private/tmp` or a folder in your home directory).
@@ -43,7 +47,7 @@ stops a payload from searching kernel data before `main()`, which could take lon
 helper. `scripts/payload-sdk/build.sh` makes the archive. The payload build scripts run
 `tools/check_payload_startup.py`, so an SDK update that drops the patch fails the build.
 
-## Build and test on macOS
+## Build and test on macOS or Linux
 
 ```sh
 scripts/build-homebrew.sh

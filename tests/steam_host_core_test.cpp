@@ -1,13 +1,14 @@
 // The Steam host's portable core (tools/steam-host/core): the session file it reads at start and the SHA-256 it checks
 // Valve's client DLL with.
-#include "../tools/steam-host/core/shc.h"
-
 #include <algorithm>
 #include <cassert>
 #include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
+
+// After <cstring>: shc.h declares memcpy and memset itself, and glibc's declarations must come first.
+#include "../tools/steam-host/core/shc.h"
 
 namespace {
 

@@ -36,7 +36,10 @@ if [[ -n $(git -C "$hui_source" status --porcelain --untracked-files=all) ]]; th
     exit 1
 fi
 
-cxx=$(command -v "${HOST_CXX:-clang++}")
+cxx=$(command -v "${HOST_CXX:-clang++}") || {
+    printf '%s not found: install it, or name another compiler, like HOST_CXX=g++\n' "${HOST_CXX:-clang++}" >&2
+    exit 1
+}
 baker="$root/build/hui-bake-font"
 mkdir -p "$font_dir"
 "$cxx" -std=c++20 -O2 -w \
