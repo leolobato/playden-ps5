@@ -13258,7 +13258,7 @@ void Simulation::move(int delta_x, int delta_y, bool repeat) {
             if (!beyond) {
                 if (repeat) return;
                 int other_end = delta_y < 0 ? count - 1 : 0;
-                while (other_end != modal.focused_action && passed_over(other_end)) other_end -= delta_y;
+                while (other_end != modal.focused_action && passed_over(other_end)) other_end += delta_y;
                 modal.focused_action = other_end;
                 state_.navigation.focus_key = modal.action_keys[static_cast<std::size_t>(other_end)];
                 return;
