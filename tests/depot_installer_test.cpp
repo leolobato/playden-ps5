@@ -1084,7 +1084,7 @@ void CountsActualUsefulCompressedBytes(const std::filesystem::path& root) {
 void StorageFailureEndsStats(const std::filesystem::path& root) {
   auto world = MakeWorld();
   std::filesystem::create_directories(root);
-  std::ofstream(root / "DATA") << "not a directory";
+  std::ofstream(root / "data") << "not a directory";
   auto hooks = world.Hooks();
   int ends = 0;
   hooks.stats = [&](const char* phase, const InstallStats&) { if (std::string(phase) == "end") ++ends; };
@@ -1651,14 +1651,14 @@ void ChangedManifestRefetchesSameOffset(const std::filesystem::path& root) {
   DepotInstaller installer(hooks);
   installer.SetTuning({1, 256});
   CHECK(installer.Run({}, Target(root), cancel).error == InstallError::kCanceled);
-  CHECK(Read(root / "DATA/level.dat") == "level-patched");
+  CHECK(Read(root / "data/level.dat") == "level-patched");
   world.manifests[442].gid = 13;
   world.manifests[442].files[0] = world.AddFile("DATA/level.dat", {"updated-level"});
   auto target = Target(root);
   target.depots[1].manifest_gid = 13;
   cancel.store(false); world.cancel_after = -1; world.chunk_calls = 0;
   CHECK(installer.Run({}, target, cancel).error == InstallError::kNone);
-  CHECK(Read(root / "DATA/level.dat") == "updated-level");
+  CHECK(Read(root / "data/level.dat") == "updated-level");
   CHECK(world.chunk_calls == 3);
   CHECK(std::count(traces.begin(), traces.end(), "journal-reset") == 1);
 }
@@ -1696,7 +1696,7 @@ void JournalHeaderModes(const std::filesystem::path& base) {
     CHECK(std::count(traces.begin(), traces.end(), "journal-reset") == (mode >= 3 && mode <= 9 ? 1 : 0));
     CHECK(std::count(traces.begin(), traces.end(), "journal-legacy") == (legacy ? 1 : 0));
     CHECK(Read(root / "game.exe") == "MZ-executable-second-chunk");
-    CHECK(Read(root / "DATA/level.dat") == "level-patched");
+    CHECK(Read(root / "data/level.dat") == "level-patched");
   }
 }
 
@@ -1828,10 +1828,10 @@ void PreallocatedResumeNeedsOnlyTheMargin(const std::filesystem::path& root) {
   auto world = MakeWorld();
   world.free_bytes = 64ull * 1024 * 1024;  // the margin alone; a fresh install needs 39 more bytes
   std::filesystem::create_directories(root / DepotInstaller::kJournalDir);
-  std::filesystem::create_directories(root / "DATA");
+  std::filesystem::create_directories(root / "data");
   // Written zeros, not a sparse resize: the files occupy blocks as exFAT's ftruncate leaves them.
   std::ofstream(root / "game.exe") << std::string(26, '\0');
-  std::ofstream(root / "DATA/level.dat") << std::string(13, '\0');
+  std::ofstream(root / "data/level.dat") << std::string(13, '\0');
   std::ofstream(root / DepotInstaller::kJournalDir / "journal").close();
   DepotInstaller installer(world.Hooks());
   installer.SetTuning({1, 256});
@@ -1853,7 +1853,7 @@ void UnknownSpacePreventsDownload(const std::filesystem::path& root) {
   std::atomic<bool> cancel{false};
   const auto outcome = installer.Run({}, Target(root), cancel);
   CHECK(outcome.error == InstallError::kNoSpace && world.chunk_calls == 0);
-  CHECK(!std::filesystem::exists(root / "DATA" / "level.dat"));
+  CHECK(!std::filesystem::exists(root / "data" / "level.dat"));
 }
 
 void DefaultSpaceQueryFailurePreventsDownload(const std::filesystem::path& root) {
@@ -2245,7 +2245,7 @@ void RestoreReplansAnInterruptedUpdate(const std::filesystem::path& root) {
 void UpdateRestoresFilesOfARemovedDepot(const std::filesystem::path& root) {
   auto world = MakeWorld();
   InstallBase(world, root);
-  CHECK(Read(root / "DATA/level.dat") == "level-patched");
+  CHECK(Read(root / "data/level.dat") == "level-patched");
   auto target = UpdateTarget(root);
   target.depots.pop_back();
   world.chunk_calls = 0;

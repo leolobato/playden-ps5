@@ -1,6 +1,7 @@
 #include "runtime/publication_contract.h"
 
 #include <charconv>
+#include <cstdint>
 #include <cstring>
 #include <string_view>
 

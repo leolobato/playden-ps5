@@ -39,6 +39,14 @@ option(PLAYDEN_DEV_ENDPOINTS "Compile in the dev-endpoints.json override for com
 option(PLAYDEN_DEV_BUILD "A local build for testing: every experimental feature on by default; never a release" OFF)
 set(PLAYDEN_PS5_TITLE_ID "" CACHE STRING "Explicit PS5 title id (required for PS5 packaging)")
 
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND NOT PLAYDEN_PLATFORM_PS5)
+    # GCC refuses C++20's defaulted comparisons in the targets that ask for C++17; clang takes them as an extension.
+    set(CMAKE_CXX_STANDARD 20)
+    # Tests replace openat, unlinkat and others with the console's versions. A symbol the program exports replaces the
+    # C library's for the C++ library too, whose remove_all then fails; macOS keeps the two apart.
+    set(CMAKE_CXX_VISIBILITY_PRESET hidden)
+endif()
+
 file(READ "${CMAKE_SOURCE_DIR}/dependencies.lock.json" playden_dependency_lock)
 include(CTest)
 include(cmake/PlaydenCore.cmake)

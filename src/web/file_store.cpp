@@ -3,6 +3,7 @@
 
 #include "platform/directory_walk.h"
 #include "platform/random_id.h"
+#include "platform/stat_time.h"
 #include "runtime/artifact_hash.h"
 #include "runtime/redist_names.h"
 #include "web/zip.h"
@@ -1310,8 +1311,9 @@ FileError FileStore::CopyFile(const FileRoot& from, const std::vector<std::strin
   struct stat now{}, old{};
   if (!folder->InspectChild(source.back(), &now)) return errno == ENOENT ? kOk : FromErrno(errno, "This folder can't be read");
   // To the nanosecond the drive keeps: a same-size save written in the same second still counts as changed.
-  if (now.st_size != copied.st_size || now.st_mtimespec.tv_sec != copied.st_mtimespec.tv_sec ||
-      now.st_mtimespec.tv_nsec != copied.st_mtimespec.tv_nsec)
+  const auto& now_time = platform::ModifiedTime(now);
+  const auto& copied_time = platform::ModifiedTime(copied);
+  if (now.st_size != copied.st_size || now_time.tv_sec != copied_time.tv_sec || now_time.tv_nsec != copied_time.tv_nsec)
     return {409, "\"" + source.back() + "\" changed while it was moved, so it is in both places."};
   // The previous version first: a stop leaves the file, not a file the player thought was gone.
   if (folder->InspectChild(kPreviousPrefix + source.back(), &old) && S_ISREG(old.st_mode) &&

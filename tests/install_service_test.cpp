@@ -2167,7 +2167,7 @@ void UpdateWaitsForTheGameToClose(const std::filesystem::path& root) {
   Sessions sessions;
   Runner runner(sessions);
   InstallService service(runner, root.string());
-  service.SetRetryDelays(20ms, 30s);
+  service.SetRetryDelays(100ms, 30s);  // longer than saving the registry takes on a slow disk
   std::atomic<bool> running{true};
   std::atomic<int> asked{0};
   std::mutex calls_mutex;

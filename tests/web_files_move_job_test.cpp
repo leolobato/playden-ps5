@@ -181,7 +181,9 @@ int main() {
   answer = status(job);
   CHECK(answer.status == 200 && answer.Has("\"running\":true"));
   CHECK(answer.Has("\"total_bytes\":" + std::to_string(big.size() + 1)) && answer.Has("\"total_files\":2"));
-  CHECK(answer.Has("\"bytes\":" + std::to_string(big.size())) && answer.Has("\"files\":0") && answer.Has("\"current\":\"big.bin\""));
+  // The drive decides which file comes first.
+  const bool big_first = answer.Has("\"current\":\"big.bin\"");
+  CHECK(answer.Has("\"bytes\":" + std::to_string(big_first ? big.size() : 1) + ",") && answer.Has("\"files\":0"));
   CHECK(api->InUse());
   // A second move across roots takes the other transfer; a third finds none.
   answer = Call(router, Method::kPost, move + "Documents/Other", cookie);

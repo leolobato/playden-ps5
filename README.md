@@ -453,7 +453,7 @@ Denuvo games run: see [COMPATIBILITY.md](COMPATIBILITY.md#notes-for-all-games).
 
 ### What you need
 
-- macOS on Apple Silicon. Linux should also work, but we have not tested it yet.
+- macOS on Apple Silicon. The host app and its tests also build on Linux.
 - Xcode command line tools.
 - Homebrew packages:
 

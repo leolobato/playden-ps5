@@ -100,7 +100,8 @@ if(BUILD_TESTING AND NOT PLAYDEN_PLATFORM_PS5)
         "${PLAYDEN_PROSPERO_SOURCE_DIR}/src/pw_publication_sha256.c"
         "${PLAYDEN_PROSPERO_SOURCE_DIR}/third_party/mbedtls-publication/library/sha256.c")
     target_compile_features(prospero_title_publication_native_contract PRIVATE c_std_11)
-    target_compile_options(prospero_title_publication_native_contract PRIVATE -Wall -Wextra -Werror -UNDEBUG)
+    target_compile_options(prospero_title_publication_native_contract PRIVATE -Wall -Wextra -Werror -UNDEBUG
+        $<$<C_COMPILER_ID:GNU>:-Wno-misleading-indentation>)  # its one-line ifs, which clang accepts
     target_compile_definitions(prospero_title_publication_native_contract PRIVATE
         _DEFAULT_SOURCE MBEDTLS_CONFIG_FILE="pw_publication_config.h")
     target_include_directories(prospero_title_publication_native_contract PRIVATE

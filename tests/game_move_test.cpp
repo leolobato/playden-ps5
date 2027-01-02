@@ -137,7 +137,8 @@ struct Fixture {
     mover = std::make_unique<GameMover>(options);
     service = std::make_unique<InstallService>(InstallService::Runners{{Store::kSteam, &stub}}, Volumes());
     service->SetSpaceQuery([free_bytes](const std::string&) { return std::optional<std::uint64_t>(free_bytes); });
-    service->SetRetryDelays(5ms, 20ms);
+    // Longer than saving the registry takes: the wait starts before the save, and on Linux fsync reaches the disk.
+    service->SetRetryDelays(100ms, 200ms);
     service->SetApplyGate([this](GameId) { return gate.load(); });
     service->SetMoveRunner(mover.get());
   }
